@@ -12,6 +12,7 @@ import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.PersistenceDtos;
 import com.novanovastudio.dto.VideoBillingConfiguration;
 import com.novanovastudio.repository.AgentPlanRepository;
+import com.novanovastudio.service.ChannelModelConfigService;
 import com.novanovastudio.service.PersistenceService;
 import com.novanovastudio.service.PromptTemplateType;
 import com.novanovastudio.service.SkillPromptAssembler;
@@ -570,7 +571,7 @@ class CanvasAgenticRunnerTest {
             @Override public String getModelName() { return "fake-cfg-model"; }
         };
 
-        TestHarness harness = newHarness(fakeModel, mockConfiguredPersistenceService());
+        TestHarness harness = newHarness(fakeModel, mockConfiguredChannelModelConfigService());
         AgentChatRequest request = new AgentChatRequest(
                 "canvas-sess-1", CreationEntrySource.CANVAS, "请帮我规划并推荐视频生成模型", defaultSnapshot(),
                 List.of(), List.of(), List.of(), null, null);
@@ -639,7 +640,7 @@ class CanvasAgenticRunnerTest {
             @Override public String getModelName() { return "fake-validation-model"; }
         };
 
-        TestHarness harness = newHarness(fakeModel, mockConfiguredPersistenceService());
+        TestHarness harness = newHarness(fakeModel, mockConfiguredChannelModelConfigService());
         Mockito.when(harness.planRepo.create(Mockito.anyLong(), Mockito.anyString(), Mockito.any()))
                 .thenReturn(Mono.empty());
         AtomicReference<CreationPlan> capturedPlan = new AtomicReference<>();
@@ -675,14 +676,14 @@ class CanvasAgenticRunnerTest {
                 "计划级别 creationSettings.videoModel 应清空，防止执行器二次覆盖任务选定模型");
     }
 
-    private static PersistenceService mockConfiguredPersistenceService() {
-        PersistenceService ps = Mockito.mock(PersistenceService.class);
-        Mockito.when(ps.getPlatformAiChannels()).thenReturn(Mono.just(List.of(
+    private static ChannelModelConfigService mockConfiguredChannelModelConfigService() {
+        ChannelModelConfigService channelModelConfigService = Mockito.mock(ChannelModelConfigService.class);
+        Mockito.when(channelModelConfigService.getPlatformAiChannels()).thenReturn(Mono.just(List.of(
                 new AiTaskDtos.AiChannelConfig("ch-1", "nana官方video", "https://api.example", "sk-1", "nana",
                         List.of("doubao-seedance-2-0-mini-260615", "disabled-video-model")),
                 new AiTaskDtos.AiChannelConfig("ch-2", "天才", "https://api2.example", "sk-2", "openai",
                         List.of("wan3.0-video", "gpt-image-2.6")))));
-        Mockito.when(ps.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(
+        Mockito.when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(
                 new PersistenceDtos.ModelConfig(
                         "mc-1", "ch-1", "doubao-seedance-2-0-mini-260615", "video",
                         List.of("text-to-video", "image-to-video"), true, 1, BigDecimal.ZERO,
@@ -709,7 +710,7 @@ class CanvasAgenticRunnerTest {
                         false, null, "generation", 4, null, null,
                         "GPT Image 2.6", null, false, Map.of(), null,
                         false, Map.of(), null, true, "主力生图模型"))));
-        return ps;
+        return channelModelConfigService;
     }
 
     private static boolean containsToolResultText(List<Msg> messages, String needle) {
@@ -743,7 +744,7 @@ class CanvasAgenticRunnerTest {
         return newHarness(fakeModel, null);
     }
 
-    private static TestHarness newHarness(Model fakeModel, PersistenceService persistenceService) {
+    private static TestHarness newHarness(Model fakeModel, ChannelModelConfigService channelModelConfigService) {
         AgentScopeModelFactory modelFactory = Mockito.mock(AgentScopeModelFactory.class);
         Mockito.when(modelFactory.defaultTextModel()).thenReturn(Mono.just(fakeModel));
         Mockito.when(modelFactory.resolveBillableTextModel(Mockito.any(), Mockito.any()))
@@ -818,8 +819,8 @@ class CanvasAgenticRunnerTest {
 
         CanvasAgenticRunner runner = new CanvasAgenticRunner(
                 modelFactory, promptService, skillAssembler, sessionService, docService, agenticTools, emitter, execRegistry, compactor);
-        if (persistenceService != null) {
-            runner.setPersistenceService(persistenceService);
+        if (channelModelConfigService != null) {
+            runner.setChannelModelConfigService(channelModelConfigService);
         }
         return new TestHarness(runner, planRepo, planExecutor, emittedEvents, docStore);
     }

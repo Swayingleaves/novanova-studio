@@ -15,13 +15,7 @@ import { Copy, Eye, EyeOff, KeyRound, Plus, RefreshCw } from "lucide-react";
 
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { AdminUserLabel } from "./admin-user-label";
-import {
-    generateCreditCards,
-    listCreditCardBatches,
-    listCreditCards,
-    type ServerCreditCard,
-    type ServerCreditCardBatch,
-} from "@/services/api/server";
+import { generateCreditCards, listCreditCardBatches, listCreditCards, type ServerCreditCard, type ServerCreditCardBatch } from "@/services/api/server-credits";
 import { creditCardBatchText } from "@/app/(user)/credits/credit-card-utils";
 
 const PAGE_SIZE = 20;

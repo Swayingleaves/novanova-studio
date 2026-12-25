@@ -1,5 +1,6 @@
 package com.novanovastudio.agent;
 
+import com.novanovastudio.service.ChannelModelConfigService;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -40,7 +41,7 @@ class AgentScopeModelFactoryTest {
         when(adapterRegistry.normalizeApiFormat("gemini")).thenReturn("gemini");
         when(adapterRegistry.normalizeApiFormat("anthropic")).thenReturn("anthropic");
         when(adapterRegistry.normalizeApiFormat("dashscope")).thenReturn("dashscope");
-        AgentScopeModelFactory factory = new AgentScopeModelFactory(null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
+        AgentScopeModelFactory factory = new AgentScopeModelFactory(null, null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
 
         Model openAi = factory.createModel(channel("openai", "gpt-test"));
         Model gemini = factory.createModel(channel("gemini", "gemini-test"));
@@ -63,15 +64,16 @@ class AgentScopeModelFactoryTest {
     @Test
     void shouldResolveSelectedTextModelAndCreditCost() {
         PersistenceService persistenceService = mock(PersistenceService.class);
+        ChannelModelConfigService channelModelConfigService = mock(ChannelModelConfigService.class);
         AiProviderAdapterRegistry adapterRegistry = mock(AiProviderAdapterRegistry.class);
         AiTaskDtos.AiChannelConfig channel = channel("openai", "story-model");
         PersistenceDtos.ModelConfig modelConfig = new PersistenceDtos.ModelConfig(
                 "model-config-1", "channel", "story-model", AiTaskTypes.TEXT, List.of(), true, 1, java.math.BigDecimal.valueOf(6), false, "high");
-        when(persistenceService.getPlatformAiChannels()).thenReturn(Mono.just(List.of(channel)));
-        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(modelConfig)));
+        when(channelModelConfigService.getPlatformAiChannels()).thenReturn(Mono.just(List.of(channel)));
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(modelConfig)));
         when(adapterRegistry.supports(org.mockito.ArgumentMatchers.any(AiTaskDtos.AiChannelConfig.class), org.mockito.ArgumentMatchers.eq(AiTaskTypes.TEXT))).thenReturn(true);
         when(adapterRegistry.normalizeApiFormat("openai")).thenReturn("openai");
-        AgentScopeModelFactory factory = new AgentScopeModelFactory(persistenceService, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
+        AgentScopeModelFactory factory = new AgentScopeModelFactory(persistenceService, channelModelConfigService, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
 
         StepVerifier.create(factory.resolveTextModel("channel::story-model"))
                 .assertNext(selection -> {
@@ -89,7 +91,7 @@ class AgentScopeModelFactoryTest {
      */
     @Test
     void shouldRejectTextModelWithoutChannelIdentifier() {
-        AgentScopeModelFactory factory = new AgentScopeModelFactory(mock(PersistenceService.class), com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), mock(AiProviderAdapterRegistry.class));
+        AgentScopeModelFactory factory = new AgentScopeModelFactory(mock(PersistenceService.class), mock(ChannelModelConfigService.class), com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), mock(AiProviderAdapterRegistry.class));
 
         StepVerifier.create(factory.resolveTextModel("story-model"))
                 .expectErrorSatisfies(error -> {
@@ -106,7 +108,7 @@ class AgentScopeModelFactoryTest {
     void shouldRejectUnsupportedAgentScopeFormat() {
         AiProviderAdapterRegistry adapterRegistry = mock(AiProviderAdapterRegistry.class);
         when(adapterRegistry.normalizeApiFormat("agnes")).thenReturn("agnes");
-        AgentScopeModelFactory factory = new AgentScopeModelFactory(null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
+        AgentScopeModelFactory factory = new AgentScopeModelFactory(null, null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
 
         Assertions.assertThrows(IllegalStateException.class,
                 () -> factory.createModel(channel("agnes", "text-model")));
@@ -119,7 +121,7 @@ class AgentScopeModelFactoryTest {
     void shouldConfigureOpenAiThinkingParameters() throws Exception {
         AiProviderAdapterRegistry adapterRegistry = mock(AiProviderAdapterRegistry.class);
         when(adapterRegistry.normalizeApiFormat("openai")).thenReturn("openai");
-        AgentScopeModelFactory factory = new AgentScopeModelFactory(null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
+        AgentScopeModelFactory factory = new AgentScopeModelFactory(null, null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
 
         GenerateOptions enabled = configuredOptions(factory.createModel(channel("openai", "deepseek-reasoner"), true, "max"));
         GenerateOptions disabled = configuredOptions(factory.createModel(channel("openai", "deepseek-reasoner"), false, "max"));
@@ -140,7 +142,7 @@ class AgentScopeModelFactoryTest {
         when(adapterRegistry.normalizeApiFormat("nana")).thenReturn("nana");
         when(adapterRegistry.normalizeApiFormat("gemini")).thenReturn("gemini");
         when(adapterRegistry.normalizeApiFormat("anthropic")).thenReturn("anthropic");
-        AgentScopeModelFactory factory = new AgentScopeModelFactory(null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
+        AgentScopeModelFactory factory = new AgentScopeModelFactory(null, null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
 
         GenerateOptions nanaEnabled = configuredOptions(factory.createModel(channel("nana", "deepseek-chat"), true, "high"));
         GenerateOptions nanaDefault = configuredOptions(factory.createModel(channel("nana", "deepseek-chat"), true, "default"));
@@ -184,7 +186,7 @@ class AgentScopeModelFactoryTest {
     void shouldMapOpenRouterReasoningAcrossAllEffortLevels() throws Exception {
         AiProviderAdapterRegistry adapterRegistry = mock(AiProviderAdapterRegistry.class);
         when(adapterRegistry.normalizeApiFormat("openrouter")).thenReturn("openrouter");
-        AgentScopeModelFactory factory = new AgentScopeModelFactory(null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
+        AgentScopeModelFactory factory = new AgentScopeModelFactory(null, null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
 
         GenerateOptions orDefault = configuredOptions(factory.createModel(channel("openrouter", "openai/o4-mini"), true, "default"));
         GenerateOptions orLow = configuredOptions(factory.createModel(channel("openrouter", "openai/o4-mini"), true, "low"));
@@ -247,7 +249,7 @@ class AgentScopeModelFactoryTest {
         AiProviderAdapterRegistry adapterRegistry = mock(AiProviderAdapterRegistry.class);
         when(adapterRegistry.normalizeApiFormat("openai")).thenReturn("openai");
         when(adapterRegistry.normalizeApiFormat("nana")).thenReturn("nana");
-        AgentScopeModelFactory factory = new AgentScopeModelFactory(null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
+        AgentScopeModelFactory factory = new AgentScopeModelFactory(null, null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.taskScope(), adapterRegistry);
 
         Model openAiDefault = factory.createModel(channel("openai", "gpt-5"), true, "high", null, "chatCompletions");
         Model openAiResponses = factory.createModel(channel("openai", "gpt-5"), true, "high", null, "responses");

@@ -1,5 +1,6 @@
 package com.novanovastudio.ai.provider;
 
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSONArray;
@@ -185,7 +186,7 @@ public class ImagineArtProviderAdapter implements AiProviderAdapter {
                     return aiHttpClient.sendJsonRequest(context.channel(), "GET", STATUS_PATH.formatted(providerTaskId), null)
                             .map(ImagineArtProviderAdapter::dataPayload)
                             .flatMap(response -> {
-                                String status = AiTaskParameterReader.firstNonEmpty(response.getString("status")).toLowerCase(Locale.ROOT);
+                                String status = TextUtils.firstNonEmpty(response.getString("status")).toLowerCase(Locale.ROOT);
                                 int progress = AiTaskPollingSupport.readProgress(response, Math.min(95, 10 + attempt));
                                 return context.updateRunningProgress(progress).then(Mono.defer(() -> {
                                     if ("completed".equals(status)) return Mono.just(response);

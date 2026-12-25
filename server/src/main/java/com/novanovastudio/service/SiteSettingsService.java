@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.novanovastudio.security.AdminGuard;
 import com.alibaba.fastjson2.JSON;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -10,7 +11,6 @@ import com.novanovastudio.dto.SiteSettingsDtos;
 import com.novanovastudio.entity.PlatformSiteSettingsRecords;
 import com.novanovastudio.repository.SiteSettingsRepository;
 import com.novanovastudio.security.CurrentUserProvider;
-import com.novanovastudio.security.TeamScope;
 import com.novanovastudio.storage.MediaAccessService;
 import java.net.URI;
 import java.util.ArrayList;
@@ -986,11 +986,6 @@ public class SiteSettingsService {
      * @return Mono<Void> 权限校验通过信号
      */
     private Mono<Void> requirePlatformAdministrator() {
-        return currentUserProvider.currentUser().flatMap(user -> TeamScope.current()
-                .filter(scope -> scope.teamId() == 0 && "admin".equals(user.role()))
-                .switchIfEmpty(Mono.error(new BusinessException(
-                        ErrorCode.PERMISSION_DENIED,
-                        SystemMessage.of("business.onlyPlatformAdministratorCanManageSiteSettings"))))
-                .then());
+        return AdminGuard.requirePlatformAdministrator(currentUserProvider, SystemMessage.of("business.onlyPlatformAdministratorCanManageSiteSettings")).then();
     }
 }

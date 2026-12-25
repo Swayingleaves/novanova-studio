@@ -118,7 +118,7 @@ class ComicDramaShotBreakdownTest {
         when(repository.listMediaPayloads(eq("proj-1"), any())).thenReturn(Flux.empty());
         ComicDramaService service = new ComicDramaService(currentUserProvider, repository, scriptService,
                 storyboardAgentService, mock(AiTaskService.class),
-                persistenceService, transaction, new NovanovaProperties(), MediaAccessTestSupport.echo());
+                persistenceService, mock(ProjectAssetService.class), transaction, new NovanovaProperties(), MediaAccessTestSupport.echo());
 
         ComicDramaDtos.ShotDraft draft = service.generateShotDraft(new ComicDramaDtos.GenerateShotDraftRequest(
                 "proj-1", "ep-1", null, null, "紧凑利落", "", "medium", "channel::gpt", true)).block();
@@ -256,7 +256,7 @@ class ComicDramaShotBreakdownTest {
 
         ComicDramaService service = new ComicDramaService(currentUserProvider, repository, scriptService,
                 mock(StoryboardAgentService.class), mock(AiTaskService.class),
-                persistenceService, transaction, new NovanovaProperties(), MediaAccessTestSupport.echo());
+                persistenceService, mock(ProjectAssetService.class), transaction, new NovanovaProperties(), MediaAccessTestSupport.echo());
 
         service.confirmShotDraft(new ComicDramaDtos.ConfirmShotDraftRequest("proj-1", 2L, "draft-ep3")).block();
 
@@ -332,7 +332,7 @@ class ComicDramaShotBreakdownTest {
 
         ComicDramaService service = new ComicDramaService(currentUserProvider, repository, scriptService,
                 mock(StoryboardAgentService.class), mock(AiTaskService.class),
-                persistenceService, transaction, new NovanovaProperties(), MediaAccessTestSupport.echo());
+                persistenceService, mock(ProjectAssetService.class), transaction, new NovanovaProperties(), MediaAccessTestSupport.echo());
 
         service.confirmShotDraft(new ComicDramaDtos.ConfirmShotDraftRequest("proj-1", 2L, "draft-ep3")).block();
 

@@ -1,6 +1,6 @@
 "use client";
 
-import type { ServerSystemMessage } from "@/services/api/server";
+import type { ServerSystemMessage } from "@/services/api/server-ai-task";
 import { useTranslation } from "./use-translation";
 
 /** 固定系统操作沿用既有业务值，显示文案独立翻译。 */

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { AgentTimelineItem } from "../../features/canvas/api/agent";
+import type { AgentTimelineItem } from "../../services/api/canvas-agent";
 import {
     mergeTimelineItems,
     partitionTimelineByAssistantMessage,

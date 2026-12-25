@@ -7,7 +7,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 import { Button, Empty, Input, Modal, Pagination, Segmented, Skeleton, Table, Tag, DatePicker, type TableProps } from "antd";
 import { AudioLines, Copy, Image as ImageIcon, Play, Search, Video } from "lucide-react";
 
-import { listAdminTaskRecords, listTaskRecords, type ServerAdminTaskRecord, type ServerTaskRecord } from "@/services/api/server";
+import { listAdminTaskRecords, listTaskRecords, type ServerAdminTaskRecord, type ServerTaskRecord } from "@/services/api/server-credits";
 import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-button";
 import { ImageListThumbnail } from "@/features/generation/components/image-list-thumbnail";
 import { VideoListCover } from "@/features/generation/components/video-list-cover";

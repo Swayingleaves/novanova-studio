@@ -14,7 +14,7 @@ import { App, Dropdown } from "antd";
 
 import { canManageCurrentSpace, useTeamStore } from "@/features/team/stores/use-team-store";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
-import { logoutCurrentUser } from "@/services/api/server";
+import { logoutCurrentUser } from "@/services/api/server-auth";
 import { cn } from "@/shared/lib/utils";
 import { confirmPageNavigation } from "@/shared/lib/navigation-history-guard";
 import { useStorageCapacity } from "@/features/storage/use-storage-capacity";

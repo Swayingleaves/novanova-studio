@@ -1,6 +1,6 @@
 import { uploadImage, type UploadedImage } from "@/features/storage/services/image-storage";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
-import { serverGet, serverPost } from "./server";
+import { serverGet, serverPost } from "./server-request";
 
 export type ReferenceLibraryType = "pose" | "costume" | "portrait" | "character" | "prop" | "scene";
 export type PoseRenderMode = "model" | "depth";

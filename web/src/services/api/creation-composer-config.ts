@@ -1,4 +1,4 @@
-import { serverGet, serverPost } from "./server";
+import { serverGet, serverPost } from "./server-request";
 import type { CreationMode } from "@/features/generation/lib/creation-mode-preference";
 
 export type CreationComposerModuleKey = "image" | "video" | "homepage";

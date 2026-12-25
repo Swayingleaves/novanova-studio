@@ -1,6 +1,6 @@
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
 import type { CanvasBackgroundMode } from "@/shared/lib/canvas-theme";
-import type { GenerationStyleSnapshot } from "@/services/api/server";
+import type { GenerationStyleSnapshot } from "@/services/api/server-content";
 import type { VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 import type { AssetLibrary, CharacterProfile, CharacterStageKey, ItemProfile, SceneProfile, SceneStageKey } from "@/features/assets/stores/use-asset-store";
@@ -139,7 +139,7 @@ export interface CanvasAssistantMessage {
     /** 本轮助手消息关联的思考与工具执行轨迹。 */
     trace?: CanvasAssistantMessageTrace;
     /** 本轮长程执行产生的交错时间线事件（思考、工具批、文档卡片、提问卡片等）。 */
-    timeline?: import("./api/agent").AgentTimelineItem[];
+    timeline?: import("../../services/api/canvas-agent").AgentTimelineItem[];
     /** 本轮任务的执行计划，随消息一起持久化，刷新后仍能回看。 */
     plan?: CanvasAgentBatchState;
     /** 本轮实际消耗的 Token 与积分统计。 */

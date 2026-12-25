@@ -8,7 +8,7 @@ import { formatCredits } from "@/app/(user)/credits/credit-page-utils";
 import { oauth2ProviderIconPath } from "@/features/auth/lib/oauth2-provider-icons";
 import { currentLanguageTag } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
-import { getServerUserDetail } from "@/services/api/server";
+import { getServerUserDetail } from "@/services/api/server-auth";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { creditAmount } from "@/shared/lib/credit-amounts";
 

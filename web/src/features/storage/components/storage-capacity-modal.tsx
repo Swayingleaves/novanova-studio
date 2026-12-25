@@ -9,7 +9,7 @@ import { useTeamStore } from "@/features/team/stores/use-team-store";
 import { useTranslation } from "@/features/locale/use-translation";
 import { getWalletBalances } from "@/services/api/team";
 import { listStorageCapacityPackages, purchaseStorageCapacity } from "@/services/api/storage";
-import { ServerApiError } from "@/services/api/server";
+import { ServerApiError } from "@/services/api/server-request";
 import type { CapacityPurchaseRequest } from "@/services/api/storage";
 import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import { formatStorageGigabytes } from "../capacity-format";

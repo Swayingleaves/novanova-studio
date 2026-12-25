@@ -115,6 +115,9 @@ public class ScriptSourceService {
     /** 对象存储与持久化服务。 */
     private final PersistenceService persistenceService;
 
+    /** 对象存储配置服务。 */
+    private final ObjectStorageConfigService objectStorageConfigService;
+
     /** 对象存储服务。 */
     private final ObjectStorageService objectStorageService;
 
@@ -627,7 +630,7 @@ public class ScriptSourceService {
             case "pdf" -> "application/pdf";
             default -> "application/octet-stream";
         };
-        return persistenceService.getPlatformObjectStorageConfig().flatMap(config -> storageBillingService.storeObject(config,
+        return objectStorageConfigService.getPlatformObjectStorageConfig().flatMap(config -> storageBillingService.storeObject(config,
                 "script-source/" + userId + "/" + documentId + "/original." + extension, bytes,
                 StorageFileService.describe(fileName, "document", mimeType, "sourceImport"), () -> {
             // 假设默认桶保持私有；一旦匿名可读立即中止导入，避免原文泄漏。
@@ -649,7 +652,7 @@ public class ScriptSourceService {
      */
     private Mono<ScriptSourceParser.ParsedSource> downloadAndParse(ScriptSourceRepository.Document document, Path temp) {
         return storageBillingService.requireObjectAvailable(document.userId(), document.storageConfigId(), document.objectKey())
-                .then(persistenceService.getPlatformObjectStorageConfig(document.storageConfigId()))
+                .then(objectStorageConfigService.getPlatformObjectStorageConfig(document.storageConfigId()))
                 .map(config -> {
                     objectStorageService.downloadPrivateObject(config, document.objectKey(), temp);
                     return parser.parse(temp, document.fileExtension(), document.textEncoding(), document.sourceType());

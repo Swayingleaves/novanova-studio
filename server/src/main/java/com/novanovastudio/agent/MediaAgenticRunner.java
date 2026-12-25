@@ -1,5 +1,6 @@
 package com.novanovastudio.agent;
 
+import static com.novanovastudio.agent.ToolSchema.str;
 import com.alibaba.fastjson2.JSON;
 import com.novanovastudio.agent.AgenticLoopRunner.ConfiguredModelCatalog;
 import com.novanovastudio.agent.AgenticLoopRunner.LoopSpec;
@@ -527,10 +528,6 @@ public class MediaAgenticRunner {
                         "error", message == null ? "执行失败" : message))).build(),
                 Map.of())
                 .withState(ToolResultState.ERROR);
-    }
-
-    private static String str(Object raw) {
-        return raw == null ? "" : String.valueOf(raw).trim();
     }
 
     private record ResolvedSkillContext(String prompt, Map<String, Object> snapshot) {}

@@ -1,4 +1,4 @@
-import { deleteCanvasProjects, listCanvasProjects, saveCanvasProject } from "@/services/api/server";
+import { deleteCanvasProjects, listCanvasProjects, saveCanvasProject } from "@/services/api/server-media";
 
 import type { CanvasDocument } from "../types";
 

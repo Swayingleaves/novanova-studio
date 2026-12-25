@@ -1,5 +1,6 @@
 package com.novanovastudio.ai.provider;
 
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSON;
@@ -142,7 +143,7 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
         return Flux.fromIterable(AiTaskParameterReader.safeReferences(context.request().references()))
                 .index()
                 .concatMap(tuple -> mediaSupport.resolveReferenceBinary(context.task().getUserId(), tuple.getT2(), "image/png")
-                        .map(binary -> aiHttpClient.filePart("image", AiTaskParameterReader.firstNonEmpty(tuple.getT2().name(),
+                        .map(binary -> aiHttpClient.filePart("image", TextUtils.firstNonEmpty(tuple.getT2().name(),
                                 "reference-" + (tuple.getT1() + 1) + "." + mediaSupport.fileExtension(binary.mimeType(), "png")), binary.mimeType(), binary.data())))
                 .collectList()
                 .flatMap(fileParts -> {
@@ -214,7 +215,7 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
         return aiHttpClient.sendJsonRequest(context.channel(), "POST", VIDEO_GENERATION_PATH, com.novanovastudio.ai.AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
                 .map(AiJsonUtils::responsePayload)
                 .flatMap(created -> {
-                    String providerTaskId = AiTaskParameterReader.firstNonEmpty(created.getString("id"), created.getString("task_id"));
+                    String providerTaskId = TextUtils.firstNonEmpty(created.getString("id"), created.getString("task_id"));
                     if (!StringUtils.hasText(providerTaskId)) {
                         return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.newAPIVideoRequestReturnedNoTaskID")));
                     }
@@ -273,7 +274,7 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
      * @return Mono<JSONObject> 完成时返回响应，处理中返回空信号
      */
     private Mono<JSONObject> processVideoTaskStatus(AiTaskExecutionContext context, JSONObject response, int attempt) {
-        String status = AiTaskParameterReader.firstNonEmpty(response.getString("status")).toLowerCase(Locale.ROOT);
+        String status = TextUtils.firstNonEmpty(response.getString("status")).toLowerCase(Locale.ROOT);
         int progress = parseProgress(response, Math.min(95, 10 + attempt));
         return context.updateRunningProgress(Math.max(10, Math.min(95, progress))).then(Mono.defer(() -> {
             if (Set.of("completed", "success", "succeeded", "done").contains(status)) return Mono.just(response);
@@ -367,7 +368,7 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
         payload.put("duration", duration);
         payload.put("seconds", String.valueOf(duration));
         payload.put("resolution", normalizeVideoResolution(AiTaskParameterReader.parameterText(parameters, "resolution", "720p")));
-        String mode = AiTaskParameterReader.firstNonEmpty(videoGenerationMode,
+        String mode = TextUtils.firstNonEmpty(videoGenerationMode,
                 AiTaskParameterReader.parameterText(parameters, "videoGenerationMode", "text-to-video"));
         payload.put("video_generation_mode", mode);
         String size = AiTaskParameterReader.parameterText(parameters, "size", "");
@@ -386,7 +387,7 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
         }
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("aspect_ratio", normalizeAspectRatio(size));
-        Boolean watermark = booleanParameter(parameters, "watermark");
+        Boolean watermark = AiTaskParameterReader.booleanParameter(parameters, "watermark");
         if (watermark != null) metadata.put("watermark", watermark);
         // 生成音频：New API 豆包插件把 metadata 原样合进方舟请求体，只有 Seedance 认 generate_audio；海螺 H3 等没有声音开关，不写。
         Boolean audio = VideoAudioSupport.nativeValue(VideoAudioSupport.output("newapi", model), parameters);
@@ -440,24 +441,10 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
         String[] dimensions = normalized.split("x");
         try {
             double ratio = Double.parseDouble(dimensions[0]) / Double.parseDouble(dimensions[1]);
-            return SUPPORTED_ASPECT_RATIOS.stream().min(java.util.Comparator.comparingDouble(candidate -> Math.abs(ratio - ratioValue(candidate)))).orElse("16:9");
+            return SUPPORTED_ASPECT_RATIOS.stream().min(java.util.Comparator.comparingDouble(candidate -> Math.abs(ratio - AiImageSizeSupport.ratioValue(candidate)))).orElse("16:9");
         } catch (NumberFormatException exception) {
             return "16:9";
         }
-    }
-
-    /**
-     * 读取布尔参数。
-     *
-     * @param parameters Map<String, Object> 参数集合
-     * @param key String 参数名
-     * @return Boolean 参数值，未指定时返回null
-     */
-    private static Boolean booleanParameter(Map<String, Object> parameters, String key) {
-        Object value = parameters == null ? null : parameters.get(key);
-        if (value instanceof Boolean booleanValue) return booleanValue;
-        if (value instanceof String text && ("true".equalsIgnoreCase(text) || "false".equalsIgnoreCase(text))) return Boolean.parseBoolean(text);
-        return null;
     }
 
     /**
@@ -471,12 +458,12 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
         JSONObject metadata = response.getJSONObject("metadata");
         String metadataUrl = metadata == null ? "" : metadata.getString("url");
         if (StringUtils.hasText(metadataUrl)) return metadataUrl;
-        String directUrl = AiTaskParameterReader.firstNonEmpty(
+        String directUrl = TextUtils.firstNonEmpty(
                 response.getString("result_url"), response.getString("url"), response.getString("video_url"));
         if (StringUtils.hasText(directUrl)) return directUrl;
         JSONObject data = response.getJSONObject("data");
         JSONObject video = data == null ? null : data.getJSONObject("video");
-        return video == null ? "" : AiTaskParameterReader.firstNonEmpty(video.getString("url"));
+        return video == null ? "" : TextUtils.firstNonEmpty(video.getString("url"));
     }
 
     /**
@@ -512,14 +499,4 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
         }
     }
 
-    /**
-     * 计算比例数值。
-     *
-     * @param value String 宽高比
-     * @return double 宽高比例
-     */
-    private static double ratioValue(String value) {
-        String[] ratio = value.split(":");
-        return Double.parseDouble(ratio[0]) / Double.parseDouble(ratio[1]);
-    }
 }

@@ -1,6 +1,6 @@
 
 import { translateMessage as translate } from "@/features/locale/translate";
-import type { AgentAttachment } from "@/features/canvas/api/agent";
+import type { AgentAttachment } from "@/services/api/canvas-agent";
 
 type ReferenceMedia = {
     name?: string;

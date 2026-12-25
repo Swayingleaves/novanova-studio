@@ -10,7 +10,7 @@ import { LogIn } from "lucide-react";
 import { storeOAuth2Redirect } from "@/features/auth/lib/oauth2-login";
 import { oauth2ProviderIconPath } from "@/features/auth/lib/oauth2-provider-icons";
 import { TermsDialog } from "./terms-dialog";
-import { prepareOAuth2Authorization, type OAuth2ProviderInfo } from "@/services/api/server";
+import { prepareOAuth2Authorization, type OAuth2ProviderInfo } from "@/services/api/server-auth";
 
 type OAuth2LoginOptionsProps = {
     /** OAuth2登录成功后的站内跳转目标 */

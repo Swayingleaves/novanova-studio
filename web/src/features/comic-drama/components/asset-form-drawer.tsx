@@ -7,7 +7,7 @@ import { FolderOpen, ImagePlus, Trash2, Upload } from "lucide-react";
 import { AssetPickerModal, type InsertAssetPayload } from "@/features/assets/components/asset-picker-modal";
 import { useTranslation } from "@/features/locale/use-translation";
 import { listComicDramaAssetVersions } from "@/services/api/comic-drama";
-import { uploadServerMedia } from "@/services/api/server";
+import { uploadServerMedia } from "@/services/api/server-media";
 import {
     buildLibraryAssetDescription,
     COMIC_DRAMA_ASSET_TYPE_LABELS,

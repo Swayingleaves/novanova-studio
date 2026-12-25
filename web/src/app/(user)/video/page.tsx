@@ -1,5 +1,6 @@
 "use client";
 import { ShareResultButton } from "@/features/shared-work/components/share-result-button";
+import { formatConversationTime, formatThreadSectionLabel, renderGenerationStyleSnapshots } from "@/features/generation/components/creation-thread-format";
 import { useGenerationShareSources } from "@/features/shared-work/use-generation-share-sources";
 import { useInsufficientCreditsPrompt } from "@/features/credits/use-insufficient-credits-prompt";
 import { showInsufficientCredits } from "@/features/credits/insufficient-credits";
@@ -7,13 +8,12 @@ import { showInsufficientCredits } from "@/features/credits/insufficient-credits
 import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
-import { currentLanguageTag } from "@/features/locale/translate";
 
 import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { AudioLines, BookOpen, Cloud, CloudUpload, Download, FolderPlus, Cog, HelpCircle, Link2, LoaderCircle, Palette, Play, RefreshCw, Sparkles, Upload, VideoIcon } from "lucide-react";
+import { AudioLines, BookOpen, Cloud, CloudUpload, Download, FolderPlus, Cog, HelpCircle, Link2, LoaderCircle, Play, RefreshCw, Sparkles, Upload, VideoIcon } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Image, Input, Modal, Tag, Tooltip, Typography } from "antd";
 import { nanoid } from "nanoid";
@@ -24,7 +24,7 @@ import { AssetPickerModal, type InsertAssetPayload } from "@/features/assets/com
 import { useAssetStore } from "@/features/assets/stores/use-asset-store";
 import { modelCreditRequirement, useModelCreditBalance } from "@/features/team/credit-balance";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
-import type { AgentAttachment } from "@/features/canvas/api/agent";
+import type { AgentAttachment } from "@/services/api/canvas-agent";
 import { CreationWorkspace } from "@/features/generation/components/creation-workspace";
 import { FirstLastFrameUploader } from "@/features/generation/components/first-last-frame-uploader";
 import { RecentReferenceAssetPicker } from "@/features/generation/components/recent-reference-asset-picker";
@@ -108,26 +108,14 @@ import { resolveSupportedImageResolution } from "@/features/generation/lib/image
 import { availableVideoModelsForMode, quoteVideoGeneration, readVideoModelBillingConfiguration, reconcileVideoSettingsForModel, resolveBuiltinVideoReferenceLimits, resolveVideoModeForInput, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
 import { requestCreditCost } from "@/features/generation/constants/credits";
 import { cancelAiTasksWithRefundPolicy, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
-import { getAgentSessionSkills, getAgentSessionState, updateAgentSessionSkills, type AgentTimelineItem, type SuspendedQuestionPayload } from "@/features/canvas/api/agent";
+import { getAgentSessionSkills, getAgentSessionState, updateAgentSessionSkills, type AgentTimelineItem, type SuspendedQuestionPayload } from "@/services/api/canvas-agent";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { AgentQuestionCard } from "@/shared/components/agent-question-card";
 import { attachAskUserEchoesToRounds, buildAnsweredAskUserTimelineItem, injectAskUserEchoesIntoHistoryMessages, readAskUserCallId } from "@/shared/lib/agent-question-echo";
 import { mergeTimelineItems } from "@/shared/lib/agent-timeline";
-import {
-    deleteGenerationLogs,
-    getAgentSessionHistory,
-    getAiTaskPollingIntervalMilliseconds,
-    listGenerationStyles,
-    listSkills,
-    markGenerationLogViewed,
-    quoteVideoWorkflow as quoteVideoWorkflowOnServer,
-    renameGenerationLogTitle,
-    waitAiTask,
-    type GenerationStyleSnapshot,
-    type SkillOption,
-    type ServerVideoWorkflowQuote,
-    type ServerVideoWorkflowStageQuote,
-} from "@/services/api/server";
+import { getAiTaskPollingIntervalMilliseconds, quoteVideoWorkflow as quoteVideoWorkflowOnServer, waitAiTask, type ServerVideoWorkflowQuote, type ServerVideoWorkflowStageQuote } from "@/services/api/server-ai-task";
+import { listGenerationStyles, listSkills, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server-content";
+import { deleteGenerationLogs, getAgentSessionHistory, markGenerationLogViewed, renameGenerationLogTitle } from "@/services/api/server-media";
 import { findLatestPlayableVideo, hasPlayableVideoUrl } from "./video-display";
 import { PoseWhitemodelCard } from "@/features/whitemodel/pose-whitemodel-card";
 import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-button";
@@ -3407,7 +3395,7 @@ function buildVideoThreadSections(
     for (let roundIndex = 0; roundIndex < visibleRounds.length; roundIndex += 1) {
         const round = visibleRounds[roundIndex];
         const nextRound = visibleRounds[roundIndex + 1];
-        const label = formatThreadSectionLabel(round.createdAt);
+        const label = formatThreadSectionLabel(round.createdAt, translate("video.today"), translate("video.yesterday"));
         const rounds = sectionMap.get(label) || [];
         const mentionReferences: PromptImageReference[] = [
             ...round.references.map((reference, index) => ({
@@ -3529,7 +3517,7 @@ function buildVideoThreadSections(
 
     if (trailingQuestionEchoes.length > 0 && visibleRounds.length > 0) {
         const lastTimestamp = trailingQuestionEchoes[trailingQuestionEchoes.length - 1]?.createdAt || activeConversation.updatedAt || Date.now();
-        const label = formatThreadSectionLabel(lastTimestamp);
+        const label = formatThreadSectionLabel(lastTimestamp, translate("video.today"), translate("video.yesterday"));
         const rounds = sectionMap.get(label) || [];
         rounds.push({
             id: `ask-echo-trailing-${activeConversation.id}`,
@@ -3598,24 +3586,6 @@ function renderVideoRoundReferences(round: Round) {
                 >
                     <AudioLines className="size-4 shrink-0 text-[var(--studio-action)]" aria-hidden="true" />
                     <span className="truncate">{reference.name || seedanceReferenceLabel("audio", index)}</span>
-                </span>
-            ))}
-        </div>
-    );
-}
-
-function renderGenerationStyleSnapshots(snapshots?: GenerationStyleSnapshot[]) {
-    if (!snapshots?.length) return null;
-    return (
-        <div className="flex flex-wrap gap-2">
-            {snapshots.map((snapshot) => (
-                <span
-                    key={`generation-style-${snapshot.id}`}
-                    title={snapshot.stylePrompt}
-                    className="inline-flex max-w-52 items-center gap-1.5 rounded-full border border-[var(--studio-primary-line)] bg-[var(--studio-primary-soft)] px-2.5 py-1 text-xs font-medium text-[var(--studio-ink)]"
-                >
-                    <Palette className="size-3.5 shrink-0 text-[var(--studio-action)]" />
-                    <span className="truncate">{snapshot.name}</span>
                 </span>
             ))}
         </div>
@@ -3753,36 +3723,6 @@ function buildVideoAssistantText(round: Round): string {
         return translate("video.generationStoppedYouCanGenerateAgain");
     }
     return translate("video.videoReadyAddMoreShotsActionOrStyleAdjustments");
-}
-
-function formatConversationTime(value: number): string {
-    return new Date(value).toLocaleString(currentLanguageTag(), {
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-    });
-}
-
-function formatThreadSectionLabel(value: number): string {
-    const date = new Date(value);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
-
-    if (date >= today && date < tomorrow) {
-        return translate("video.today");
-    }
-    if (date >= yesterday && date < today) {
-        return translate("video.yesterday");
-    }
-    return date.toLocaleDateString(currentLanguageTag(), {
-        month: "long",
-        day: "numeric",
-    });
 }
 
 function ResultCard({

@@ -46,7 +46,7 @@ import {
 } from "lucide-react";
 
 import { listComicDramaAssetVersions, readComicDramaMediaSource, readComicDramaMediaUrl } from "@/services/api/comic-drama";
-import { getServerMediaInfo } from "@/services/api/server";
+import { getServerMediaInfo } from "@/services/api/server-media";
 import { EpisodeMergedVideoPanel } from "./episode-merged-video-panel";
 import { readAudioMetadata, uploadAudioFile } from "@/features/storage/services/audio-storage";
 import { downloadMedia } from "@/features/storage/services/media-download";
@@ -64,6 +64,7 @@ import { cameraMovementOptions } from "../lib/production-labels";
 import { ShotGenerationModal } from "./shot-generation-modal";
 import { getStoryboardFonts, getStoryboardFontOptions } from "./storyboard-fonts";
 import "./storyboard-fonts.css";
+import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { availableTextTrackPlacement, buildShotIntervals, clampPreviewPosition, clampTimelineStart, reorderTimelineTexts, timelineTextOverlaps, visibleTimelineTexts, voiceTrackEndMs, voiceTrackSourceTimeMs } from "./storyboard-timeline";
 
 const getShotSizes = (translate = translateMessage) => ([
@@ -278,6 +279,7 @@ export function StageStoryboard({
 }) {
     const translate = useTranslation();
     const { message, modal } = App.useApp();
+    const copyText = useCopyText();
     const { handleGenerationError } = useComicDramaErrorGuide();
     const pendingImpactTargets = usePendingImpactTargets();
     const workspace = useComicDramaStore((state) => state.workspace);
@@ -1234,9 +1236,8 @@ export function StageStoryboard({
     // Copy prompt text
     const handleCopyPrompt = (text: string, type: "final" | "snapshot") => {
         if (!text) return;
-        navigator.clipboard.writeText(text);
+        copyText(text, translate("comicDrama.promptCopiedToClipboard"));
         setCopiedPromptType(type);
-        message.success(translate("comicDrama.promptCopiedToClipboard"));
         setTimeout(() => setCopiedPromptType((current) => current === type ? null : current), 2000);
     };
 

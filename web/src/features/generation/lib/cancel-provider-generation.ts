@@ -1,7 +1,7 @@
 "use client";
 
 import { translateMessage } from "@/features/locale/translate";
-import { cancelAiTask, getAiTaskInfo, isProviderRequestAlreadySentError, markGenerationCancelForfeit, type ServerAiTask } from "@/services/api/server";
+import { cancelAiTask, getAiTaskInfo, isProviderRequestAlreadySentError, markGenerationCancelForfeit, type ServerAiTask } from "@/services/api/server-ai-task";
 
 export type CancelRefundOutcome = "empty" | "refunded" | "forfeited" | "declined";
 

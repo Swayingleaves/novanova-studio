@@ -7,7 +7,7 @@ import { AtSign, Clapperboard, MessageSquarePlus, Sparkles, X } from "lucide-rea
 import { useTranslation } from "@/features/locale/use-translation";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
-import { updateAgentSessionSkills, type AgentTimelineItem } from "@/features/canvas/api/agent";
+import { updateAgentSessionSkills, type AgentTimelineItem } from "@/services/api/canvas-agent";
 import { AgentSkillChips, AgentSkillSelector, resolveSelectedSkillsByIds } from "@/features/skill-market/components/agent-skill-selector";
 import {
     cancelComicDramaAgentChat,
@@ -17,7 +17,7 @@ import {
     submitComicDramaQuestionAnswers,
     type ComicDramaShotDurationLevel,
 } from "@/services/api/comic-drama";
-import { listSkills, type SkillOption } from "@/services/api/server";
+import { listSkills, type SkillOption } from "@/services/api/server-content";
 import { AgentQuestionCard } from "@/shared/components/agent-question-card";
 import { buildAnsweredAskUserTimelineItem } from "@/shared/lib/agent-question-echo";
 import {

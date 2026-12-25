@@ -14,7 +14,7 @@ import {
     Square,
 } from "lucide-react";
 
-import { downloadComicDramaExportVideo } from "@/services/api/server";
+import { downloadComicDramaExportVideo } from "@/services/api/server-media";
 import {
     downloadBlobAsMp4,
     synthesizeEpisodeVideoInBrowser,

@@ -1,5 +1,8 @@
 package com.novanovastudio.ai;
 
+import java.util.Set;
+import java.util.Locale;
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSONObject;
@@ -75,16 +78,16 @@ public class AiMediaSupport {
      * @return Mono<GeneratedBinary> 图片二进制
      */
     public Mono<GeneratedBinary> imageBinary(JSONObject item) {
-        String base64 = AiTaskParameterReader.firstNonEmpty(item.getString("b64_json"));
+        String base64 = TextUtils.firstNonEmpty(item.getString("b64_json"));
         if (StringUtils.hasText(base64)) {
             return Mono.fromCallable(() -> {
                 byte[] data = Base64.getDecoder().decode(base64);
                 // 识别图片文件头，避免JPEG内容被登记为PNG。
                 String mimeType = URLConnection.guessContentTypeFromStream(new ByteArrayInputStream(data));
-                return new GeneratedBinary(data, AiTaskParameterReader.firstNonEmpty(mimeType, "image/png"));
+                return new GeneratedBinary(data, TextUtils.firstNonEmpty(mimeType, "image/png"));
             });
         }
-        String url = AiTaskParameterReader.firstNonEmpty(item.getString("url"));
+        String url = TextUtils.firstNonEmpty(item.getString("url"));
         if (StringUtils.hasText(url)) {
             if (isDataUrl(url)) {
                 return Mono.fromSupplier(() -> dataUrlBinary(url, "image/png"));
@@ -105,11 +108,11 @@ public class AiMediaSupport {
      * @return Mono<UploadedMediaResponse> 媒体响应
      */
     public Mono<PersistenceDtos.UploadedMediaResponse> storeGeneratedImageItem(Long userId, JSONObject item, Integer width, Integer height, Integer durationMs) {
-        String url = AiTaskParameterReader.firstNonEmpty(item.getString("url"));
+        String url = TextUtils.firstNonEmpty(item.getString("url"));
         if (isHttpUrl(url)) {
             // 上游返回的图片链接先下载转存默认对象存储，同时保留原始链接。
             return storeGeneratedMediaUrl(userId, AiTaskTypes.IMAGE, url,
-                    AiTaskParameterReader.firstNonEmpty(item.getString("mime_type"), item.getString("mimeType"), "image/png"),
+                    TextUtils.firstNonEmpty(item.getString("mime_type"), item.getString("mimeType"), "image/png"),
                     width, height, durationMs);
         }
         return imageBinary(item).flatMap(binary -> storeGeneratedMedia(userId, AiTaskTypes.IMAGE,
@@ -165,7 +168,7 @@ public class AiMediaSupport {
      * @return Mono<GeneratedBinary> 参考媒体二进制
      */
     public Mono<GeneratedBinary> resolveReferenceBinary(Long userId, AiTaskDtos.AiTaskMediaReference reference, String defaultMimeType) {
-        String mimeType = AiTaskParameterReader.firstNonEmpty(reference.mimeType(), defaultMimeType);
+        String mimeType = TextUtils.firstNonEmpty(reference.mimeType(), defaultMimeType);
         return resolveReferenceUrl(userId, reference).flatMap(url -> {
             if (isDataUrl(url)) {
                 return Mono.fromSupplier(() -> dataUrlBinary(url, mimeType));
@@ -295,7 +298,7 @@ public class AiMediaSupport {
         String trimmedUrl = sourceUrl.trim();
         return aiHttpClient.readRemoteMediaHeaders(trimmedUrl)
                 .flatMap(headers -> registerRemoteMedia(userId, kind, trimmedUrl,
-                        AiTaskParameterReader.firstNonEmpty(mimeType, headers.mimeType(), "application/octet-stream"),
+                        TextUtils.firstNonEmpty(mimeType, headers.mimeType(), "application/octet-stream"),
                         headers.bytes(), width, height, durationMs));
     }
 
@@ -318,7 +321,7 @@ public class AiMediaSupport {
      * @return Mono<UploadedMediaResponse> 媒体响应
      */
     private Mono<PersistenceDtos.UploadedMediaResponse> downloadAndStoreGeneratedMedia(Long userId, String kind, String sourceUrl, String mimeType, Integer width, Integer height, Integer durationMs, String bearerToken) {
-        String resolvedMimeType = AiTaskParameterReader.firstNonEmpty(mimeType,
+        String resolvedMimeType = TextUtils.firstNonEmpty(mimeType,
                 AiTaskTypes.VIDEO.equals(kind) ? "video/mp4" : "image/png");
         if (AiTaskTypes.VIDEO.equals(kind)) {
             return storeRemoteVideoFile(userId, sourceUrl, resolvedMimeType, durationMs, bearerToken);
@@ -428,7 +431,7 @@ public class AiMediaSupport {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.dataURLMustBeBase64Encoded"));
         }
         String header = url.substring(5, commaIndex);
-        String mimeType = AiTaskParameterReader.firstNonEmpty(header.split(";")[0], defaultMimeType);
+        String mimeType = TextUtils.firstNonEmpty(header.split(";")[0], defaultMimeType);
         return new GeneratedBinary(Base64.getDecoder().decode(url.substring(commaIndex + 1)), mimeType);
     }
 
@@ -466,5 +469,33 @@ public class AiMediaSupport {
      */
     private boolean isDataUrl(String url) {
         return StringUtils.hasText(url) && url.regionMatches(true, 0, "data:", 0, 5);
+    }
+
+    /**
+     * 把语音格式规整为供应商支持的取值，不支持时回退 mp3。
+     *
+     * @param value String 原始格式
+     * @param supported Set 供应商支持的非 mp3 格式
+     * @return String 规整后的格式
+     */
+    public static String speechFormat(String value, Set<String> supported) {
+        String format = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+        return "mp3".equals(format) || supported.contains(format) ? format : "mp3";
+    }
+
+    /**
+     * 语音格式对应的 MIME 类型，未识别格式按 mp3 处理。
+     *
+     * @param format String 语音格式
+     * @return String MIME 类型
+     */
+    public static String mimeForSpeechFormat(String format) {
+        return switch (format) {
+            case "wav" -> "audio/wav";
+            case "pcm" -> "audio/pcm";
+            case "flac" -> "audio/flac";
+            case "ogg_opus" -> "audio/ogg";
+            default -> "audio/mpeg";
+        };
     }
 }

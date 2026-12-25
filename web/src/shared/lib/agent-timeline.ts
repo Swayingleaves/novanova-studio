@@ -1,4 +1,4 @@
-import type { AgentTimelineItem } from "@/features/canvas/api/agent";
+import type { AgentTimelineItem } from "@/services/api/canvas-agent";
 
 /** 按 kind="text" 的助手消息边界拆分持久化时间线，便于历史消息与挂起断点精确回显对应步骤。 */
 export function partitionTimelineByAssistantMessage(timeline: AgentTimelineItem[] | undefined) {

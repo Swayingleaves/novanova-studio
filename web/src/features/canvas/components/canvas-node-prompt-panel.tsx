@@ -18,7 +18,7 @@ import { App, Button, Modal, Select, Slider, Tooltip } from "antd";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 import { ModelPicker } from "@/features/settings/components/model-picker";
-import { listSkills, type SkillOption } from "@/services/api/server";
+import { listSkills, type SkillOption } from "@/services/api/server-content";
 import { defaultConfig, normalizeModelOptionValue, useEffectiveConfig, type AiConfig } from "@/features/settings/stores/use-config-store";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
 import { reconcileImageResolutionForModel, resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
@@ -46,7 +46,7 @@ import { autoLinkPromptReferences } from "../utils/canvas-auto-link";
 import { audioReferenceIdentityKeys, mergeAudioReferences } from "../utils/audio-references";
 import { useCanvasTheme } from "./canvas-theme-provider";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
-import type { GenerationStyleOption, GenerationStyleSnapshot } from "@/services/api/server";
+import type { GenerationStyleOption, GenerationStyleSnapshot } from "@/services/api/server-content";
 import { GenerationStyleChips, GenerationStyleMenu, useGenerationStyles } from "@/features/generation/components/generation-style-picker";
 import { filterGenerationStyles, MAX_GENERATION_STYLE_SELECTION_COUNT } from "@/features/generation/lib/generation-style-library";
 import { getStyleCommandRange, parseGenerationStyleMessage, removeStyleCommand } from "@/features/generation/lib/style-command";

@@ -6,13 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, DatePicker, Input, Modal, Pagination, Select, Space, Switch, Table, Tag, type TableProps } from "antd";
 import { Edit, Plus, RefreshCw, ShieldBan, Trash2 } from "lucide-react";
 
-import {
-    createAdminIpBlacklistRule,
-    deleteAdminIpBlacklistRule,
-    listAdminIpBlacklist,
-    updateAdminIpBlacklistRule,
-    type ServerIpBlacklistRule,
-} from "@/services/api/server";
+import { createAdminIpBlacklistRule, deleteAdminIpBlacklistRule, listAdminIpBlacklist, updateAdminIpBlacklistRule, type ServerIpBlacklistRule } from "@/services/api/server-auth";
 
 const PAGE_SIZE = 20;
 const QUERY_KEY = "admin-ip-blacklist";

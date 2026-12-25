@@ -3,7 +3,7 @@
 import { currentLanguageTag } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
-import type { UserTrendPoint } from "@/services/api/server";
+import type { UserTrendPoint } from "@/services/api/server-auth";
 import { LineChart } from "echarts/charts";
 import { GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
 import * as echarts from "echarts/core";

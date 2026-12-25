@@ -1,5 +1,8 @@
 package com.novanovastudio.controller;
 
+import com.novanovastudio.service.ProjectAssetService;
+import com.novanovastudio.service.ObjectStorageConfigService;
+import com.novanovastudio.service.ChannelModelConfigService;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSON;
@@ -47,6 +50,15 @@ public class PersistenceController {
 
     /** 业务持久化服务 */
     private final PersistenceService persistenceService;
+
+    /** 项目、素材与生成记录服务。 */
+    private final ProjectAssetService projectAssetService;
+
+    /** 对象存储配置服务。 */
+    private final ObjectStorageConfigService objectStorageConfigService;
+
+    /** AI渠道与模型配置服务。 */
+    private final ChannelModelConfigService channelModelConfigService;
 
     /** 积分服务 */
     private final CreditService creditService;
@@ -186,7 +198,7 @@ public class PersistenceController {
     @GetMapping("/config/channel/listChannels")
     @RequireRole("admin")
     public Mono<ApiResponse<PersistenceDtos.ChannelListResponse>> listChannels() {
-        return persistenceService.listChannels().map(list -> ApiResponse.ok(new PersistenceDtos.ChannelListResponse(list)));
+        return channelModelConfigService.listChannels().map(list -> ApiResponse.ok(new PersistenceDtos.ChannelListResponse(list)));
     }
 
     /**
@@ -197,19 +209,19 @@ public class PersistenceController {
     @GetMapping("/config/objectStorage/listObjectStorages")
     @RequireRole("admin")
     public Mono<ApiResponse<PersistenceDtos.ObjectStorageListResponse>> listObjectStorages() {
-        return persistenceService.listObjectStorages().map(list -> ApiResponse.ok(new PersistenceDtos.ObjectStorageListResponse(list)));
+        return objectStorageConfigService.listObjectStorages().map(list -> ApiResponse.ok(new PersistenceDtos.ObjectStorageListResponse(list)));
     }
 
     /** 创建当前用户渠道。 */
     @PostMapping("/config/channel/createChannel") @RequireRole("admin")
     public Mono<ApiResponse<AiTaskDtos.AiChannelConfig>> createChannel(@Valid @RequestBody PersistenceDtos.ChannelMutationRequest request) {
-        return persistenceService.createChannel(request).map(ApiResponse::ok);
+        return channelModelConfigService.createChannel(request).map(ApiResponse::ok);
     }
 
     /** 修改当前用户渠道。 */
     @PostMapping("/config/channel/updateChannel") @RequireRole("admin")
     public Mono<ApiResponse<AiTaskDtos.AiChannelConfig>> updateChannel(@Valid @RequestBody PersistenceDtos.ChannelMutationRequest request) {
-        return persistenceService.updateChannel(request).map(ApiResponse::ok);
+        return channelModelConfigService.updateChannel(request).map(ApiResponse::ok);
     }
 
     /**
@@ -221,7 +233,7 @@ public class PersistenceController {
     @PostMapping("/config/channel/refreshChannelModels") @RequireRole("admin")
     public Mono<ApiResponse<PersistenceDtos.ChannelModelRefreshResponse>> refreshChannelModels(
             @Valid @RequestBody PersistenceDtos.ChannelModelRefreshRequest request) {
-        return persistenceService.refreshChannelModels(request)
+        return channelModelConfigService.refreshChannelModels(request)
                 .map(result -> ApiResponse.ok(new PersistenceDtos.ChannelModelRefreshResponse(
                         result.models(), result.modelGroups(), result.catalogVersion(), result.catalogSnapshot())));
     }
@@ -235,7 +247,7 @@ public class PersistenceController {
     @PostMapping("/config/channel/syncOfficialCatalog") @RequireRole("admin")
     public Mono<ApiResponse<PersistenceDtos.SyncOfficialChannelResponse>> syncOfficialCatalog(
             @Valid @RequestBody PersistenceDtos.SyncOfficialChannelRequest request) {
-        return persistenceService.syncOfficialChannel(request).map(ApiResponse::ok);
+        return channelModelConfigService.syncOfficialChannel(request).map(ApiResponse::ok);
     }
 
     /**
@@ -247,67 +259,67 @@ public class PersistenceController {
     @PostMapping("/config/model/enableOfficialFollow") @RequireRole("admin")
     public Mono<ApiResponse<PersistenceDtos.EnableOfficialFollowResponse>> enableOfficialFollow(
             @Valid @RequestBody PersistenceDtos.EnableOfficialFollowRequest request) {
-        return persistenceService.enableOfficialFollow(request).map(ApiResponse::ok);
+        return channelModelConfigService.enableOfficialFollow(request).map(ApiResponse::ok);
     }
 
     /** 删除当前用户渠道。 */
     @PostMapping("/config/channel/deleteChannel") @RequireRole("admin")
     public Mono<ApiResponse<String>> deleteChannel(@Valid @RequestBody PersistenceDtos.ChannelIdRequest request) {
-        return persistenceService.deleteChannel(request.channelId()).thenReturn(ApiResponse.ok("ok"));
+        return channelModelConfigService.deleteChannel(request.channelId()).thenReturn(ApiResponse.ok("ok"));
     }
 
     /** 查询当前用户模型配置。 */
     @GetMapping("/config/model/listModelConfigs") @RequireRole("admin")
     public Mono<ApiResponse<PersistenceDtos.ModelConfigListResponse>> listModelConfigs() {
-        return persistenceService.listModelConfigs().map(list -> ApiResponse.ok(new PersistenceDtos.ModelConfigListResponse(list)));
+        return channelModelConfigService.listModelConfigs().map(list -> ApiResponse.ok(new PersistenceDtos.ModelConfigListResponse(list)));
     }
 
     /** 创建当前用户模型配置。 */
     @PostMapping("/config/model/createModelConfig") @RequireRole("admin")
     public Mono<ApiResponse<PersistenceDtos.ModelConfig>> createModelConfig(@Valid @RequestBody PersistenceDtos.CreateModelConfigRequest request) {
-        return persistenceService.createModelConfig(request).map(ApiResponse::ok);
+        return channelModelConfigService.createModelConfig(request).map(ApiResponse::ok);
     }
 
     /** 修改当前用户模型配置。 */
     @PostMapping("/config/model/updateModelConfig") @RequireRole("admin")
     public Mono<ApiResponse<PersistenceDtos.ModelConfig>> updateModelConfig(@Valid @RequestBody PersistenceDtos.UpdateModelConfigRequest request) {
-        return persistenceService.updateModelConfig(request).map(ApiResponse::ok);
+        return channelModelConfigService.updateModelConfig(request).map(ApiResponse::ok);
     }
 
     /** 删除当前用户模型配置。 */
     @PostMapping("/config/model/deleteModelConfig") @RequireRole("admin")
     public Mono<ApiResponse<String>> deleteModelConfig(@Valid @RequestBody PersistenceDtos.IdRequest request) {
-        return persistenceService.deleteModelConfig(request.id()).thenReturn(ApiResponse.ok("ok"));
+        return channelModelConfigService.deleteModelConfig(request.id()).thenReturn(ApiResponse.ok("ok"));
     }
 
     /** 设置当前用户默认模型。 */
     @PostMapping("/config/model/setDefaultModel") @RequireRole("admin")
     public Mono<ApiResponse<String>> setDefaultModel(@Valid @RequestBody PersistenceDtos.SetDefaultModelRequest request) {
-        return persistenceService.setDefaultModel(request).thenReturn(ApiResponse.ok("ok"));
+        return channelModelConfigService.setDefaultModel(request).thenReturn(ApiResponse.ok("ok"));
     }
 
     /** 创建对象存储。 */
     @PostMapping("/config/objectStorage/createObjectStorage") @RequireRole("admin")
     public Mono<ApiResponse<JSONObject>> createObjectStorage(@Valid @RequestBody PersistenceDtos.ObjectStorageConfig request) {
-        return persistenceService.createObjectStorage(request).map(ApiResponse::ok);
+        return objectStorageConfigService.createObjectStorage(request).map(ApiResponse::ok);
     }
 
     /** 修改对象存储。 */
     @PostMapping("/config/objectStorage/updateObjectStorage") @RequireRole("admin")
     public Mono<ApiResponse<JSONObject>> updateObjectStorage(@Valid @RequestBody PersistenceDtos.ObjectStorageConfig request) {
-        return persistenceService.updateObjectStorage(request).map(ApiResponse::ok);
+        return objectStorageConfigService.updateObjectStorage(request).map(ApiResponse::ok);
     }
 
     /** 删除对象存储。 */
     @PostMapping("/config/objectStorage/deleteObjectStorage") @RequireRole("admin")
     public Mono<ApiResponse<String>> deleteObjectStorage(@Valid @RequestBody PersistenceDtos.ObjectStorageIdRequest request) {
-        return persistenceService.deleteObjectStorage(request.storageId()).thenReturn(ApiResponse.ok("ok"));
+        return objectStorageConfigService.deleteObjectStorage(request.storageId()).thenReturn(ApiResponse.ok("ok"));
     }
 
     /** 设置默认对象存储。 */
     @PostMapping("/config/objectStorage/setDefaultObjectStorage") @RequireRole("admin")
     public Mono<ApiResponse<String>> setDefaultObjectStorage(@Valid @RequestBody PersistenceDtos.ObjectStorageIdRequest request) {
-        return persistenceService.setDefaultObjectStorage(request.storageId()).thenReturn(ApiResponse.ok("ok"));
+        return objectStorageConfigService.setDefaultObjectStorage(request.storageId()).thenReturn(ApiResponse.ok("ok"));
     }
 
     /**
@@ -320,7 +332,7 @@ public class PersistenceController {
      */
     @PostMapping("/config/objectStorage/testObjectStorage") @RequireRole("admin")
     public Mono<ApiResponse<PersistenceDtos.ObjectStorageFile>> testObjectStorage(@RequestBody PersistenceDtos.ObjectStorageConfig request) {
-        return persistenceService.testObjectStorage(request).map(ApiResponse::ok);
+        return objectStorageConfigService.testObjectStorage(request).map(ApiResponse::ok);
     }
 
     /**
@@ -330,7 +342,7 @@ public class PersistenceController {
      */
     @GetMapping("/canvas/listProjects")
     public Mono<ApiResponse<PersistenceDtos.ProjectListResponse>> listProjects() {
-        return persistenceService.listProjects().map(projects -> ApiResponse.ok(new PersistenceDtos.ProjectListResponse(projects)));
+        return projectAssetService.listProjects().map(projects -> ApiResponse.ok(new PersistenceDtos.ProjectListResponse(projects)));
     }
 
     /**
@@ -341,7 +353,7 @@ public class PersistenceController {
      */
     @PostMapping("/canvas/getProject")
     public Mono<ApiResponse<PersistenceDtos.ProjectResponse>> getProject(@Valid @RequestBody PersistenceDtos.IdRequest request) {
-        return persistenceService.getProject(request.id()).map(project -> ApiResponse.ok(new PersistenceDtos.ProjectResponse(project)));
+        return projectAssetService.getProject(request.id()).map(project -> ApiResponse.ok(new PersistenceDtos.ProjectResponse(project)));
     }
 
     /**
@@ -352,7 +364,7 @@ public class PersistenceController {
      */
     @PostMapping("/canvas/saveProject")
     public Mono<ApiResponse<PersistenceDtos.SaveProjectResponse>> saveProject(@Valid @RequestBody PersistenceDtos.SaveProjectRequest request) {
-        return persistenceService.saveProjectWithRevision(request.project())
+        return projectAssetService.saveProjectWithRevision(request.project())
                 .map(revision -> ApiResponse.ok(new PersistenceDtos.SaveProjectResponse(revision)));
     }
 
@@ -364,7 +376,7 @@ public class PersistenceController {
      */
     @PostMapping("/canvas/deleteProjects")
     public Mono<ApiResponse<String>> deleteProjects(@Valid @RequestBody PersistenceDtos.DeleteIdsRequest request) {
-        return persistenceService.deleteProjects(request.ids()).thenReturn(ApiResponse.ok("ok"));
+        return projectAssetService.deleteProjects(request.ids()).thenReturn(ApiResponse.ok("ok"));
     }
 
     /**
@@ -374,7 +386,7 @@ public class PersistenceController {
      */
     @GetMapping("/assets/listAssets")
     public Mono<ApiResponse<PersistenceDtos.AssetListResponse>> listAssets() {
-        return persistenceService.listAssets().map(assets -> ApiResponse.ok(new PersistenceDtos.AssetListResponse(assets)));
+        return projectAssetService.listAssets().map(assets -> ApiResponse.ok(new PersistenceDtos.AssetListResponse(assets)));
     }
 
     /**
@@ -385,7 +397,7 @@ public class PersistenceController {
      */
     @PostMapping("/assets/saveAsset")
     public Mono<ApiResponse<String>> saveAsset(@Valid @RequestBody PersistenceDtos.SaveAssetRequest request) {
-        return persistenceService.saveAsset(request.asset()).thenReturn(ApiResponse.ok("ok"));
+        return projectAssetService.saveAsset(request.asset()).thenReturn(ApiResponse.ok("ok"));
     }
 
     /**
@@ -396,7 +408,7 @@ public class PersistenceController {
      */
     @PostMapping("/assets/deleteAsset")
     public Mono<ApiResponse<String>> deleteAsset(@Valid @RequestBody PersistenceDtos.DeleteIdsRequest request) {
-        return persistenceService.deleteAssets(request.ids()).thenReturn(ApiResponse.ok("ok"));
+        return projectAssetService.deleteAssets(request.ids()).thenReturn(ApiResponse.ok("ok"));
     }
 
     /**
@@ -554,7 +566,7 @@ public class PersistenceController {
     @GetMapping("/generationLogs/listGenerationLogs")
     public Mono<ApiResponse<PersistenceDtos.GenerationLogListResponse>> listGenerationLogs(
             @RequestParam(required = false) String logType, @RequestParam(defaultValue = "1") int page) {
-        return persistenceService.listGenerationLogs(logType, page).map(ApiResponse::ok);
+        return projectAssetService.listGenerationLogs(logType, page).map(ApiResponse::ok);
     }
 
     /**
@@ -565,7 +577,7 @@ public class PersistenceController {
      */
     @PostMapping("/generationLogs/saveGenerationLog")
     public Mono<ApiResponse<String>> saveGenerationLog(@Valid @RequestBody PersistenceDtos.SaveGenerationLogRequest request) {
-        return persistenceService.saveGenerationLog(request.logType(), request.log()).thenReturn(ApiResponse.ok("ok"));
+        return projectAssetService.saveGenerationLog(request.logType(), request.log()).thenReturn(ApiResponse.ok("ok"));
     }
 
     /**
@@ -576,7 +588,7 @@ public class PersistenceController {
      */
     @PostMapping("/generationLogs/renameGenerationLogTitle")
     public Mono<ApiResponse<String>> renameGenerationLogTitle(@Valid @RequestBody PersistenceDtos.RenameGenerationLogTitleRequest request) {
-        return persistenceService.renameGenerationLogTitle(request.id(), request.title()).thenReturn(ApiResponse.ok("ok"));
+        return projectAssetService.renameGenerationLogTitle(request.id(), request.title()).thenReturn(ApiResponse.ok("ok"));
     }
 
     /**
@@ -587,7 +599,7 @@ public class PersistenceController {
      */
     @PostMapping("/generationLogs/markGenerationLogViewed")
     public Mono<ApiResponse<String>> markGenerationLogViewed(@Valid @RequestBody PersistenceDtos.IdRequest request) {
-        return persistenceService.markGenerationLogViewed(request.id()).thenReturn(ApiResponse.ok("ok"));
+        return projectAssetService.markGenerationLogViewed(request.id()).thenReturn(ApiResponse.ok("ok"));
     }
 
     /**
@@ -598,7 +610,7 @@ public class PersistenceController {
      */
     @PostMapping("/generationLogs/deleteGenerationLogs")
     public Mono<ApiResponse<String>> deleteGenerationLogs(@Valid @RequestBody PersistenceDtos.DeleteGenerationLogsRequest request) {
-        return persistenceService.deleteGenerationLogs(request.ids(), request.storageKeys()).thenReturn(ApiResponse.ok("ok"));
+        return projectAssetService.deleteGenerationLogs(request.ids(), request.storageKeys()).thenReturn(ApiResponse.ok("ok"));
     }
 
     /**

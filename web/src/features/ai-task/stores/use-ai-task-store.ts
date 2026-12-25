@@ -2,7 +2,8 @@
 
 import { create } from "zustand";
 
-import { getCurrentUserInfo, listAiTasks, subscribeAiTaskEvents, type ServerAiTask } from "@/services/api/server";
+import { listAiTasks, subscribeAiTaskEvents, type ServerAiTask } from "@/services/api/server-ai-task";
+import { getCurrentUserInfo } from "@/services/api/server-auth";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { notifyStorageCapacityChanged } from "@/features/storage/capacity-events";
 import { handleCompletedAiTask } from "../lib/task-completion-notification";

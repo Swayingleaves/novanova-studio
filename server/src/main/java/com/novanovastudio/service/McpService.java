@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import static com.novanovastudio.agent.ToolSchema.prop;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.AiTaskSources;
@@ -422,10 +423,6 @@ public class McpService {
             item.put("required", required);
         }
         return item;
-    }
-
-    private Map<String, Object> prop(String type, String description) {
-        return Map.of("type", type, "description", description);
     }
 
     private Map<String, Object> arrayProp(String description) {

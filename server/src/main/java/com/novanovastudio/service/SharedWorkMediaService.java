@@ -35,6 +35,9 @@ public class SharedWorkMediaService {
     private final PersistenceRepository persistenceRepository;
     /** 已有媒体及配置能力。 */
     private final PersistenceService persistenceService;
+
+    /** 对象存储配置服务。 */
+    private final ObjectStorageConfigService objectStorageConfigService;
     /** 分享媒体关联。 */
     private final SharedWorkRepository repository;
     /** 存储提供方适配器。 */
@@ -54,7 +57,7 @@ public class SharedWorkMediaService {
      * @throws BusinessException 存储不支持或匿名读取未被拒绝时抛出
      */
     public Mono<PersistenceDtos.ObjectStorageConfig> privateStorage() {
-        return persistenceService.getPlatformObjectStorageConfig().flatMap(config ->
+        return objectStorageConfigService.getPlatformObjectStorageConfig().flatMap(config ->
                 Mono.fromCallable(() -> objectStorageService.verifyPrivateBucket(config))
                         .subscribeOn(Schedulers.boundedElastic()).flatMap(verified -> verified ? Mono.just(config)
                                 : Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "当前对象存储不能保证分享副本私有，请调整存储配置后重试"))));

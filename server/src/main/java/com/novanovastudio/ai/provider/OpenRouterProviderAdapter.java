@@ -1,5 +1,6 @@
 package com.novanovastudio.ai.provider;
 
+import com.novanovastudio.common.TextUtils;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.AiErrorSupport;
@@ -117,7 +118,7 @@ public class OpenRouterProviderAdapter implements AiProviderAdapter {
         payload.put("speed", speed);
         Map<String, Object> body = AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters());
         log.info("OpenRouter语音请求: taskId={}, model={}, path=/audio/speech, speed={}", context.task().getId(), context.model(), speed);
-        return aiHttpClient.postJsonForBinary(context.channel(), "/audio/speech", body, mimeForSpeechFormat(format), "speech")
+        return aiHttpClient.postJsonForBinary(context.channel(), "/audio/speech", body, AiMediaSupport.mimeForSpeechFormat(format), "speech")
                 .flatMap(binary -> {
                     if (binary.data() == null || binary.data().length == 0) {
                         return Mono.error(AiErrorSupport.malformedResponse("execution"));
@@ -167,21 +168,12 @@ public class OpenRouterProviderAdapter implements AiProviderAdapter {
     }
 
     private static String speechFormat(String value) {
-        String format = value == null ? "" : value.trim().toLowerCase();
-        return Set.of("mp3", "pcm", "wav").contains(format) ? format : "mp3";
-    }
-
-    private static String mimeForSpeechFormat(String format) {
-        return switch (format) {
-            case "wav" -> "audio/wav";
-            case "pcm" -> "audio/pcm";
-            default -> "audio/mpeg";
-        };
+        return AiMediaSupport.speechFormat(value, Set.of("pcm", "wav"));
     }
 
     private static String speechMimeType(String contentType, String format) {
         String mimeType = contentType == null ? "" : contentType.split(";", 2)[0].trim().toLowerCase();
-        if (!StringUtils.hasText(mimeType) || "application/octet-stream".equals(mimeType)) return mimeForSpeechFormat(format);
+        if (!StringUtils.hasText(mimeType) || "application/octet-stream".equals(mimeType)) return AiMediaSupport.mimeForSpeechFormat(format);
         return mimeType;
     }
 
@@ -213,7 +205,7 @@ public class OpenRouterProviderAdapter implements AiProviderAdapter {
     private static String requireText(JSONObject response) {
         JSONArray choices = response == null ? null : response.getJSONArray("choices");
         JSONObject message = choices == null || choices.isEmpty() ? null : choices.getJSONObject(0).getJSONObject("message");
-        String text = message == null ? "" : AiTaskParameterReader.firstNonEmpty(message.getString("content"));
+        String text = message == null ? "" : TextUtils.firstNonEmpty(message.getString("content"));
         if (!StringUtils.hasText(text)) {
             throw AiErrorSupport.malformedResponse("execution");
         }

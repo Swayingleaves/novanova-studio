@@ -1,5 +1,6 @@
 package com.novanovastudio.security.oauth2;
 
+import static com.novanovastudio.common.TextUtils.firstNonEmpty;
 import com.novanovastudio.service.OAuthProviderConfigService;
 import java.net.URI;
 import java.util.Locale;
@@ -238,18 +239,4 @@ public class LinuxDoOAuth2Provider implements ThirdPartyOAuth2Provider {
         return separatorIndex > 0 ? email.substring(0, separatorIndex) : email;
     }
 
-    /**
-     * 返回第一个非空字符串。
-     *
-     * @param values String[] 候选字符串
-     * @return String 第一个非空字符串
-     */
-    private String firstNonEmpty(String... values) {
-        for (String value : values) {
-            if (StringUtils.hasText(value)) {
-                return value.trim();
-            }
-        }
-        return "";
-    }
 }

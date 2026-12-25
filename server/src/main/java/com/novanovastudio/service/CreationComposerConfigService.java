@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.novanovastudio.security.AdminGuard;
 import com.alibaba.fastjson2.JSON;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -8,7 +9,6 @@ import com.novanovastudio.entity.PlatformCreationComposerConfigRecords;
 import com.novanovastudio.repository.CreationComposerConfigRepository;
 import com.novanovastudio.security.CurrentUser;
 import com.novanovastudio.security.CurrentUserProvider;
-import com.novanovastudio.security.TeamScope;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -265,11 +265,7 @@ public class CreationComposerConfigService {
      * @return 当前平台管理员
      */
     private Mono<CurrentUser> requirePlatformAdministrator() {
-        return currentUserProvider.currentUser().flatMap(user -> TeamScope.current()
-                .filter(scope -> scope.teamId() == 0 && "admin".equals(user.role()))
-                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED,
-                        "仅平台管理员可修改 AI 对话框配置")))
-                .thenReturn(user));
+        return AdminGuard.requirePlatformAdministrator(currentUserProvider, "仅平台管理员可修改 AI 对话框配置");
     }
 
     /**

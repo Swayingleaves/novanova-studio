@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ModelChannel } from "./use-config-store";
 import { configFromModelConfigs, normalizeServerModelConfig, selectableModelsByCapability, useConfigStore } from "./use-config-store";
-import type { ServerModelConfig } from "@/services/api/server";
+import type { ServerModelConfig } from "@/services/api/server-channels";
 
 /** 构造模型配置，只声明与用例相关的字段。 */
 function configuration(modelName: string, patch: Partial<ServerModelConfig> = {}): ServerModelConfig {

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { CheckCircle2, ChevronRight, FileText, LoaderCircle, MapPin, Sparkles, Wrench, XCircle } from "lucide-react";
 import { AgentQuestionEcho } from "@/shared/components/agent-question-echo";
-import type { AgentTimelineItem, AgentWorkspaceDoc } from "../api/agent";
+import type { AgentTimelineItem, AgentWorkspaceDoc } from "../../../services/api/canvas-agent";
 import { useCanvasTheme } from "./canvas-theme-provider";
 
 type CanvasAgentTimelineProps = {

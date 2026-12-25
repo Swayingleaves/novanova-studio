@@ -12,7 +12,7 @@ import { applyAnnouncementTargetModel } from "@/features/notification/lib/announ
 import { useNotificationStore } from "@/features/notification/stores/use-notification-store";
 import { useCachedNotificationImage } from "@/features/notification/lib/notification-image-cache";
 import { useRouter } from "@/shared/lib/team-navigation";
-import type { SystemNotification } from "@/services/api/server";
+import type { SystemNotification } from "@/services/api/server-content";
 
 type NotificationDetailModalProps = {
     notification: SystemNotification | null;

@@ -58,16 +58,11 @@
             <artifactId>jsoup</artifactId>
             <version>1.22.1</version>
         </dependency>
-        <!-- 图片高质量压缩。metadata-extractor 供 Thumbnailator 读取拍摄方向，避免竖图被压扁或转倒。 -->
+        <!-- 图片高质量压缩，Thumbnailator 自带读取 EXIF 拍摄方向的能力。 -->
         <dependency>
             <groupId>net.coobird</groupId>
             <artifactId>thumbnailator</artifactId>
             <version>0.4.20</version>
-        </dependency>
-        <dependency>
-            <groupId>com.drewnoakes</groupId>
-            <artifactId>metadata-extractor</artifactId>
-            <version>2.18.0</version>
         </dependency>
         <!-- 纯 Java MP3 容器与时长解析，替代 FFprobe 校验上传音频。 -->
         <dependency>
@@ -101,7 +96,7 @@
         </dependency>
         <dependency>
             <groupId>io.agentscope</groupId>
-            <artifactId>agentscope-harness</artifactId>
+            <artifactId>agentscope-core</artifactId>
             <version>${agentscope.version}</version>
         </dependency>
         <dependency>
@@ -134,6 +129,13 @@
             <groupId>com.alipay.sdk</groupId>
             <artifactId>alipay-sdk-java</artifactId>
             <version>${alipay.sdk.version}</version>
+            <exclusions>
+                <!-- 旧版 BouncyCastle，与 aliyun-sdk-oss 带入的 bcprov-jdk18on 类重复 -->
+                <exclusion>
+                    <groupId>org.bouncycastle</groupId>
+                    <artifactId>bcprov-jdk15on</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <!-- 微信支付 Native 扫码支付官方 SDK -->
         <dependency>
@@ -186,6 +188,11 @@
                 <exclusion>
                     <groupId>commons-logging</groupId>
                     <artifactId>commons-logging</artifactId>
+                </exclusion>
+                <!-- 旧版 BouncyCastle，与 aliyun-sdk-oss 带入的 bcprov-jdk18on 类重复 -->
+                <exclusion>
+                    <groupId>org.bouncycastle</groupId>
+                    <artifactId>bcprov-jdk15on</artifactId>
                 </exclusion>
             </exclusions>
         </dependency>
@@ -296,6 +303,13 @@
                 <configuration>
                     <!-- 使用项目根目录作为本地运行目录，确保外部提示词路径与Docker挂载约定一致。 -->
                     <workingDirectory>${project.basedir}/..</workingDirectory>
+                    <!-- Lombok 仅编译期使用，不打入可执行 jar -->
+                    <excludes>
+                        <exclude>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok</artifactId>
+                        </exclude>
+                    </excludes>
                 </configuration>
             </plugin>
         </plugins>

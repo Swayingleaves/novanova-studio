@@ -2,7 +2,8 @@ import type { CreditAmount } from "@/shared/lib/credit-amounts";
 
 import { translateMessage as translate } from "@/features/locale/translate";
 import type { CanvasStoryboardAsset, CanvasStoryboardAssetGenerationSettings, CanvasStoryboardAssetImage, CanvasStoryboardShot } from "@/features/canvas/types";
-import { serverPost, type ServerAiTask } from "./server";
+import { type ServerAiTask } from "./server-ai-task";
+import { serverPost } from "./server-request";
 
 export type GenerateStoryboardParams = {
     scriptContent: string;

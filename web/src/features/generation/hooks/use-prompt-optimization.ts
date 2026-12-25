@@ -6,10 +6,10 @@ import { useTranslation } from "@/features/locale/use-translation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { App } from "antd";
 
-import { optimizeGenerationPrompt } from "@/features/generation/api/prompt-optimization";
+import { optimizeGenerationPrompt } from "@/services/api/prompt-optimization";
 import { normalizeOptimizedImageMentions, type PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
-import type { PromptOptimizationType } from "@/services/api/server";
+import type { PromptOptimizationType } from "@/services/api/server-ai-task";
 
 type OptimizePromptOptions = {
     operationId: string;

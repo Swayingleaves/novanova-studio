@@ -3,7 +3,7 @@ import { translateMessage as translate } from "@/features/locale/translate";
 
 
 import { saveAs } from "file-saver";
-import { downloadServerMedia } from "@/services/api/server";
+import { downloadServerMedia } from "@/services/api/server-media";
 import { applyAiWatermark } from "@/features/watermark/lib/apply-watermark";
 import { useWatermarkStore } from "@/features/watermark/stores/use-watermark-store";
 

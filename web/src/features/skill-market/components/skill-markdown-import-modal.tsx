@@ -5,7 +5,7 @@ import { App, Button, Input, Modal } from "antd";
 import { FileCode2, Upload } from "lucide-react";
 
 import { useTranslation } from "@/features/locale/use-translation";
-import { createUserSkill, type SkillMode, type SkillOption, type SkillType } from "@/services/api/server";
+import { createUserSkill, type SkillMode, type SkillOption, type SkillType } from "@/services/api/server-content";
 import { parseSkillMarkdown, type ParsedSkillMarkdown } from "@/features/skill-market/lib/skill-markdown";
 
 type SkillMarkdownImportModalProps = {

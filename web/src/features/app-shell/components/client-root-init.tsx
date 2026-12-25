@@ -17,7 +17,8 @@ import { applyPendingAnnouncementTargetModel } from "@/features/notification/lib
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
-import { getCurrentUserInfo, subscribeCreditBalanceEvents } from "@/services/api/server";
+import { subscribeCreditBalanceEvents } from "@/services/api/server-ai-task";
+import { getCurrentUserInfo } from "@/services/api/server-auth";
 import { canInitializeSpaceBusiness } from "@/features/team/team-entry";
 import { startPageActivityPolling } from "@/shared/lib/page-activity-polling";
 

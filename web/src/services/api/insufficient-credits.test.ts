@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { serverPost, ServerApiError, waitAiTask, subscribeAiTaskEvents } from "./server";
+import { waitAiTask, subscribeAiTaskEvents } from "./server-ai-task";
+import { serverPost, ServerApiError } from "./server-request";
 import { useInsufficientCreditsStore } from "@/features/credits/insufficient-credits";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 

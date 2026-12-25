@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.novanovastudio.security.AdminGuard;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.common.SystemMessage;
@@ -7,14 +8,10 @@ import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.TimeoutDtos;
 import com.novanovastudio.repository.TimeoutSettingsRepository;
 import com.novanovastudio.security.CurrentUserProvider;
-import com.novanovastudio.security.TeamScope;
 import java.time.OffsetDateTime;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.context.event.EventListener;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 
@@ -27,7 +24,7 @@ import reactor.core.publisher.Mono;
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class TimeoutSettingsService {
+public class TimeoutSettingsService extends PolledSettingsService {
 
     /** 超时设置仓储。 */
     private final TimeoutSettingsRepository repository;
@@ -49,35 +46,15 @@ public class TimeoutSettingsService {
     public record OfficialCatalogSyncIntervalChangedEvent(int intervalMinutes) {
     }
 
-    /** 已应用到本进程的设置更新时间，避免较旧的刷新覆盖较新的保存。 */
-    private OffsetDateTime appliedAt;
-
-    /**
-     * 应用启动后立即加载超时设置。
-     */
-    @EventListener(ApplicationReadyEvent.class)
-    public void loadOnStartup() {
-        refresh().subscribe();
+    @Override
+    protected String settingsName() {
+        return "超时设置";
     }
 
-    /**
-     * 定期刷新，让其他实例看到管理后台的修改。
-     *
-     * @return Mono<Void> 刷新完成
-     */
-    @Scheduled(fixedDelay = 5000, initialDelay = 5000)
-    public Mono<Void> refresh() {
+    @Override
+    protected Mono<?> loadAndApply() {
         return repository.find()
-                .doOnNext(row -> apply(row.settings(), row.updatedAt()))
-                .switchIfEmpty(Mono.defer(() -> {
-                    log.error("平台超时设置不存在");
-                    return Mono.empty();
-                }))
-                .then()
-                .onErrorResume(error -> {
-                    log.error("读取超时设置失败", error);
-                    return Mono.empty();
-                });
+                .doOnNext(row -> apply(row.settings(), row.updatedAt()));
     }
 
     /**
@@ -117,11 +94,7 @@ public class TimeoutSettingsService {
      * @return Mono<Void> 校验通过
      */
     private Mono<Void> requirePlatformAdministrator() {
-        return currentUserProvider.currentUser().flatMap(user -> TeamScope.current()
-                .filter(scope -> scope.teamId() == 0 && "admin".equals(user.role()))
-                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED,
-                        SystemMessage.of("business.onlyPlatformAdministratorCanManageTimeoutSettings"))))
-                .then());
+        return AdminGuard.requirePlatformAdministrator(currentUserProvider, SystemMessage.of("business.onlyPlatformAdministratorCanManageTimeoutSettings")).then();
     }
 
     /**
@@ -133,7 +106,7 @@ public class TimeoutSettingsService {
     private void apply(TimeoutDtos.TimeoutSettings settings, OffsetDateTime updatedAt) {
         Integer changedSyncInterval = null;
         synchronized (this) {
-            if (appliedAt != null && updatedAt != null && updatedAt.isBefore(appliedAt)) {
+            if (isStale(updatedAt)) {
                 return;
             }
             NovanovaProperties.RuntimeTimeouts next = new NovanovaProperties.RuntimeTimeouts(
@@ -144,9 +117,7 @@ public class TimeoutSettingsService {
                     settings.aiTaskPollingIntervalSeconds(), settings.officialCatalogSyncIntervalMinutes());
             NovanovaProperties.RuntimeTimeouts previous = properties.timeoutSettings();
             properties.replaceTimeoutSettings(next);
-            if (updatedAt != null) {
-                appliedAt = updatedAt;
-            }
+            markApplied(updatedAt);
             if (!next.equals(previous)) {
                 log.info("已应用超时和轮询设置: aiRequestBody={}s, storyboard={}s, script={}s, storyBible={}s, taskWait={}s, videoWait={}s, composition={}s, cos={}ms, polling={}s, officialCatalogSync={}m",
                         next.aiRequestBodyTimeoutSeconds(), next.storyboardAgentTimeoutSeconds(), next.scriptAgentTimeoutSeconds(),

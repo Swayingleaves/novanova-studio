@@ -10,7 +10,7 @@ import { App, Button, Modal } from "antd";
 import { ArrowRight } from "lucide-react";
 
 import { useUserStore } from "@/features/auth/stores/use-user-store";
-import { acknowledgeWelcome } from "@/services/api/server";
+import { acknowledgeWelcome } from "@/services/api/server-auth";
 import { useSpaceBrand } from "@/features/team/use-space-brand";
 
 export function WelcomeModal() {

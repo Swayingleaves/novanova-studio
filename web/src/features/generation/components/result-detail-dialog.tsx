@@ -13,6 +13,7 @@ import type { ReferenceVideo } from "@/features/generation/types/media";
 import { ShareResultButton } from "@/features/shared-work/components/share-result-button";
 import { WatermarkBadge } from "@/features/watermark/components/watermark-badge";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
+import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 /** 详情弹窗左侧展示的媒体信息 */
 export type ResultDetailMedia = {
@@ -96,14 +97,7 @@ export function ResultDetailDialog({ detail, onClose }: { detail: ResultDetail |
         }
     };
 
-    const copyText = async (text: string, successText = translate("generation.copied")) => {
-        try {
-            await navigator.clipboard.writeText(text);
-            message.success(successText);
-        } catch {
-            message.error(translate("generation.copyFailed"));
-        }
-    };
+    const copyText = useCopyText();
 
     return (
         <Modal

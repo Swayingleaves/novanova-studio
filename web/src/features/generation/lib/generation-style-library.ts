@@ -1,4 +1,4 @@
-import type { GenerationStyleOption } from "@/services/api/server";
+import type { GenerationStyleOption } from "@/services/api/server-content";
 
 /** 当前生成请求最多选择的风格数量。 */
 export const MAX_GENERATION_STYLE_SELECTION_COUNT = 1;

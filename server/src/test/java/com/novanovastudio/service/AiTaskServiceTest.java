@@ -80,6 +80,9 @@ class AiTaskServiceTest {
     @Mock
     private PersistenceService persistenceService;
 
+    @Mock
+    private ChannelModelConfigService channelModelConfigService;
+
     /** 媒体读地址签发 */
     @Mock
     private MediaAccessService mediaAccessService;
@@ -132,14 +135,14 @@ class AiTaskServiceTest {
     void setUp() {
         executionOrder = new ArrayList<>();
         when(persistenceService.requireStorageWritable(org.mockito.ArgumentMatchers.anyLong())).thenReturn(Mono.empty());
-        service = new AiTaskService(com.novanovastudio.TeamTestSupport.taskScope(), repository, currentUserProvider, properties, persistenceService, null, mediaAccessService, eventPublisher, taskQueue, modelTaskExecutionDispatcher, orchestrator, adapterRegistry, customProviderAdapter, creditService, transactionalOperator);
+        service = new AiTaskService(com.novanovastudio.TeamTestSupport.taskScope(), repository, currentUserProvider, properties, persistenceService, channelModelConfigService, null, mediaAccessService, eventPublisher, taskQueue, modelTaskExecutionDispatcher, orchestrator, adapterRegistry, customProviderAdapter, creditService, transactionalOperator);
         org.mockito.Mockito.lenient().when(mediaAccessService.signJson(any(), any())).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
 
         AiTaskDtos.AiChannelConfig channel = new AiTaskDtos.AiChannelConfig(
                 "channel-1", "图片渠道", "https://example.com", "key", "openai", List.of("model-1"));
         when(currentUserProvider.currentUserId()).thenReturn(Mono.just(7L));
-        when(persistenceService.getPlatformAiChannels()).thenReturn(Mono.just(List.of(channel)));
-        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(
+        when(channelModelConfigService.getPlatformAiChannels()).thenReturn(Mono.just(List.of(channel)));
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(
                 new PersistenceDtos.ModelConfig("model-config-1", "channel-1", "model-1", AiTaskTypes.IMAGE, List.of(), true, 0, java.math.BigDecimal.valueOf(0), true, "high"),
                 new PersistenceDtos.ModelConfig("model-config-2", "channel-1", "model-1", AiTaskTypes.VIDEO,
                         List.of(VideoGenerationMode.TEXT_TO_VIDEO, VideoGenerationMode.IMAGE_TO_VIDEO, VideoGenerationMode.REFERENCE_TO_VIDEO), true, 0, java.math.BigDecimal.valueOf(0), true, "high", "generation", 1,
@@ -313,7 +316,7 @@ class AiTaskServiceTest {
                 "model-config-1", "channel-1", "model-1", AiTaskTypes.IMAGE, List.of(), true, 0, java.math.BigDecimal.ZERO,
                 false, "high", "generation", 1, new JSONObject(), null, null, null, false, null, 0L, true,
                 Map.of("9:16", Map.of("2K", "1440x2560")));
-        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(enabled)));
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(enabled)));
         AiGenerationTask queuedTask = task("task-1");
         queuedTask.setRequestData(JSON.toJSONString(new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.IMAGE, "图片", "model-1",
                 Map.of("size", "9:16", "resolution", "2K"), List.of(), List.of(), AiTaskSources.IMAGE_PAGE)));
@@ -558,7 +561,7 @@ class AiTaskServiceTest {
         var constraints = new VideoGenerationConstraints(2, 10, 0, 0, List.of("16:9"), 0, 1);
         var group = new PersistenceDtos.CustomModelGroupConfig("/video", "POST", "video", "{}", null, null,
                 "url", null, null, null, null, null, null, constraints, null);
-        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
                 "model-config-2", "channel-1", "model-1", AiTaskTypes.VIDEO, List.of("reference-to-video", "audio-input"),
                 true, 0, java.math.BigDecimal.ZERO, false, "high", "generation", 1, new JSONObject(),
                 new VideoBillingConfiguration("generation", 3, null, Map.of("reference-to-video", Map.of("720p", java.math.BigDecimal.TEN))),
@@ -583,9 +586,9 @@ class AiTaskServiceTest {
     /** 仅开启图生视频和音频输入（未开启全能参考）的非自定义和自定义模型均允许图+音任务，超分模式仍拒绝音频。 */
     @Test
     void shouldAllowImageToVideoWithAudioWithoutUniversalReference() {
-        when(persistenceService.getPlatformAiChannels()).thenReturn(Mono.just(List.of(new AiTaskDtos.AiChannelConfig(
+        when(channelModelConfigService.getPlatformAiChannels()).thenReturn(Mono.just(List.of(new AiTaskDtos.AiChannelConfig(
                 "channel-1", "音频测试渠道", "https://example.com", "key", "minimax", List.of("model-1")))));
-        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
                 "model-config-2", "channel-1", "model-1", AiTaskTypes.VIDEO, List.of("image-to-video", "video-upscale", "audio-input"),
                 true, 0, java.math.BigDecimal.ZERO, true, "high", "generation", 1, new JSONObject(),
                 new VideoBillingConfiguration("generation", 3, null, Map.of("image-to-video", Map.of("720p", java.math.BigDecimal.TEN), "video-upscale", Map.of("1080p", java.math.BigDecimal.TEN))),
@@ -603,7 +606,7 @@ class AiTaskServiceTest {
         var customConstraints = new VideoGenerationConstraints(2, 10, 1, 2, List.of("16:9"), null, 1);
         var customGroup = new PersistenceDtos.CustomModelGroupConfig("/video", "POST", "video", "{}", null, null,
                 "url", null, null, null, null, null, null, customConstraints, null);
-        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
                 "model-config-2", "channel-1", "model-1", AiTaskTypes.VIDEO, List.of("image-to-video", "audio-input"),
                 true, 0, java.math.BigDecimal.ZERO, false, "high", "generation", 1, new JSONObject(),
                 new VideoBillingConfiguration("generation", 3, null, Map.of("image-to-video", Map.of("720p", java.math.BigDecimal.TEN))),
@@ -626,9 +629,9 @@ class AiTaskServiceTest {
      * @param format String 渠道格式
      */
     private void configureAudioModel(String format) {
-        when(persistenceService.getPlatformAiChannels()).thenReturn(Mono.just(List.of(new AiTaskDtos.AiChannelConfig(
+        when(channelModelConfigService.getPlatformAiChannels()).thenReturn(Mono.just(List.of(new AiTaskDtos.AiChannelConfig(
                 "channel-1", "音频测试渠道", "https://example.com", "key", format, List.of("model-1")))));
-        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
                 "model-config-2", "channel-1", "model-1", AiTaskTypes.VIDEO, List.of("reference-to-video", "audio-input"), true, 0, java.math.BigDecimal.valueOf(0), true, "high", "generation", 1,
                 new com.alibaba.fastjson2.JSONObject(), new VideoBillingConfiguration("generation", 3, null, Map.of("reference-to-video", Map.of("720p", java.math.BigDecimal.valueOf(10)))), null, null, false, null))));
     }
@@ -747,7 +750,7 @@ class AiTaskServiceTest {
         var reference = new VideoGenerationConstraints(2, 10, 0, referenceImages, List.of("16:9"), 1, 0);
         var textGroup = new PersistenceDtos.CustomModelGroupConfig("/video", "POST", "video", "{}", null, null, "url", null, null, null, null, null, null, text, null);
         var referenceGroup = new PersistenceDtos.CustomModelGroupConfig("/video", "POST", "video", "{}", null, null, "url", null, null, null, null, null, null, reference, null);
-        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
                 "model-config-2", "channel-1", "model-1", "video", List.of("text-to-video", "reference-to-video"), true, 0, java.math.BigDecimal.ZERO,
                 false, "high", "generation", 1, new JSONObject(), new VideoBillingConfiguration("generation", 3, null,
                 Map.of("text-to-video", Map.of("720p", java.math.BigDecimal.ONE), "reference-to-video", Map.of("720p", java.math.BigDecimal.ONE))),
@@ -760,7 +763,7 @@ class AiTaskServiceTest {
         var upscaleConstraints = new VideoGenerationConstraints(5, 30, null, null, null, null, null);
         var upscaleGroup = new PersistenceDtos.CustomModelGroupConfig("/video/upscale", "POST", "upscale-model", "{}",
                 null, null, "url", null, null, null, null, null, null, upscaleConstraints, null);
-        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
                 "model-config-upscale", "channel-1", "model-1", "video", List.of("video-upscale"), true, 0, java.math.BigDecimal.ZERO,
                 false, "high", "second", 1, new JSONObject(), new VideoBillingConfiguration("second", 3, 15,
                 Map.of("video-upscale", Map.of("1080p", java.math.BigDecimal.valueOf(3)))),
@@ -800,7 +803,7 @@ class AiTaskServiceTest {
         var captureConstraints = new VideoGenerationConstraints(2, 10, null, null, null, null, null);
         var captureGroup = new PersistenceDtos.CustomModelGroupConfig("/video/capture", "POST", "capture-model", "{}",
                 null, null, "url", null, null, null, null, null, null, captureConstraints, null);
-        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
                 "model-config-capture", "channel-1", "model-1", "video", List.of("deep-motion-capture"), true, 0, java.math.BigDecimal.ZERO,
                 false, "high", "second", 1, new JSONObject(), new VideoBillingConfiguration("token", 2, 15,
                 Map.of("deep-motion-capture", Map.of("auto", java.math.BigDecimal.valueOf(3))), null, null, null, null, null, null, "second"),
@@ -842,7 +845,7 @@ class AiTaskServiceTest {
     /** 首尾帧请求缺少图片角色时按顺序自动补齐，显式颠倒角色仍必须拦截。 */
     @Test
     void shouldBackfillMissingFirstLastFrameRolesAndRejectReversedRoles() {
-        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(new PersistenceDtos.ModelConfig(
                 "model-config-flf", "channel-1", "model-1", "video", List.of(VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO), true, 0, java.math.BigDecimal.ZERO,
                 false, "high", "generation", 1, new JSONObject(), new VideoBillingConfiguration("generation", 3, 15,
                 Map.of(VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO, Map.of("720p", java.math.BigDecimal.valueOf(10)))),

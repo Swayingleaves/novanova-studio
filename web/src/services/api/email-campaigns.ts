@@ -1,4 +1,4 @@
-import { serverGet, serverPost } from "./server";
+import { serverGet, serverPost } from "./server-request";
 
 export type EmailCampaignSettings = {
     configured: boolean;

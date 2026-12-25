@@ -12,13 +12,7 @@ import { BrandLoader } from "@/shared/components/brand-loader";
 import { consumeOAuth2Redirect, isWeChatTermsPending, oauth2ErrorMessage } from "@/features/auth/lib/oauth2-login";
 import { oauth2ProviderIconPath } from "@/features/auth/lib/oauth2-provider-icons";
 import { completeAuthentication } from "@/features/auth/lib/complete-authentication";
-import {
-    completeOAuth2EmailBinding,
-    exchangeOAuth2LoginCode,
-    getOAuth2PendingBinding,
-    sendOAuth2BindingEmailCode,
-    type OAuth2PendingBindingInfo,
-} from "@/services/api/server";
+import { completeOAuth2EmailBinding, exchangeOAuth2LoginCode, getOAuth2PendingBinding, sendOAuth2BindingEmailCode, type OAuth2PendingBindingInfo } from "@/services/api/server-auth";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 

@@ -5,7 +5,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BookOpenText, ChevronRight, Clapperboard, GripVertical, ImageIcon, List, LoaderCircle, Plus, Video } from "lucide-react";
-import { listSkills, type SkillOption } from "@/services/api/server";
+import { listSkills, type SkillOption } from "@/services/api/server-content";
 
 import type { CanvasTheme, CanvasBackgroundMode } from "@/shared/lib/canvas-theme";
 import { useCanvasTheme } from "../components/canvas-theme-provider";

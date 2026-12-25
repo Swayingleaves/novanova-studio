@@ -1,4 +1,4 @@
-import { serverGet, serverPost } from "./server";
+import { serverGet, serverPost } from "./server-request";
 import { requestBrowserNotificationPermission } from "@/features/ai-task/lib/task-completion-notification";
 import type { ProductDetails } from "./ecommerce";
 import type { AudioStrategy, CloneMode, ViralCloneKey } from "@/features/viral-clone/modes";

@@ -69,6 +69,9 @@ public class ComicDramaService {
     /** 无限画布持久化服务，用于验证画布归属。 */
     private final PersistenceService persistenceService;
 
+    /** 项目、素材与生成记录服务。 */
+    private final ProjectAssetService projectAssetService;
+
     /** 响应式事务操作器。 */
     private final TransactionalOperator transactionalOperator;
 
@@ -1069,7 +1072,7 @@ public class ComicDramaService {
      */
     public Mono<ComicDramaDtos.TimelineText> saveTimelineText(ComicDramaDtos.SaveTimelineTextRequest request) {
         ComicDramaDtos.TimelineText timelineText = request.timelineText();
-        StoryboardFontCatalog.fileName(timelineText.fontFamily());
+        StoryboardFontCatalog.requireSupported(timelineText.fontFamily());
         if (timelineText.endMs() <= timelineText.startMs() || timelineText.fontSize() > 120
                 || timelineText.trackNumber() < 0 || timelineText.trackNumber() > 2) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "文字片段时间、字号或轨道编号无效"));
@@ -1128,7 +1131,7 @@ public class ComicDramaService {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "文字片段列表无效");
         }
         for (ComicDramaDtos.TimelineText item : changed) {
-            StoryboardFontCatalog.fileName(item.fontFamily());
+            StoryboardFontCatalog.requireSupported(item.fontFamily());
             ComicDramaDtos.TimelineText current = finalTexts.get(item.id());
             if (current == null ? item.revision() != 0 : current.revision() != item.revision()) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, "文字片段已变更，请刷新后重试");
@@ -1300,7 +1303,7 @@ public class ComicDramaService {
                 request.canvasProjectId(), request.nodeId(), new JSONObject(), OffsetDateTime.now(), OffsetDateTime.now());
         return currentUserProvider.currentUserId().flatMap(userId -> transactionalOperator.transactional(
                 requireProjectRevision(userId, request.projectId(), request.expectedRevision())
-                        .then(Mono.zip(persistenceService.getProject(request.canvasProjectId()),
+                        .then(Mono.zip(projectAssetService.getProject(request.canvasProjectId()),
                                 repository.existsProjectEntity(request.projectId(), request.entityType(), request.entityId())))
                         .flatMap(tuple -> {
                             if (!tuple.getT2()) {

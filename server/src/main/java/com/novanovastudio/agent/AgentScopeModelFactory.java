@@ -1,5 +1,6 @@
 package com.novanovastudio.agent;
 
+import com.novanovastudio.service.ChannelModelConfigService;
 import java.math.BigDecimal;
 import com.novanovastudio.common.CreditAmounts;
 
@@ -52,6 +53,9 @@ public class AgentScopeModelFactory {
 
     /** 平台配置服务 */
     private final PersistenceService persistenceService;
+
+    /** AI渠道与模型配置服务。 */
+    private final ChannelModelConfigService channelModelConfigService;
     /** 资源实际归属。 */
     private final com.novanovastudio.repository.TeamRepository teamRepository;
     /** 每次外部模型调用前重新检查团队。 */
@@ -83,7 +87,7 @@ public class AgentScopeModelFactory {
      */
     public Mono<TextModelSelection> defaultTextModelSelection() {
         return Mono.deferContextual(modelContext -> teamTaskScopeService.requireCurrentActive()
-                .then(Mono.zip(persistenceService.getPlatformAiChannels(), persistenceService.getPlatformModelConfigs()))
+                .then(Mono.zip(channelModelConfigService.getPlatformAiChannels(), channelModelConfigService.getPlatformModelConfigs()))
                 .flatMap(tuple -> {
                     List<AiTaskDtos.AiChannelConfig> channels = tuple.getT1();
                     java.util.Optional<ResolvedTextModel> selectedModel = tuple.getT2().stream()
@@ -158,7 +162,7 @@ public class AgentScopeModelFactory {
         }
         String channelId = normalizedModel.substring(0, separatorIndex);
         String modelName = normalizedModel.substring(separatorIndex + 2);
-        return Mono.deferContextual(modelContext -> teamTaskScopeService.requireCurrentActive().then(Mono.zip(persistenceService.getPlatformAiChannels(), persistenceService.getPlatformModelConfigs())
+        return Mono.deferContextual(modelContext -> teamTaskScopeService.requireCurrentActive().then(Mono.zip(channelModelConfigService.getPlatformAiChannels(), channelModelConfigService.getPlatformModelConfigs())
                 .flatMap(tuple -> {
                     PersistenceDtos.ModelConfig modelConfig = tuple.getT2().stream()
                             .filter(config -> AiTaskTypes.TEXT.equals(config.modelType())
@@ -375,7 +379,7 @@ public class AgentScopeModelFactory {
             /** @param messages 消息 @param tools 工具 @param options 参数 @return 已验证的响应流 */
             @Override
             public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
-                return teamTaskScopeService.requireCurrentActive().then(persistenceService.getPlatformModelConfigs()
+                return teamTaskScopeService.requireCurrentActive().then(channelModelConfigService.getPlatformModelConfigs()
                         .filter(models -> models.stream().anyMatch(config -> modelConfigId.equals(config.id())))
                         .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED, "模型授权已失效，停止后续调用"))))
                         .thenMany(Flux.defer(() -> {

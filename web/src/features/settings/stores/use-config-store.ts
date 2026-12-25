@@ -9,7 +9,7 @@ import { nanoid } from "nanoid";
 import { useMemo } from "react";
 import { create } from "zustand";
 
-import { listChannels, listModelConfigs, listObjectStorages, listServerAiModels, type ModelSuccessRateStats, type ServerAiModelList, type ServerModelConfig } from "@/services/api/server";
+import { listChannels, listModelConfigs, listObjectStorages, listServerAiModels, type ModelSuccessRateStats, type ServerAiModelList, type ServerModelConfig } from "@/services/api/server-channels";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import type { ObjectStorageConfig } from "@/shared/types/object-storage";
 

@@ -10,7 +10,7 @@ import { ModelPicker } from "@/features/settings/components/model-picker";
 import { modelOptionLabel, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { formatTextBillingRate, isTextBillingPositiveAt, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { generateProductImage, listProducts, quoteProductImage, saveProduct, type Photo, type Product, type ProductDetails, type ProductImageInput } from "@/services/api/ecommerce";
-import { waitAiTask } from "@/services/api/server";
+import { waitAiTask } from "@/services/api/server-ai-task";
 
 const fields = { name: "商品名称", category: "分类", brand: "品牌", description: "商品描述", highlights: "卖点", specifications: "规格", style: "默认风格" };
 const field = "mt-1 block w-full rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] p-2";

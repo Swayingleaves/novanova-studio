@@ -5,7 +5,7 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { nanoid } from "nanoid";
 import { create } from "zustand";
 
-import { ServerApiError } from "@/services/api/server";
+import { ServerApiError } from "@/services/api/server-request";
 import {
     getScriptEpisode,
     getScriptProject,

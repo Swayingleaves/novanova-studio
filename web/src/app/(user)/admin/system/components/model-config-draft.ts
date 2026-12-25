@@ -1,7 +1,7 @@
 
 import { translateMessage as translate } from "@/features/locale/translate";
 import type { ModelCapability, ModelChannel } from "@/features/settings/stores/use-config-store";
-import type { ServerModelConfig } from "@/services/api/server";
+import type { ServerModelConfig } from "@/services/api/server-channels";
 
 /** 按数据库唯一约束标识模型配置，避免展示名和临时标识影响匹配。 */
 export function modelConfigIdentity(configuration: Pick<ServerModelConfig, "channelId" | "modelName" | "modelType">) {

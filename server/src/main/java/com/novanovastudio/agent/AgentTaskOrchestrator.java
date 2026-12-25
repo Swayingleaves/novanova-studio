@@ -6,6 +6,8 @@
  */
 package com.novanovastudio.agent;
 
+import com.novanovastudio.service.ProjectAssetService;
+import com.novanovastudio.service.ChannelModelConfigService;
 import com.novanovastudio.security.TeamScope;
 import com.novanovastudio.common.SystemMessage;
 
@@ -91,7 +93,10 @@ public class AgentTaskOrchestrator {
     private final AgentEventEmitter eventEmitter;
     // AiTaskService 依赖本编排器（AiTaskService 注入 AgentTaskOrchestrator），形成构造器循环依赖，用 @Lazy 打破。
     private final AiTaskService aiTaskService;
-    private final PersistenceService persistenceService;
+    /** 项目、素材与生成记录服务。 */
+    private final ProjectAssetService projectAssetService;
+    /** AI渠道与模型配置服务。 */
+    private final ChannelModelConfigService channelModelConfigService;
     /** Agent 会话执行登记 */
     private final AgentExecutionRegistry executionRegistry;
     /** Profile 列表，按 name() 路由 */
@@ -120,15 +125,16 @@ public class AgentTaskOrchestrator {
      */
     public AgentTaskOrchestrator(AiHttpClient aiHttpClient, AiProviderAdapterRegistry adapterRegistry, AgentToolRegistry toolRegistry,
                                  AgentSessionService sessionService, AgentEventEmitter eventEmitter, @Lazy AiTaskService aiTaskService,
-                                 PersistenceService persistenceService, List<AgentLoopProfile> profiles,
-                                 AgentExecutionRegistry executionRegistry) {
+                                 ProjectAssetService projectAssetService, ChannelModelConfigService channelModelConfigService,
+                                 List<AgentLoopProfile> profiles, AgentExecutionRegistry executionRegistry) {
         this.aiHttpClient = aiHttpClient;
         this.adapterRegistry = adapterRegistry;
         this.toolRegistry = toolRegistry;
         this.sessionService = sessionService;
         this.eventEmitter = eventEmitter;
         this.aiTaskService = aiTaskService;
-        this.persistenceService = persistenceService;
+        this.projectAssetService = projectAssetService;
+        this.channelModelConfigService = channelModelConfigService;
         this.profiles = profiles != null ? profiles : List.of();
         this.executionRegistry = executionRegistry;
     }
@@ -283,7 +289,7 @@ public class AgentTaskOrchestrator {
      * @return Mono<Void> 保存结果
      */
     private Mono<Void> saveInitialVideoRound(Long userId, String sessionId, InitialVideoRound initialVideoRound) {
-        return persistenceService.saveOrUpdateGenerationRound(
+        return projectAssetService.saveOrUpdateGenerationRound(
                 userId, sessionId, "video", initialVideoRound.title(), initialVideoRound.round());
     }
 
@@ -338,7 +344,7 @@ public class AgentTaskOrchestrator {
      */
     private Mono<Void> saveCanceledTaskRound(Long userId, String sessionId, AgentExecutionRegistry.AgentTaskRegistration task) {
         JSONObject round = JSON.parseObject(JSON.toJSONString(task.canceledRound()));
-        return persistenceService.saveOrUpdateGenerationRound(userId, sessionId, task.logType(), task.title(), round);
+        return projectAssetService.saveOrUpdateGenerationRound(userId, sessionId, task.logType(), task.title(), round);
     }
 
     /**
@@ -363,7 +369,7 @@ public class AgentTaskOrchestrator {
         result.put("status", "canceled");
         result.put("progress", 100);
         result.put("error", "已停止生成");
-        return persistenceService.saveOrUpdateGenerationRound(userId, sessionId, "video", initialVideoRound.title(), round);
+        return projectAssetService.saveOrUpdateGenerationRound(userId, sessionId, "video", initialVideoRound.title(), round);
     }
 
     /**
@@ -837,7 +843,7 @@ public class AgentTaskOrchestrator {
         round.put("createdAt", System.currentTimeMillis());
 
         String title = prompt.length() > 30 ? prompt.substring(0, 30) : prompt;
-        return persistenceService.saveOrUpdateGenerationRound(userId, sessionId, logType, title, round);
+        return projectAssetService.saveOrUpdateGenerationRound(userId, sessionId, logType, title, round);
     }
 
     /**
@@ -1716,7 +1722,7 @@ public class AgentTaskOrchestrator {
      * @return Mono<ResolvedTextModel> 文本模型配置
      */
     private Mono<ResolvedTextModel> resolveChannel(String capability) {
-        return persistenceService.getPlatformModelConfigs()
+        return channelModelConfigService.getPlatformModelConfigs()
                 .flatMap(configs -> configs.stream()
                         .filter(config -> capability.equals(config.modelType()) && Boolean.TRUE.equals(config.defaultModel()))
                         .findFirst()
@@ -1733,7 +1739,7 @@ public class AgentTaskOrchestrator {
      */
     private Mono<ResolvedTextModel> resolveChannelByModel(String modelHint) {
         // 先校验模型在全站文本模型目录中启用，再读取对应的完整渠道连接信息。
-        return Mono.zip(persistenceService.getPlatformModelConfigs(), persistenceService.getPlatformAiChannels())
+        return Mono.zip(channelModelConfigService.getPlatformModelConfigs(), channelModelConfigService.getPlatformAiChannels())
                 .flatMap(tuple -> {
                     List<PersistenceDtos.ModelConfig> textModels = tuple.getT1().stream()
                             .filter(config -> AiTaskTypes.TEXT.equals(config.modelType()))

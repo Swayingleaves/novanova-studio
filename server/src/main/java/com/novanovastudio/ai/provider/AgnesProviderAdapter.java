@@ -1,5 +1,6 @@
 package com.novanovastudio.ai.provider;
 
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSON;
@@ -260,7 +261,7 @@ public class AgnesProviderAdapter implements AiProviderAdapter {
         var audioReferences = AiTaskParameterReader.safeReferences(context.request().audioReferences());
         log.info("解析Agnes视频参考素材: taskId={}, imageReferenceCount={}, videoReferenceCount={}, audioReferenceCount={}, audioStorageKeys={}",
                 context.task().getId(), imageReferences.size(), videoReferences.size(), audioReferences.size(),
-                audioReferences.stream().map(reference -> reference == null ? "空引用" : AiTaskParameterReader.firstNonEmpty(reference.storageKey(), "未提供")).toList());
+                audioReferences.stream().map(reference -> reference == null ? "空引用" : TextUtils.firstNonEmpty(reference.storageKey(), "未提供")).toList());
         Mono<List<String>> imageUrls = Flux.fromIterable(imageReferences)
                 .concatMap(reference -> resolveRequiredReferenceUrl(context, reference, "图片"))
                 .collectList();
@@ -313,11 +314,11 @@ public class AgnesProviderAdapter implements AiProviderAdapter {
                 })
                 .flatMap(created -> {
                     JSONObject payload = agnesObjectPayload(created);
-                    String videoId = AiTaskParameterReader.firstNonEmpty(
+                    String videoId = TextUtils.firstNonEmpty(
                             payload.getString("video_id"),
                             payload.getString("id"),
                             payload.getString("task_id"));
-                    String providerTaskId = AiTaskParameterReader.firstNonEmpty(payload.getString("task_id"), payload.getString("id"), videoId);
+                    String providerTaskId = TextUtils.firstNonEmpty(payload.getString("task_id"), payload.getString("id"), videoId);
                     if (!StringUtils.hasText(videoId)) {
                         return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.agnesAPIReturnedNoVideoId")));
                     }
@@ -332,7 +333,7 @@ public class AgnesProviderAdapter implements AiProviderAdapter {
                 .flatMap(finished -> {
                     log.info("Agnes 视频任务完成: taskId={}, videoId={}, result={}", context.task().getId(), videoId, finished);
                     // Agnes 不同场景返回格式不同：有的顶层 url，有的放 remixed_from_video_id
-                    String resultUrl = AiTaskParameterReader.firstNonEmpty(
+                    String resultUrl = TextUtils.firstNonEmpty(
                             finished.getString("url"),
                             finished.getString("remixed_from_video_id")
                     );
@@ -480,7 +481,7 @@ public class AgnesProviderAdapter implements AiProviderAdapter {
                                     .map(this::agnesObjectPayload)
                                     .flatMap(response -> {
                                         log.debug("Agnes视频轮询第{}次响应: videoId={}, response={}", attempt + 1, videoId, response);
-                                        String status = AiTaskParameterReader.firstNonEmpty(response.getString("status")).toLowerCase();
+                                        String status = TextUtils.firstNonEmpty(response.getString("status")).toLowerCase();
                                         // 优先使用API返回的实时进度，没有时按轮询次数估算。
                                         int apiProgress = response.getIntValue("progress", -1);
                                         int progress = apiProgress >= 0 ? Math.min(99, apiProgress) : Math.min(95, 20 + attempt);
@@ -491,7 +492,7 @@ public class AgnesProviderAdapter implements AiProviderAdapter {
                                             if ("failed".equals(status)) {
                                                 String message = agnesErrorMessage(response);
                                                 return Mono.error(AiErrorSupport.providerTaskFailure(response,
-                                                        AiTaskParameterReader.firstNonEmpty(message, "Agnes 视频生成失败")));
+                                                        TextUtils.firstNonEmpty(message, "Agnes 视频生成失败")));
                                             }
                                             return Mono.empty();
                                         }));
@@ -542,7 +543,7 @@ public class AgnesProviderAdapter implements AiProviderAdapter {
             return message;
         }
         if (error instanceof JSONObject jsonObject) {
-            return AiTaskParameterReader.firstNonEmpty(jsonObject.getString("message"));
+            return TextUtils.firstNonEmpty(jsonObject.getString("message"));
         }
         return "";
     }

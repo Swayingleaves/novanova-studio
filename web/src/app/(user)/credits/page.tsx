@@ -20,13 +20,7 @@ import { ImagePassRuleModal } from "@/features/credits/image-pass-rule-modal";
 import { useMyImagePass } from "@/features/credits/use-my-image-pass";
 import { selectableModelsByCapability, useConfigStore, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import Link from "@/shared/lib/team-navigation";
-import {
-    getCreditOverview,
-    listCreditTransactions,
-    type ServerCreditDirection,
-    type ServerCreditSource,
-    type ServerUserCreditTransaction,
-} from "@/services/api/server";
+import { getCreditOverview, listCreditTransactions, type ServerCreditDirection, type ServerCreditSource, type ServerUserCreditTransaction } from "@/services/api/server-credits";
 
 import { createCreditDirectionOptions, createCreditSourceOptions, CREDIT_TRANSACTION_PAGE_SIZE, creditTransactionDetail, creditTransactionIcon, creditTransactionTypeLabel, formatCreditChange, formatCredits, formatCreditTime, normalizeGenerationDistribution, normalizeModelDistribution } from "./credit-page-utils";
 import { TaskRecordPanel } from "./components/task-record-panel";

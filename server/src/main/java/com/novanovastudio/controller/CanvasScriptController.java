@@ -1,13 +1,9 @@
 package com.novanovastudio.controller;
 
+import com.novanovastudio.logging.HeaderLogSanitizer;
 import com.novanovastudio.common.ApiResponse;
 import com.novanovastudio.dto.CanvasScriptDtos;
 import com.novanovastudio.service.CanvasScriptParserService;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.codec.multipart.FilePart;
@@ -30,14 +26,6 @@ import reactor.core.publisher.Mono;
 @RequiredArgsConstructor
 public class CanvasScriptController {
 
-    /** 日志中必须脱敏的请求头。 */
-    private static final Set<String> SENSITIVE_HEADERS = Set.of(
-            "authorization", "proxy-authorization", "cookie", "set-cookie",
-            "x-api-key", "api-key", "x-auth-token", "x-access-token", "x-refresh-token");
-
-    /** 脱敏占位值。 */
-    private static final String MASKED_VALUE = "[已脱敏]";
-
     /** 画布剧本解析服务。 */
     private final CanvasScriptParserService scriptParserService;
 
@@ -52,7 +40,7 @@ public class CanvasScriptController {
     public Mono<ApiResponse<CanvasScriptDtos.ParsedCanvasScript>> parseFile(
             @RequestPart("file") Mono<FilePart> file,
             ServerHttpRequest httpRequest) {
-        log.info("画布上传剧本解析请求: url={}, headers={}", httpRequest.getURI(), sanitizedHeaders(httpRequest));
+        log.info("画布上传剧本解析请求: url={}, headers={}", httpRequest.getURI(), HeaderLogSanitizer.sanitize(httpRequest));
         return file.flatMap(scriptParserService::parseUploadedFile)
                 .map(ApiResponse::ok)
                 .doOnNext(response -> log.info("画布上传剧本解析响应: code={}, title={}, sections={}",
@@ -61,11 +49,4 @@ public class CanvasScriptController {
                         response.data() == null ? 0 : response.data().sections().size()));
     }
 
-    private Map<String, List<String>> sanitizedHeaders(ServerHttpRequest httpRequest) {
-        Map<String, List<String>> headers = new LinkedHashMap<>();
-        httpRequest.getHeaders().forEach((name, values) -> headers.put(name,
-                SENSITIVE_HEADERS.contains(name.toLowerCase(Locale.ROOT))
-                        ? List.of(MASKED_VALUE) : List.copyOf(values)));
-        return headers;
-    }
 }

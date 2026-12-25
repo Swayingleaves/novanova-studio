@@ -36,7 +36,7 @@ import {
 
 import { useTranslation } from "@/features/locale/use-translation";
 import { cancelAiTasksWithRefundPolicy } from "@/features/generation/lib/cancel-provider-generation";
-import { getAiTaskInfo } from "@/services/api/server";
+import { getAiTaskInfo } from "@/services/api/server-ai-task";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { useResizableRightPanel } from "@/shared/hooks/use-resizable-right-panel";
 import { modelOptionName, useEffectiveConfig } from "@/features/settings/stores/use-config-store";

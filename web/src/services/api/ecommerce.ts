@@ -1,4 +1,5 @@
-import { serverGet, serverPost, type ServerAiTask } from "./server";
+import { type ServerAiTask } from "./server-ai-task";
+import { serverGet, serverPost } from "./server-request";
 import { requestBrowserNotificationPermission } from "@/features/ai-task/lib/task-completion-notification";
 
 import type { PosterDocument } from "@/features/ecommerce/poster";

@@ -9,15 +9,8 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { uploadImage } from "@/features/storage/services/image-storage";
-import {
-    createOAuthClient,
-    deleteOAuthClient,
-    listOAuthClients,
-    resetOAuthClientSecret,
-    serverBaseUrl,
-    updateOAuthClient,
-    type OAuthClientInfo,
-} from "@/services/api/server";
+import { createOAuthClient, deleteOAuthClient, listOAuthClients, resetOAuthClientSecret, updateOAuthClient, type OAuthClientInfo } from "@/services/api/server-auth";
+import { serverBaseUrl } from "@/services/api/server-request";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 type OAuthClientFormValues = {

@@ -17,7 +17,7 @@ import {
 } from "@/features/notification/lib/top-banner-policy";
 import { useNotificationStore } from "@/features/notification/stores/use-notification-store";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
-import type { SystemNotification } from "@/services/api/server";
+import type { SystemNotification } from "@/services/api/server-content";
 import { usePathname, useRouter } from "@/shared/lib/team-navigation";
 
 type NotificationBannerBarProps = {

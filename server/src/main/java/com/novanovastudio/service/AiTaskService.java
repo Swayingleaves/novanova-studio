@@ -1,5 +1,7 @@
 package com.novanovastudio.service;
 
+import static com.novanovastudio.common.TextUtils.formatIsoTime;
+import static com.novanovastudio.common.TextUtils.firstNonEmpty;
 import com.novanovastudio.service.TeamTaskScopeService;
 import java.math.BigDecimal;
 import com.novanovastudio.common.CreditAmounts;
@@ -60,7 +62,6 @@ import com.novanovastudio.task.RedisTaskLock;
 import jakarta.annotation.PreDestroy;
 import java.time.Duration;
 import java.time.OffsetDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -157,6 +158,9 @@ public class AiTaskService {
 
     /** 业务持久化服务 */
     private final PersistenceService persistenceService;
+
+    /** AI渠道与模型配置服务。 */
+    private final ChannelModelConfigService channelModelConfigService;
 
     /** 对象存储实际删除。 */
     private final StorageBillingService storageBillingService;
@@ -1197,7 +1201,7 @@ public class AiTaskService {
                 ? Mono.just(Map.of())
                 : modelSuccessRateService.getSuccessRateStatsMap();
         return currentUserProvider.currentUserId().then(Mono.defer(() -> Mono.zip(
-                        persistenceService.getPlatformAiChannels(), persistenceService.getPlatformModelConfigs(), statsMono)))
+                        channelModelConfigService.getPlatformAiChannels(), channelModelConfigService.getPlatformModelConfigs(), statsMono)))
                 .map(tuple -> {
                     List<AiTaskDtos.AiChannelConfig> channels = tuple.getT1();
                     Map<String, com.novanovastudio.dto.ModelStatsDtos.ModelSuccessRateStats> statsByModelConfigId = tuple.getT3();
@@ -1555,7 +1559,7 @@ public class AiTaskService {
         // 结果JSON里的本系统媒体地址按预览用途现签，空结果保持原样。
         return mediaAccessService.signJson(resultData, MediaAccessService.Purpose.PREVIEW)
                 .defaultIfEmpty(resultData)
-                .map(signed -> new AiTaskDtos.AiGenerationTaskResponse(task.getId(), task.getTaskType(), task.getModel(), task.getProvider(), task.getStatus(), task.getProgress(), requestData, signed, SystemMessage.sanitizeUserMessage(empty(task.getErrorMessage())), SystemMessage.stored(task.getErrorMessageKey(), task.getErrorMessageArguments()), formatTime(task.getStartedAt()), formatTime(task.getCompletedAt()), formatTime(task.getCreatedAt()), formatTime(task.getUpdatedAt()), Boolean.TRUE.equals(task.getProviderRequestSent()), STATUS_FAILED.equals(task.getStatus()) && StringUtils.hasText(task.getProviderTaskId())));
+                .map(signed -> new AiTaskDtos.AiGenerationTaskResponse(task.getId(), task.getTaskType(), task.getModel(), task.getProvider(), task.getStatus(), task.getProgress(), requestData, signed, SystemMessage.sanitizeUserMessage(empty(task.getErrorMessage())), SystemMessage.stored(task.getErrorMessageKey(), task.getErrorMessageArguments()), formatIsoTime(task.getStartedAt()), formatIsoTime(task.getCompletedAt()), formatIsoTime(task.getCreatedAt()), formatIsoTime(task.getUpdatedAt()), Boolean.TRUE.equals(task.getProviderRequestSent()), STATUS_FAILED.equals(task.getStatus()) && StringUtils.hasText(task.getProviderTaskId())));
     }
 
     /**
@@ -1568,19 +1572,6 @@ public class AiTaskService {
         if (!List.of(TYPE_TEXT, TYPE_IMAGE, TYPE_VIDEO, TYPE_AUDIO).contains(taskType)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.taskTypeMustBeTextImageOrVideo"));
         }
-    }
-
-    /**
-     * 查询指定任务类型与模型已启用的能力列表。
-     *
-     * @param taskType String 任务类型（text/image/video）
-     * @param model String 模型标识
-     * @return Mono<List<String>> 已启用的能力列表，未找到时返回空列表
-     */
-    public Mono<List<String>> resolveModelCapabilities(String taskType, String model) {
-        return resolveModel(taskType, model)
-                .map(resolved -> resolved.capabilities() == null ? List.<String>of() : resolved.capabilities())
-                .onErrorReturn(List.of());
     }
 
     /**
@@ -1608,7 +1599,7 @@ public class AiTaskService {
      */
     private Mono<ResolvedModel> resolveModel(String capability, String selectedModel) {
         // 所有用户都只能使用管理员在全站模型目录中启用的模型。
-        return Mono.zip(persistenceService.getPlatformAiChannels(), persistenceService.getPlatformModelConfigs())
+        return Mono.zip(channelModelConfigService.getPlatformAiChannels(), channelModelConfigService.getPlatformModelConfigs())
                 .map(tuple -> {
                     List<PersistenceDtos.ModelConfig> allowedModels = tuple.getT2().stream()
                             .filter(config -> capability.equals(config.modelType()))
@@ -1659,7 +1650,7 @@ public class AiTaskService {
         if (!StringUtils.hasText(task.getModelConfigId())) {
             return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.taskHasNoModelConfigurationID")));
         }
-        return Mono.zip(persistenceService.getPlatformAiChannels(), persistenceService.getPlatformModelConfigs())
+        return Mono.zip(channelModelConfigService.getPlatformAiChannels(), channelModelConfigService.getPlatformModelConfigs())
                 .map(tuple -> {
                     PersistenceDtos.ModelConfig modelConfig = tuple.getT2().stream()
                             .filter(config -> task.getModelConfigId().equals(config.id()))
@@ -1693,7 +1684,7 @@ public class AiTaskService {
      */
     public Mono<Set<String>> modelCapabilities(Long userId, String model) {
         if (!StringUtils.hasText(model)) return Mono.just(Set.of());
-        return persistenceService.getPlatformModelConfigs()
+        return channelModelConfigService.getPlatformModelConfigs()
                 .map(configs -> configs.stream()
                         .filter(config -> model.equals(config.channelId() + "::" + config.modelName()) || model.equals(config.modelName()))
                         .findFirst()
@@ -2681,16 +2672,6 @@ public class AiTaskService {
     }
 
     /**
-     * 格式化时间为ISO字符串
-     *
-     * @param value OffsetDateTime 时间
-     * @return String 时间字符串
-     */
-    private String formatTime(OffsetDateTime value) {
-        return value == null ? "" : value.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
-    }
-
-    /**
      * 将空字符串规范化为空文本
      *
      * @param value String 原始值
@@ -2698,21 +2679,6 @@ public class AiTaskService {
      */
     private String empty(String value) {
         return value == null ? "" : value;
-    }
-
-    /**
-     * 取第一个非空字符串
-     *
-     * @param values String[] 候选字符串
-     * @return String 第一个非空字符串
-     */
-    private String firstNonEmpty(String... values) {
-        for (String value : values) {
-            if (StringUtils.hasText(value)) {
-                return value.trim();
-            }
-        }
-        return "";
     }
 
     /**

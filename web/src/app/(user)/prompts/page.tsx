@@ -7,7 +7,7 @@ import { App, Button, Empty, Spin } from "antd";
 import { FolderPlus } from "lucide-react";
 
 import { useAssetStore } from "@/features/assets/stores/use-asset-store";
-import { ALL_PROMPTS_OPTION, type Prompt } from "@/features/prompts/api/prompts";
+import { ALL_PROMPTS_OPTION, type Prompt } from "@/services/api/prompts";
 import { PromptCard } from "@/features/prompts/components/prompt-card";
 import { PromptDetailDialog } from "@/features/prompts/components/prompt-detail-dialog";
 import { PromptFilterPanel } from "@/features/prompts/components/prompt-filter-panel";

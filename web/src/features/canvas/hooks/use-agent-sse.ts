@@ -7,11 +7,11 @@ import { useTranslation } from "@/features/locale/use-translation";
 import { useLocale } from "next-intl";
 import { useCallback, useEffect, useRef } from "react";
 
-import { agentChat, agentRequestStatus, agentReplayPendingTools, agentSubscribeEvents, agentSubmitToolResult, cancelAgentChat, submitAgentQuestionAnswers, type AgentAction, type AgentChatHistoryMessage, type AgentEvent, type AgentQuestionItem, type AgentTimelineItem, type CreationSettings, type SuspendedQuestionPayload } from "@/features/canvas/api/agent";
+import { agentChat, agentRequestStatus, agentReplayPendingTools, agentSubscribeEvents, agentSubmitToolResult, cancelAgentChat, submitAgentQuestionAnswers, type AgentAction, type AgentChatHistoryMessage, type AgentEvent, type AgentQuestionItem, type AgentTimelineItem, type CreationSettings, type SuspendedQuestionPayload } from "@/services/api/canvas-agent";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 import { isTerminalAgentRequestStatus, matchesAgentRequest, shouldApplyAgentQueueStatus, type AgentQueueStatus } from "@/features/chat/agent-event-match";
-import { readAiTaskError } from "@/services/api/server";
+import { readAiTaskError } from "@/services/api/server-ai-task";
 import type { CanvasAgentOp, CanvasAgentSnapshot } from "../utils/canvas-agent-ops";
 import { resolveCanvasAgentTool, type CanvasAgentToolResult } from "../utils/canvas-agent-tools";
 

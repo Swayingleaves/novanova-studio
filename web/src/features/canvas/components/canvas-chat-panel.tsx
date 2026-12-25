@@ -8,7 +8,7 @@ import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import { AudioLines, Box, Boxes, Check, CheckCircle2, ChevronDown, CircleAlert, Clapperboard, Copy, FileText, Image as ImageIcon, MapPin, MessageSquarePlus, PanelRightClose, Video, X, XCircle } from "lucide-react";
-import type { AgentTimelineItem, AgentWorkspaceDoc, SuspendedQuestionPayload } from "../api/agent";
+import type { AgentTimelineItem, AgentWorkspaceDoc, SuspendedQuestionPayload } from "../../../services/api/canvas-agent";
 import { CanvasAgentQuestionCard } from "./canvas-agent-question-card";
 import { CanvasAgentTimeline } from "./canvas-agent-timeline";
 import type { ThinkingBlockState } from "@/features/chat/types";
@@ -31,7 +31,7 @@ import type {
     CanvasAssistantTraceStep,
     CanvasNode,
 } from "../types";
-import type { GenerationStyleOption, SkillOption } from "@/services/api/server";
+import type { GenerationStyleOption, SkillOption } from "@/services/api/server-content";
 import { formatGroupedGenerationStyleMessage } from "@/features/generation/lib/style-command";
 import { MAX_GENERATION_STYLE_SELECTION_COUNT } from "@/features/generation/lib/generation-style-library";
 import { GenerationStyleChips, useGenerationStyles } from "@/features/generation/components/generation-style-picker";

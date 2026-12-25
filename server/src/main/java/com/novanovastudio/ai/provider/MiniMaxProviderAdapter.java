@@ -1,5 +1,6 @@
 package com.novanovastudio.ai.provider;
 
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSONObject;
@@ -188,7 +189,7 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
         return aiHttpClient.sendJsonRequest(context.channel(), "POST", VIDEO_GENERATION_PATH, com.novanovastudio.ai.AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
                 .map(AiJsonUtils::responsePayload)
                 .flatMap(created -> {
-                    String providerTaskId = AiTaskParameterReader.firstNonEmpty(created.getString("task_id"));
+                    String providerTaskId = TextUtils.firstNonEmpty(created.getString("task_id"));
                     if (!StringUtils.hasText(providerTaskId)) {
                         return Mono.error(new BusinessException(
                                 ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.miniMaxH3ReturnedNoTaskID")));
@@ -238,7 +239,7 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
                 .map(AiJsonUtils::responsePayload)
                 .map(MiniMaxProviderAdapter::taskPayload)
                 .flatMap(task -> {
-                    String status = AiTaskParameterReader.firstNonEmpty(task.getString("status"))
+                    String status = TextUtils.firstNonEmpty(task.getString("status"))
                             .toLowerCase(Locale.ROOT);
                     int progress = AiTaskPollingSupport.readProgress(task, Math.min(95, 20 + attempt));
                     return context.updateRunningProgress(progress).then(Mono.defer(() -> {
@@ -288,7 +289,7 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
      */
     private Mono<Void> requestMiniMaxCancellation(
             AiTaskExecutionContext context, String providerTaskId, JSONObject task) {
-        String status = AiTaskParameterReader.firstNonEmpty(task.getString("status")).toLowerCase(Locale.ROOT);
+        String status = TextUtils.firstNonEmpty(task.getString("status")).toLowerCase(Locale.ROOT);
         if ("queued".equals(status)) {
             return aiHttpClient.sendJsonRequest(
                             context.channel(), "DELETE", VIDEO_GENERATION_PATH + "/" + providerTaskId, null)
@@ -317,7 +318,7 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
     private Mono<JSONObject> storeMiniMaxVideo(
             AiTaskExecutionContext context, String providerTaskId, JSONObject task) {
         JSONObject content = task.getJSONObject("content");
-        String videoUrl = content == null ? "" : AiTaskParameterReader.firstNonEmpty(content.getString("url"));
+        String videoUrl = content == null ? "" : TextUtils.firstNonEmpty(content.getString("url"));
         if (!StringUtils.hasText(videoUrl)) {
             return Mono.error(new BusinessException(
                     ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.miniMaxH3TaskSucceededWithoutVideoURL")));
@@ -615,7 +616,7 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
      */
     private static String miniMaxFailureMessage(JSONObject task, String status) {
         JSONObject error = task.getJSONObject("error");
-        return AiTaskParameterReader.firstNonEmpty(
+        return TextUtils.firstNonEmpty(
                 error == null ? null : error.getString("message"),
                 "cancelled".equals(status) ? "MiniMax H3 视频任务已取消" : "MiniMax H3 视频生成失败");
     }
@@ -710,7 +711,7 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
         Integer durationMs = speechDurationMs(response);
         String trimmed = audio.trim();
         if (trimmed.regionMatches(true, 0, "http", 0, 4)) {
-            return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.AUDIO, trimmed, mimeForSpeechFormat(format), null, null, durationMs)
+            return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.AUDIO, trimmed, AiMediaSupport.mimeForSpeechFormat(format), null, null, durationMs)
                     .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
         }
         byte[] bytes;
@@ -719,7 +720,7 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
         } catch (IllegalArgumentException exception) {
             return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.miniMaxSpeechReturnedNoAudio")));
         }
-        GeneratedBinary binary = new GeneratedBinary(bytes, mimeForSpeechFormat(format));
+        GeneratedBinary binary = new GeneratedBinary(bytes, AiMediaSupport.mimeForSpeechFormat(format));
         String fileName = "speech." + ("pcm".equals(format) ? "pcm" : format);
         return Mono.fromCallable(() -> durationMs != null ? durationMs : probeSpeechDuration(binary.data(), fileName))
                 .subscribeOn(Schedulers.boundedElastic())
@@ -739,7 +740,7 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
     }
 
     private static String speechVoice(Map<String, Object> parameters) {
-        String voice = AiTaskParameterReader.firstNonEmpty(
+        String voice = TextUtils.firstNonEmpty(
                 AiTaskParameterReader.stringParameter(parameters, "voice_id", ""),
                 AiTaskParameterReader.stringParameter(parameters, "voiceId", ""),
                 AiTaskParameterReader.stringParameter(parameters, "voice", ""),
@@ -808,8 +809,7 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
     private static String speechFormat(Map<String, Object> parameters) {
         String format = AiTaskParameterReader.stringParameter(parameters, "format", "");
         if (!StringUtils.hasText(format)) format = AiTaskParameterReader.stringParameter(parameters, "responseFormat", "");
-        format = format == null ? "" : format.trim().toLowerCase(Locale.ROOT);
-        return Set.of("mp3", "pcm", "wav", "flac").contains(format) ? format : "mp3";
+        return AiMediaSupport.speechFormat(format, Set.of("pcm", "wav", "flac"));
     }
 
     private static Map<String, Object> speechAudioSetting(Map<String, Object> body) {
@@ -818,15 +818,6 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
         Map<String, Object> copy = new LinkedHashMap<>();
         audioSetting.forEach((key, value) -> copy.put(String.valueOf(key), value));
         return copy;
-    }
-
-    private static String mimeForSpeechFormat(String format) {
-        return switch (format) {
-            case "wav" -> "audio/wav";
-            case "pcm" -> "audio/pcm";
-            case "flac" -> "audio/flac";
-            default -> "audio/mpeg";
-        };
     }
 
     private static Integer speechDurationMs(JSONObject response) {

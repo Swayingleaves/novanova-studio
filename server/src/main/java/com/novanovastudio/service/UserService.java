@@ -1,5 +1,7 @@
 package com.novanovastudio.service;
 
+import static com.novanovastudio.common.TextUtils.firstNonEmpty;
+import static com.novanovastudio.common.TextUtils.formatIsoTime;
 import com.novanovastudio.common.SystemEmailTemplate;
 import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.common.AccountIdentifier;
@@ -32,7 +34,6 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
@@ -767,7 +768,7 @@ public class UserService {
                                 // 仅统计查询跨空间，既包括团队任务，也包括在团队中使用个人钱包支付的流水。
                                 userRepository.getUserDetailStatistics(userId)
                                         .contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true)))
-                                .map(result -> new UserDtos.UserDetailResponse(result.getT1(), formatTime(user.getRegisteredAt()),
+                                .map(result -> new UserDtos.UserDetailResponse(result.getT1(), formatIsoTime(user.getRegisteredAt()),
                                         result.getT2().identities(), result.getT3()))))
                 .doOnSuccess(ignored -> log.info("查询管理端用户详情成功，用户标识={}", userId))
                 .doOnError(error -> log.error("查询管理端用户详情失败，用户标识={}", userId, error));
@@ -1005,7 +1006,7 @@ public class UserService {
         // 使用当前用户ID和角色签发令牌，再拼装前端依赖的登录响应结构。
         TokenService.SignedToken signedToken = tokenService.sign(user.getId(), user.getRole(), user.getTokenVersion());
         return userProfile(user)
-                .map(profile -> new UserDtos.AuthResponse(signedToken.token(), TOKEN_TYPE_BEARER, formatTime(signedToken.expiresAt()), profile));
+                .map(profile -> new UserDtos.AuthResponse(signedToken.token(), TOKEN_TYPE_BEARER, formatIsoTime(signedToken.expiresAt()), profile));
     }
 
     /**
@@ -1074,12 +1075,12 @@ public class UserService {
                         nullToEmpty(user.getRole()),
                         user.getStatus(),
                         user.getCreditBalance(),
-                        formatTime(user.getCreatedAt()),
-                        formatTime(user.getLastLoginAt()),
+                        formatIsoTime(user.getCreatedAt()),
+                        formatIsoTime(user.getLastLoginAt()),
                         user.getWelcomeReadAt() != null,
                         user.getOnboardingVersion() == null ? 0 : user.getOnboardingVersion(),
                         user.getCreationTourVersion() == null ? 0 : user.getCreationTourVersion(),
-                        passwordLockedUntil == null ? null : formatTime(passwordLockedUntil),
+                        passwordLockedUntil == null ? null : formatIsoTime(passwordLockedUntil),
                         canResetPassword,
                         requiresEmailBinding(user.getEmail()),
                         Boolean.TRUE.equals(user.getMustChangePassword()),
@@ -1414,22 +1415,6 @@ public class UserService {
     }
 
     /**
-     * 返回第一个非空字符串
-     *
-     * @param values String[] 候选值
-     * @return String 第一个非空值
-     */
-    private String firstNonEmpty(String... values) {
-        // 依次寻找第一个有实际文本的候选值。
-        for (String value : values) {
-            if (StringUtils.hasText(value)) {
-                return value.trim();
-            }
-        }
-        return "";
-    }
-
-    /**
      * 空值转空字符串
      *
      * @param value String 原始值
@@ -1440,14 +1425,4 @@ public class UserService {
         return value == null ? "" : value;
     }
 
-    /**
-     * 格式化时间
-     *
-     * @param value OffsetDateTime 时间
-     * @return String RFC3339时间
-     */
-    private String formatTime(OffsetDateTime value) {
-        // 对外接口时间统一使用ISO偏移时间字符串。
-        return value == null ? "" : value.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
-    }
 }

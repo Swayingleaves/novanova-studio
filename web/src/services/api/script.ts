@@ -3,7 +3,7 @@
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 
-import { serverGet, serverPost, serverUpload } from "./server";
+import { serverGet, serverPost, serverUpload } from "./server-request";
 import type {
     AnalysisReport,
     CharacterRelation,

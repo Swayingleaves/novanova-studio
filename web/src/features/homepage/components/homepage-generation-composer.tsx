@@ -54,7 +54,7 @@ import { useThemeStore } from "@/features/theme/stores/use-theme-store";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { useModelCreditBalance } from "@/features/team/credit-balance";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
-import { listGenerationStyles, listSkills, type SkillOption } from "@/services/api/server";
+import { listGenerationStyles, listSkills, type SkillOption } from "@/services/api/server-content";
 
 type HomepageGenerationComposerProps = {
     prompt: string;

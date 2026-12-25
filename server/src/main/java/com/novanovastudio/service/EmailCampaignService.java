@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.novanovastudio.security.AdminGuard;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.EmailCampaignProperties;
@@ -9,7 +10,6 @@ import com.novanovastudio.entity.EmailCampaignRecords;
 import com.novanovastudio.repository.EmailCampaignRepository;
 import com.novanovastudio.security.CurrentUser;
 import com.novanovastudio.security.CurrentUserProvider;
-import com.novanovastudio.security.TeamScope;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.Base64;
@@ -260,10 +260,7 @@ public class EmailCampaignService {
      * @return 当前平台管理员
      */
     private Mono<CurrentUser> requirePlatformAdministrator() {
-        return currentUserProvider.currentUser().flatMap(user -> TeamScope.current()
-                .filter(scope -> scope.teamId() == 0 && "admin".equals(user.role()))
-                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED, "仅平台管理员可以管理邮件群发")))
-                .thenReturn(user));
+        return AdminGuard.requirePlatformAdministrator(currentUserProvider, "仅平台管理员可以管理邮件群发");
     }
 
     /**

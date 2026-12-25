@@ -9,7 +9,8 @@ import { ArrowLeft, CheckCircle2, Clock, ExternalLink, Gift, ImageIcon, Info, Lo
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { acknowledgeFirstPurchaseBonus, cancelCreditOrder, createCreditPurchaseOrder, createImagePassOrder, getCreditPurchaseOrderStatus, getCreditPurchasePayment, getCurrentUserInfo, getFirstPurchaseBonusStatus, listCreditProducts, listImagePassProducts } from "@/services/api/server";
+import { getCurrentUserInfo } from "@/services/api/server-auth";
+import { acknowledgeFirstPurchaseBonus, cancelCreditOrder, createCreditPurchaseOrder, createImagePassOrder, getCreditPurchaseOrderStatus, getCreditPurchasePayment, getFirstPurchaseBonusStatus, listCreditProducts, listImagePassProducts } from "@/services/api/server-credits";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { estimateCreationQuantity, minimumCreationPrices } from "@/features/credits/creation-estimate";
 import { firstPurchaseBonusCredits, firstPurchaseBonusYuan, firstPurchaseEffectiveBonus, firstPurchaseTotalCredits, isExactBonusYuan } from "@/features/credits/first-purchase-bonus";

@@ -2,7 +2,7 @@ import localforage from "localforage";
 
 import { captureVideoFirstFrameJpeg } from "@/features/media/browser-media";
 import { fitThumbnailSize } from "@/features/generation/lib/image-list-thumbnail";
-import { batchGetServerVideoCoverAccess, downloadServerMedia, saveServerVideoCover } from "@/services/api/server";
+import { batchGetServerVideoCoverAccess, downloadServerMedia, saveServerVideoCover } from "@/services/api/server-media";
 import { teamStorageKey } from "@/features/team/stores/use-team-store";
 
 const coverStore = localforage.createInstance({

@@ -1,4 +1,4 @@
-import { serverGet, serverPost } from "./server";
+import { serverGet, serverPost } from "./server-request";
 import type { GreetingFontSpan } from "@/features/site-settings/lib/homepage-greeting";
 
 export type FooterLinkItem = {

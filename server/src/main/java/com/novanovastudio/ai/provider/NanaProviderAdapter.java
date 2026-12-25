@@ -1,5 +1,6 @@
 package com.novanovastudio.ai.provider;
 
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSON;
@@ -284,7 +285,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
                     return aiHttpClient.sendJsonRequest(channel, "POST", SEEDANCE_TASK_PATH, payload)
                             .map(AiJsonUtils::responsePayload)
                             .flatMap(created -> {
-                                String providerTaskId = AiTaskParameterReader.firstNonEmpty(created.getString("id"), created.getString("task_id"));
+                                String providerTaskId = TextUtils.firstNonEmpty(created.getString("id"), created.getString("task_id"));
                                 if (!StringUtils.hasText(providerTaskId)) {
                                     return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.nanaVideoRequestReturnedNoTaskID")));
                                 }
@@ -327,7 +328,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
                             .map(AiJsonUtils::responsePayload)
                             .flatMap(created -> {
                                 JSONObject output = created.getJSONObject("output");
-                                String providerTaskId = output == null ? "" : AiTaskParameterReader.firstNonEmpty(output.getString("task_id"));
+                                String providerTaskId = output == null ? "" : TextUtils.firstNonEmpty(output.getString("task_id"));
                                 if (!StringUtils.hasText(providerTaskId)) {
                                     return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.nanaVideoRequestReturnedNoTaskID")));
                                 }
@@ -373,10 +374,10 @@ public class NanaProviderAdapter implements AiProviderAdapter {
                                 Integer code = created.getInteger("code");
                                 if (code != null && code != 0) {
                                     return Mono.error(AiErrorSupport.providerTaskFailure(created,
-                                            AiTaskParameterReader.firstNonEmpty(created.getString("message"), "NANA-API Kling 视频生成失败")));
+                                            TextUtils.firstNonEmpty(created.getString("message"), "NANA-API Kling 视频生成失败")));
                                 }
                                 JSONObject data = created.getJSONObject("data");
-                                String providerTaskId = AiTaskParameterReader.firstNonEmpty(
+                                String providerTaskId = TextUtils.firstNonEmpty(
                                         data == null ? null : data.getString("id"),
                                         data == null ? null : data.getString("task_id"),
                                         created.getString("id"),
@@ -454,7 +455,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
             if (SUCCESS_STATUSES.contains(state.status())) return Mono.just(response);
             if (PROCESSING_STATUSES.contains(state.status())) return Mono.empty();
             if (FAILURE_STATUSES.contains(state.status())) {
-                return Mono.error(AiErrorSupport.providerTaskFailure(response, AiTaskParameterReader.firstNonEmpty(state.failureMessage(), "NANA-API 视频生成失败")));
+                return Mono.error(AiErrorSupport.providerTaskFailure(response, TextUtils.firstNonEmpty(state.failureMessage(), "NANA-API 视频生成失败")));
             }
             return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
                     SystemMessage.of("business.unknownNanaAPITaskStatus", state.status())));
@@ -509,8 +510,8 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         return new VideoTaskState(
                 normalizeText(response.getString("status")),
                 readProgress(response, 0),
-                content == null ? "" : AiTaskParameterReader.firstNonEmpty(content.getString("video_url")),
-                error == null ? "" : AiTaskParameterReader.firstNonEmpty(error.getString("message")),
+                content == null ? "" : TextUtils.firstNonEmpty(content.getString("video_url")),
+                error == null ? "" : TextUtils.firstNonEmpty(error.getString("message")),
                 response.getInteger("duration"));
     }
 
@@ -528,11 +529,11 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         JSONArray results = output.getJSONArray("results");
         if (results != null && !results.isEmpty()) {
             JSONObject result = results.getJSONObject(0);
-            resultUrl = result == null ? "" : AiTaskParameterReader.firstNonEmpty(result.getString("url"));
+            resultUrl = result == null ? "" : TextUtils.firstNonEmpty(result.getString("url"));
         }
-        String videoUrl = AiTaskParameterReader.firstNonEmpty(output.getString("video_url"), resultUrl);
+        String videoUrl = TextUtils.firstNonEmpty(output.getString("video_url"), resultUrl);
         return new VideoTaskState(normalizeText(output.getString("task_status")), readProgress(response, 0), videoUrl,
-                AiTaskParameterReader.firstNonEmpty(output.getString("message")), null);
+                TextUtils.firstNonEmpty(output.getString("message")), null);
     }
 
     /**
@@ -546,7 +547,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         Integer code = response.getInteger("code");
         if (code != null && code != 0) {
             return new VideoTaskState("failed", 0, "",
-                    AiTaskParameterReader.firstNonEmpty(response.getString("message"), "NANA-API Kling 视频生成失败"), null);
+                    TextUtils.firstNonEmpty(response.getString("message"), "NANA-API Kling 视频生成失败"), null);
         }
         JSONObject entry = null;
         Object data = response.get("data");
@@ -577,8 +578,8 @@ public class NanaProviderAdapter implements AiProviderAdapter {
             }
         }
         JSONObject usage = entry.getJSONObject("usage");
-        String durationText = usage == null ? outputDuration : AiTaskParameterReader.firstNonEmpty(usage.getString("output_duration"), outputDuration);
-        String failureMessage = AiTaskParameterReader.firstNonEmpty(entry.getString("message"), response.getString("message"));
+        String durationText = usage == null ? outputDuration : TextUtils.firstNonEmpty(usage.getString("output_duration"), outputDuration);
+        String failureMessage = TextUtils.firstNonEmpty(entry.getString("message"), response.getString("message"));
         return new VideoTaskState(normalizeText(entry.getString("status")),
                 readProgress(entry, readProgress(response, 0)), videoUrl, failureMessage, parseRoundedSeconds(durationText));
     }
@@ -623,7 +624,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         if (!adaptiveRequired) payload.put("ratio", normalizeAspectRatio(AiTaskParameterReader.parameterText(parameters, "size", "adaptive")));
         payload.put("resolution", normalizeSeedanceResolution(AiTaskParameterReader.parameterText(parameters, "resolution", "720p")));
         payload.put("duration", normalizeDuration(parameters, 1, 15, 5));
-        Boolean watermark = booleanParameter(parameters, "watermark");
+        Boolean watermark = AiTaskParameterReader.booleanParameter(parameters, "watermark");
         if (watermark != null) payload.put("watermark", watermark);
         return SeedanceFrameSupport.mergeParameters(payload, customBodyParameters, adaptiveRequired);
     }
@@ -660,7 +661,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         videoParameters.put("resolution", normalizeWanResolution(AiTaskParameterReader.parameterText(parameters, "resolution", "720p")));
         videoParameters.put("ratio", normalizeAspectRatio(AiTaskParameterReader.parameterText(parameters, "size", "adaptive")));
         videoParameters.put("duration", normalizeDuration(parameters, 2, 30, 5, true));
-        Boolean watermark = booleanParameter(parameters, "watermark");
+        Boolean watermark = AiTaskParameterReader.booleanParameter(parameters, "watermark");
         if (watermark != null) videoParameters.put("watermark", watermark);
 
         Map<String, Object> payload = new LinkedHashMap<>();
@@ -755,7 +756,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
             payload.put("contents", contents);
         }
         payload.put("settings", settings);
-        Boolean watermark = booleanParameter(parameters, "watermark");
+        Boolean watermark = AiTaskParameterReader.booleanParameter(parameters, "watermark");
         if (watermark != null) {
             payload.put("options", Map.of("watermark_info", Map.of("enabled", watermark)));
         }
@@ -812,7 +813,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         JSONArray choices = response == null ? null : response.getJSONArray("choices");
         if (choices == null || choices.isEmpty()) return "";
         JSONObject message = choices.getJSONObject(0).getJSONObject("message");
-        return message == null ? "" : AiTaskParameterReader.firstNonEmpty(message.getString("content"));
+        return message == null ? "" : TextUtils.firstNonEmpty(message.getString("content"));
     }
 
     /**
@@ -887,7 +888,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
         try {
             double ratio = Double.parseDouble(dimensions[0]) / Double.parseDouble(dimensions[1]);
             return SUPPORTED_ASPECT_RATIOS.stream()
-                    .min(java.util.Comparator.comparingDouble(candidate -> Math.abs(ratio - ratioValue(candidate))))
+                    .min(java.util.Comparator.comparingDouble(candidate -> Math.abs(ratio - AiImageSizeSupport.ratioValue(candidate))))
                     .orElse("16:9");
         } catch (NumberFormatException exception) {
             return "adaptive";
@@ -1008,20 +1009,6 @@ public class NanaProviderAdapter implements AiProviderAdapter {
     }
 
     /**
-     * 读取布尔参数。
-     *
-     * @param parameters Map<String, Object> 参数集合
-     * @param key String 参数名
-     * @return Boolean 参数值，未指定时返回null
-     */
-    private static Boolean booleanParameter(Map<String, Object> parameters, String key) {
-        Object value = parameters == null ? null : parameters.get(key);
-        if (value instanceof Boolean booleanValue) return booleanValue;
-        if (value instanceof String text && ("true".equalsIgnoreCase(text) || "false".equalsIgnoreCase(text))) return Boolean.parseBoolean(text);
-        return null;
-    }
-
-    /**
      * 读取任务进度，兼容数字和带百分号的字符串。
      *
      * @param response JSONObject 查询响应
@@ -1041,17 +1028,6 @@ public class NanaProviderAdapter implements AiProviderAdapter {
             }
         }
         return fallback;
-    }
-
-    /**
-     * 计算比例数值。
-     *
-     * @param value String 宽高比
-     * @return double 宽高比例
-     */
-    private static double ratioValue(String value) {
-        String[] ratio = value.split(":");
-        return Double.parseDouble(ratio[0]) / Double.parseDouble(ratio[1]);
     }
 
     /**

@@ -1,16 +1,14 @@
 package com.novanovastudio.controller;
 
+import com.novanovastudio.logging.HeaderLogSanitizer;
 import com.novanovastudio.common.ApiResponse;
 import com.novanovastudio.dto.WholeBookAdaptationDtos;
 import com.novanovastudio.dto.WholeBookAdaptationDtos.Quote;
 import com.novanovastudio.dto.WholeBookAdaptationDtos.View;
 import com.novanovastudio.service.WholeBookAdaptationService;
 import jakarta.validation.Valid;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.server.reactive.ServerHttpRequest;
@@ -33,10 +31,6 @@ import reactor.core.publisher.Mono;
 @RequestMapping("/api/v1/script/wholeBookAdaptation")
 @RequiredArgsConstructor
 public class WholeBookAdaptationController {
-    /** 日志中须脱敏的请求头。 */
-    private static final Set<String> SENSITIVE_HEADERS = Set.of("authorization", "proxy-authorization",
-            "cookie", "set-cookie", "x-api-key", "api-key", "x-auth-token", "x-access-token", "x-refresh-token");
-
     /** 全书改编服务。 */
     private final WholeBookAdaptationService wholeBookAdaptationService;
 
@@ -157,9 +151,7 @@ public class WholeBookAdaptationController {
      */
     private <T> Mono<ApiResponse<T>> execute(String name, ServerHttpRequest httpRequest, Object request,
                                              Mono<T> operation) {
-        Map<String, List<String>> headers = new LinkedHashMap<>();
-        httpRequest.getHeaders().forEach((key, values) -> headers.put(key,
-                SENSITIVE_HEADERS.contains(key.toLowerCase(Locale.ROOT)) ? List.of("[已脱敏]") : List.copyOf(values)));
+        Map<String, List<String>> headers = HeaderLogSanitizer.sanitize(httpRequest);
         log.debug("{}请求: url={}, headers={}, request={}", name, httpRequest.getURI(), headers, request);
         return operation.map(ApiResponse::ok).doOnNext(response -> log.debug("{}响应: response={}", name, response));
     }

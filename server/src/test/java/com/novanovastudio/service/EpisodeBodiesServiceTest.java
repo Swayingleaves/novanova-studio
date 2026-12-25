@@ -89,7 +89,7 @@ class EpisodeBodiesServiceTest {
         service = new EpisodeBodiesService(
                 currentUserProvider, scriptService, scriptAgentService, wholeBookRepository,
                 jobRepository, novelAdaptationRepository, textTokenBillingService, modelFactory,
-                persistenceService, transactionalOperator, queueProvider, runnerProvider);
+                persistenceService, org.mockito.Mockito.mock(ChannelModelConfigService.class), transactionalOperator, queueProvider, runnerProvider);
         validatorAgentService = new ScriptAgentService(
                 currentUserProvider, modelFactory, null, new com.novanovastudio.config.NovanovaProperties(),
                 null, scriptService, Validation.buildDefaultValidatorFactory().getValidator(),

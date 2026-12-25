@@ -1,5 +1,6 @@
 package com.novanovastudio.agent;
 
+import com.novanovastudio.service.ProjectAssetService;
 import com.alibaba.fastjson2.JSON;
 import com.novanovastudio.agent.dto.AgentTool;
 import com.novanovastudio.ai.AiTaskSources;
@@ -30,14 +31,15 @@ public class ImageProfile extends AbstractTaskProfile {
      *
      * @param aiTaskService AiTaskService AI任务服务
      * @param persistenceService PersistenceService 生成记录持久化服务
+     * @param projectAssetService ProjectAssetService 项目、素材与生成记录服务
      * @param systemPromptTemplateService SystemPromptTemplateService 系统提示词模板服务
      * @param executionRegistry AgentExecutionRegistry Agent 会话执行登记
      * @param properties NovanovaProperties 服务配置
      */
-    public ImageProfile(@Lazy AiTaskService aiTaskService, PersistenceService persistenceService,
+    public ImageProfile(@Lazy AiTaskService aiTaskService, PersistenceService persistenceService, ProjectAssetService projectAssetService,
                         SystemPromptTemplateService systemPromptTemplateService, AgentExecutionRegistry executionRegistry,
                         NovanovaProperties properties) {
-        super(aiTaskService, persistenceService, executionRegistry, properties);
+        super(aiTaskService, persistenceService, projectAssetService, executionRegistry, properties);
         this.systemPromptTemplateService = systemPromptTemplateService;
     }
 

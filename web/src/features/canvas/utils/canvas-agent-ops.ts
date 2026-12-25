@@ -48,7 +48,7 @@ type CanvasAgentCommonFields = {
     mode?: CanvasGenerationMode;
     prompt?: string;
     recovery?: boolean;
-    generationStyleSnapshots?: import("@/services/api/server").GenerationStyleSnapshot[];
+    generationStyleSnapshots?: import("@/services/api/server-content").GenerationStyleSnapshot[];
 };
 
 export type CanvasAgentOp = CanvasAgentCommonFields &

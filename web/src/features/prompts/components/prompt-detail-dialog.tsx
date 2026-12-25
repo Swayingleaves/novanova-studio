@@ -6,7 +6,7 @@ import { PromptCover } from "./prompt-cover";
 import { Button, Modal, Tag } from "antd";
 import { Copy, FolderPlus } from "lucide-react";
 
-import { formatPromptDate, type Prompt } from "../api/prompts";
+import { formatPromptDate, type Prompt } from "../../../services/api/prompts";
 
 export function PromptDetailDialog({ prompt, onClose, onCopy, onSaveAsset }: { prompt: Prompt | null; onClose: () => void; onCopy: (prompt: string) => void; onSaveAsset?: (prompt: Prompt) => void }) {
     const translate = useTranslation();

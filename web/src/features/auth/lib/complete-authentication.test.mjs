@@ -6,7 +6,7 @@ import { finishLoginSpaceSelection, useTeamSwitcherStore } from "../../team/stor
 import { subscribeSessionNavigation } from "../../team/session-navigation.ts";
 import { consumeOAuth2Redirect, isWeChatTermsPending, storeOAuth2Redirect } from "./oauth2-login.ts";
 import { completeAuthentication } from "./complete-authentication.ts";
-import { getCurrentUserInfo, loginByAccount } from "../../../services/api/server.ts";
+import { getCurrentUserInfo, loginByAccount } from "../../../services/api/server-auth.ts";
 
 /** 构造固定账号的全局认证结果，不访问真实登录服务。 */
 function session(token = "new-token", userId = 1) {

@@ -9,19 +9,8 @@ import { formatImagePassBriefScope, partitionImagePassAllowedModels } from "@/fe
 import { ImagePassRuleModal, type ImagePassRuleDetail } from "@/features/credits/image-pass-rule-modal";
 import { modelOptionLabelWithRealName, selectableModelsByCapability, useConfigStore } from "@/features/settings/stores/use-config-store";
 import { formatCreditTime } from "@/app/(user)/credits/credit-page-utils";
-import {
-    createAdminImagePassProduct,
-    extendAdminUserImagePass,
-    grantAdminUserImagePass,
-    listAdminImagePassProducts,
-    listAdminUserImagePasses,
-    listServerUsers,
-    revokeAdminUserImagePass,
-    updateAdminImagePassProduct,
-    updateAdminImagePassProductStatus,
-    type ServerAdminUserImagePassItem,
-    type ServerImagePassProduct,
-} from "@/services/api/server";
+import { listServerUsers } from "@/services/api/server-auth";
+import { createAdminImagePassProduct, extendAdminUserImagePass, grantAdminUserImagePass, listAdminImagePassProducts, listAdminUserImagePasses, revokeAdminUserImagePass, updateAdminImagePassProduct, updateAdminImagePassProductStatus, type ServerAdminUserImagePassItem, type ServerImagePassProduct } from "@/services/api/server-credits";
 
 type ProductFormValues = {
     name: string;

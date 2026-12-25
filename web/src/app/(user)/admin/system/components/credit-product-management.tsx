@@ -10,14 +10,7 @@ import { Pencil, Plus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import {
-    createAdminCreditProduct,
-    listAdminCreditProducts,
-    listAdminImagePassProducts,
-    updateAdminCreditProduct,
-    updateAdminCreditProductStatus,
-    type ServerCreditProduct,
-} from "@/services/api/server";
+import { createAdminCreditProduct, listAdminCreditProducts, listAdminImagePassProducts, updateAdminCreditProduct, updateAdminCreditProductStatus, type ServerCreditProduct } from "@/services/api/server-credits";
 
 const DEFAULT_PAGE_SIZE = 50;
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];

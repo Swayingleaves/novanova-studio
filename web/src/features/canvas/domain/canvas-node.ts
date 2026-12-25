@@ -26,7 +26,7 @@ import type {
     CanvasDirectorDeskExportSource,
 } from "../types.ts";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
-import type { GenerationStyleSnapshot } from "@/services/api/server";
+import type { GenerationStyleSnapshot } from "@/services/api/server-content";
 import type { VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 
 export const SPEECH_SPEED_MIN = 0.5;

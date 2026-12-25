@@ -2,7 +2,7 @@
 
 import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { SuspendedQuestionPayload } from "@/features/canvas/api/agent";
+import type { SuspendedQuestionPayload } from "@/services/api/canvas-agent";
 import { useTranslation } from "@/features/locale/use-translation";
 
 type QuestionAnswerEntry = {

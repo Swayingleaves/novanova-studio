@@ -1,4 +1,4 @@
-import type { SystemNotification } from "@/services/api/server";
+import type { SystemNotification } from "@/services/api/server-content";
 
 const SESSION_BANNER_DISMISSED_KEY_PREFIX = "novanova:top-banner:session-dismissed:";
 

@@ -7,7 +7,7 @@ import { saveAs } from "file-saver";
 import { createZip } from "@/shared/lib/zip";
 import { activeAttempt, imageKinds, pendingPositions, successfulVersions, totalCredits } from "@/features/ecommerce/image-set";
 import { extractProduct, readPhoto, whiteProduct } from "@/features/ecommerce/product-composition";
-import { normalizeImageTaskResult } from "@/features/generation/api/image-task-result";
+import { normalizeImageTaskResult } from "@/services/api/image-task-result";
 import { getImageBlob, uploadImage } from "@/features/storage/services/image-storage";
 import { downloadMedia, resolveMediaBlob } from "@/features/storage/services/media-download";
 import { applyAiWatermark } from "@/features/watermark/lib/apply-watermark";
@@ -15,7 +15,7 @@ import { useWatermarkStore } from "@/features/watermark/stores/use-watermark-sto
 import { teamStorageKey } from "@/features/team/stores/use-team-store";
 import { confirmMainImage, getImageSet, quoteRemainingItems, stopImageSet, submitImageSetItem,
     type ImageSetAttempt, type ImageSetProgress } from "@/services/api/ecommerce";
-import { cancelAiTask } from "@/services/api/server";
+import { cancelAiTask } from "@/services/api/server-ai-task";
 import { restorePhoto } from "./product-library";
 import { ProductResults } from "./product-history";
 

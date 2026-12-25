@@ -1,4 +1,4 @@
-import { serverGet, serverPost } from "./server";
+import { serverGet, serverPost } from "./server-request";
 import type { CanvasDocument } from "@/features/canvas/types";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 

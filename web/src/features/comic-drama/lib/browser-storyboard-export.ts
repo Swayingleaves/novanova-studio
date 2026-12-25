@@ -1,5 +1,6 @@
 "use client";
 
+import { saveAs } from "file-saver";
 import {
     assertWebCodecsSupported,
     captureCoverFromCanvas,
@@ -12,7 +13,7 @@ import {
 import { getStoryboardFonts } from "@/features/comic-drama/components/storyboard-fonts";
 import type { StoryboardFontFamily } from "@/features/comic-drama/types";
 import { saveComicDramaExportVideo } from "@/services/api/comic-drama";
-import { downloadServerMedia, uploadServerMedia } from "@/services/api/server";
+import { downloadServerMedia, uploadServerMedia } from "@/services/api/server-media";
 import type { VideoCompositionTask } from "@/services/api/video-composition";
 import {
     resolveExportCanvasSize,
@@ -461,12 +462,5 @@ export async function uploadSynthesizedEpisodeVideo(params: {
 
 /** 零服务端流量直接触发浏览器下载本地合成的 MP4 Blob。 */
 export function downloadBlobAsMp4(blob: Blob, fileName: string): void {
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = fileName.endsWith(".mp4") ? fileName : `${fileName}.mp4`;
-    document.body.append(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    saveAs(blob, fileName.endsWith(".mp4") ? fileName : `${fileName}.mp4`);
 }

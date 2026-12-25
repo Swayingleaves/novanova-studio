@@ -9,7 +9,7 @@ const imageSettingsPopoverSource = readFileSync(new URL("../components/canvas-im
 const videoSettingsPopoverSource = readFileSync(new URL("../components/canvas-video-settings-popover.tsx", import.meta.url), "utf8");
 const imageSettingsPanelSource = readFileSync(new URL("../../generation/components/image-settings-panel.tsx", import.meta.url), "utf8");
 const videoSettingsPanelSource = readFileSync(new URL("../../generation/components/video-settings-panel.tsx", import.meta.url), "utf8");
-const imageTaskProviderSource = readFileSync(new URL("../../generation/api/image-task-provider.ts", import.meta.url), "utf8");
+const imageTaskProviderSource = readFileSync(new URL("../../../services/api/image-task-provider.ts", import.meta.url), "utf8");
 const interactionSelectorLine = canvasPageSource.split("\n").find((line) => line.includes("PROMPT_PANEL_INTERACTION_IGNORE_SELECTOR")) || "";
 
 test("画布提示面板将模型选择器 Portal 识别为内部交互", () => {

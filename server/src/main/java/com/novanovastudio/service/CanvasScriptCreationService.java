@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import static com.novanovastudio.agent.ToolSchema.str;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
@@ -2279,10 +2280,6 @@ public class CanvasScriptCreationService {
 
     private static String shortUuid() {
         return UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-    }
-
-    private static String str(Object value) {
-        return value == null ? "" : String.valueOf(value).trim();
     }
 
     private static double toDouble(Object value, double fallback) {

@@ -3,7 +3,7 @@
 import { nanoid } from "nanoid";
 
 import { captureVideoFirstFrameJpeg } from "@/features/media/browser-media";
-import { downloadServerMedia, getServerMediaInfo, registerRemoteMedia, uploadServerMedia } from "@/services/api/server";
+import { downloadServerMedia, getServerMediaInfo, registerRemoteMedia, uploadServerMedia } from "@/services/api/server-media";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
 import { mergeMediaStorageInfo } from "./media-storage-info";
 

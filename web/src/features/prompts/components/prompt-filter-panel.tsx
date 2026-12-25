@@ -5,7 +5,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 import { Input, Select } from "antd";
 import { Search } from "lucide-react";
 
-import { ALL_PROMPTS_OPTION } from "../api/prompts";
+import { ALL_PROMPTS_OPTION } from "../../../services/api/prompts";
 import { usePromptCoverPreference } from "./prompt-cover";
 import { normalizePromptTags } from "../lib/prompt-query";
 

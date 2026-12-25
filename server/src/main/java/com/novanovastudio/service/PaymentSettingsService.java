@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.novanovastudio.security.AdminGuard;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.common.SensitiveDataCrypto;
@@ -10,16 +11,12 @@ import com.novanovastudio.repository.PaymentSettingsRepository;
 import com.novanovastudio.repository.PaymentSettingsRepository.PaymentSettingsRow;
 import com.novanovastudio.repository.PaymentSettingsRepository.StoredPaymentSettings;
 import com.novanovastudio.security.CurrentUserProvider;
-import com.novanovastudio.security.TeamScope;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
@@ -34,7 +31,7 @@ import reactor.core.scheduler.Schedulers;
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class PaymentSettingsService {
+public class PaymentSettingsService extends PolledSettingsService {
 
     /** 支付配置仓储。 */
     private final PaymentSettingsRepository repository;
@@ -45,36 +42,16 @@ public class PaymentSettingsService {
     /** 当前用户。 */
     private final CurrentUserProvider currentUserProvider;
 
-    /** 已应用到本进程的设置更新时间，避免较旧的刷新覆盖较新的保存。 */
-    private OffsetDateTime appliedAt;
-
-    /**
-     * 应用启动后立即加载支付配置。
-     */
-    @EventListener(ApplicationReadyEvent.class)
-    public void loadOnStartup() {
-        refresh().subscribe();
+    @Override
+    protected String settingsName() {
+        return "支付配置";
     }
 
-    /**
-     * 定期刷新，让其他实例看到管理后台的修改。
-     *
-     * @return Mono<Void> 刷新完成
-     */
-    @Scheduled(fixedDelay = 5000, initialDelay = 5000)
-    public Mono<Void> refresh() {
+    @Override
+    protected Mono<?> loadAndApply() {
         return repository.find()
                 .flatMap(this::decryptRow)
-                .doOnNext(row -> apply(row.plain(), row.updatedAt()))
-                .switchIfEmpty(Mono.defer(() -> {
-                    log.error("支付配置不存在");
-                    return Mono.empty();
-                }))
-                .then()
-                .onErrorResume(error -> {
-                    log.error("读取支付配置失败", error);
-                    return Mono.empty();
-                });
+                .doOnNext(row -> apply(row.plain(), row.updatedAt()));
     }
 
     /**
@@ -141,11 +118,7 @@ public class PaymentSettingsService {
      * @return Mono<Void> 校验通过
      */
     private Mono<Void> requirePlatformAdministrator() {
-        return currentUserProvider.currentUser().flatMap(user -> TeamScope.current()
-                .filter(scope -> scope.teamId() == 0 && "admin".equals(user.role()))
-                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED,
-                        SystemMessage.of("business.onlyPlatformAdministratorCanManagePaymentSettings"))))
-                .then());
+        return AdminGuard.requirePlatformAdministrator(currentUserProvider, SystemMessage.of("business.onlyPlatformAdministratorCanManagePaymentSettings")).then();
     }
 
     /**
@@ -156,7 +129,7 @@ public class PaymentSettingsService {
      */
     private void apply(PlainPaymentSettings plain, OffsetDateTime updatedAt) {
         synchronized (this) {
-            if (appliedAt != null && updatedAt != null && updatedAt.isBefore(appliedAt)) {
+            if (isStale(updatedAt)) {
                 return;
             }
             NovanovaProperties.Alipay alipay = properties.getAlipay();
@@ -193,9 +166,7 @@ public class PaymentSettingsService {
             wechat.setPublicKey(plain.wechatPublicKey());
             wechat.setPublicKeyId(plain.wechatPublicKeyId());
             wechat.setNotifyUrl(plain.wechatNotifyUrl());
-            if (updatedAt != null) {
-                appliedAt = updatedAt;
-            }
+            markApplied(updatedAt);
             if (changed) {
                 log.info("已应用支付配置: alipayEnabled={}, alipayAppId={}, wechatEnabled={}, wechatMerchantId={}, wechatPublicKeyId={}",
                         plain.alipayEnabled(), plain.alipayAppId(), plain.wechatEnabled(), plain.wechatMerchantId(), plain.wechatPublicKeyId());

@@ -1,5 +1,10 @@
 package com.novanovastudio.agent;
 
+import com.novanovastudio.service.ChannelModelConfigService;
+import static com.novanovastudio.agent.ToolSchema.schema;
+import static com.novanovastudio.agent.ToolSchema.prop;
+import static com.novanovastudio.agent.ToolSchema.arrayProp;
+import static com.novanovastudio.agent.ToolSchema.str;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.CanvasAgenticTools.ConfiguredModelOption;
@@ -89,6 +94,8 @@ public class AgenticLoopRunner {
     /** 当前实例正在运行中的对话回合实时索引（按 sessionId 存储，供切页返回后恢复）。 */
     private final ConcurrentHashMap<String, ActiveRun> activeRuns = new ConcurrentHashMap<>();
     private PersistenceService persistenceService;
+
+    private ChannelModelConfigService channelModelConfigService;
     private NovanovaProperties properties;
 
     /** 运行中对话回合的内存登记句柄（按 sessionId 索引）。 */
@@ -171,6 +178,16 @@ public class AgenticLoopRunner {
     @Autowired(required = false)
     public void setPersistenceService(PersistenceService persistenceService) {
         this.persistenceService = persistenceService;
+    }
+
+    /**
+     * 注入渠道模型配置服务，用于读取当前项目已启用的渠道与生成模型目录。
+     *
+     * @param channelModelConfigService ChannelModelConfigService 渠道模型配置服务（单元测试未注入时可为空）
+     */
+    @Autowired(required = false)
+    public void setChannelModelConfigService(ChannelModelConfigService channelModelConfigService) {
+        this.channelModelConfigService = channelModelConfigService;
     }
 
     /**
@@ -679,12 +696,12 @@ public class AgenticLoopRunner {
 
     /** 加载平台当前已启用的渠道与图片/视频生成模型目录，避免模型幻觉不存在的模型。 */
     public Mono<ConfiguredModelCatalog> loadConfiguredModelCatalog() {
-        if (persistenceService == null) {
+        if (channelModelConfigService == null) {
             return Mono.just(ConfiguredModelCatalog.NOT_LOADED);
         }
         return Mono.zip(
-                        persistenceService.getPlatformAiChannels().defaultIfEmpty(List.of()),
-                        persistenceService.getPlatformModelConfigs().defaultIfEmpty(List.of()))
+                        channelModelConfigService.getPlatformAiChannels().defaultIfEmpty(List.of()),
+                        channelModelConfigService.getPlatformModelConfigs().defaultIfEmpty(List.of()))
                 .map(tuple -> new ConfiguredModelCatalog(true, buildConfiguredModelOptions(tuple.getT1(), tuple.getT2())))
                 .onErrorResume(err -> {
                     log.warn("加载平台可选生成模型列表失败，降级继续执行: {}", err.getMessage());
@@ -1032,27 +1049,6 @@ public class AgenticLoopRunner {
         result.put("callId", snapshot.callId());
         result.put("questions", snapshot.questions());
         return result;
-    }
-
-    private static Map<String, Object> schema(Map<String, Object> properties, List<String> required) {
-        Map<String, Object> s = new LinkedHashMap<>();
-        s.put("type", "object");
-        s.put("properties", properties);
-        s.put("required", required);
-        s.put("additionalProperties", false);
-        return s;
-    }
-
-    private static Map<String, Object> prop(String type, String description) {
-        return Map.of("type", type, "description", description);
-    }
-
-    private static Map<String, Object> arrayProp(String description, Map<String, Object> itemsSchema) {
-        return Map.of("type", "array", "description", description, "items", itemsSchema);
-    }
-
-    private static String str(Object raw) {
-        return raw == null ? "" : String.valueOf(raw).trim();
     }
 
     private record DurationRange(Integer minSeconds, Integer maxSeconds) {}

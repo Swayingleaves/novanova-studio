@@ -11,7 +11,7 @@ import { isImageNode } from "../domain/canvas-node";
 import type { CanvasNode } from "../types";
 import { buildCanvasAgentMentionCandidates } from "../utils/canvas-agent-mentions";
 import { CanvasAgentMentionInput } from "./canvas-agent-mention-input";
-import type { GenerationStyleOption, SkillOption } from "@/services/api/server";
+import type { GenerationStyleOption, SkillOption } from "@/services/api/server-content";
 import { AgentSkillChips, AgentSkillSelector } from "@/features/skill-market/components/agent-skill-selector";
 import { GenerationStyleChips, GenerationStyleMenu } from "@/features/generation/components/generation-style-picker";
 import { NanaContextUsagePopover, type NanaContextUsage } from "@/shared/components/nana-agent-ui";

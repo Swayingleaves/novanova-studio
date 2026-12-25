@@ -6,7 +6,7 @@ import { useInfiniteQuery, useQueryClient, type InfiniteData } from "@tanstack/r
 import { generationLogQueryOptions, mergeGenerationLogPages } from "@/features/generation/lib/generation-log-pagination";
 import { getGenerationConversationStatus, type GenerationLogStatusFields } from "@/features/generation/lib/generation-log-status";
 import { reconcileGenerationLogTasks } from "@/features/generation/lib/generation-log-task-reconciliation";
-import { listGenerationLogs, markGenerationLogViewed, type ServerGenerationLogPage } from "@/services/api/server";
+import { listGenerationLogs, markGenerationLogViewed, type ServerGenerationLogPage } from "@/services/api/server-media";
 
 type GenerationConversation = GenerationLogStatusFields & { id: string; rounds: unknown };
 

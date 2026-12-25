@@ -54,6 +54,8 @@ class AiTaskTextTokenBillingTest {
     private AiTaskRepository repository;
     private CurrentUserProvider currentUserProvider;
     private PersistenceService persistenceService;
+
+    private ChannelModelConfigService channelModelConfigService;
     private AiTaskEventPublisher eventPublisher;
     private AiTaskQueue taskQueue;
     private AiProviderAdapterRegistry adapterRegistry;
@@ -68,6 +70,7 @@ class AiTaskTextTokenBillingTest {
         currentUserProvider = mock(CurrentUserProvider.class);
         NovanovaProperties properties = mock(NovanovaProperties.class);
         persistenceService = mock(PersistenceService.class);
+        channelModelConfigService = mock(ChannelModelConfigService.class);
         MediaAccessService mediaAccessService = mock(MediaAccessService.class);
         eventPublisher = mock(AiTaskEventPublisher.class);
         taskQueue = mock(AiTaskQueue.class);
@@ -85,6 +88,7 @@ class AiTaskTextTokenBillingTest {
                 currentUserProvider,
                 properties,
                 persistenceService,
+                channelModelConfigService,
                 null,
                 mediaAccessService,
                 eventPublisher,
@@ -100,8 +104,8 @@ class AiTaskTextTokenBillingTest {
         AiTaskDtos.AiChannelConfig channel = new AiTaskDtos.AiChannelConfig(
                 "channel-1", "文本渠道", "https://example.com", "key", "openai", List.of("paid-text", "free-text"));
         when(currentUserProvider.currentUserId()).thenReturn(Mono.just(7L));
-        when(persistenceService.getPlatformAiChannels()).thenReturn(Mono.just(List.of(channel)));
-        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(
+        when(channelModelConfigService.getPlatformAiChannels()).thenReturn(Mono.just(List.of(channel)));
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(
                 modelConfig("cfg-free", "free-text", true, TextBillingConfiguration.zero()),
                 modelConfig("cfg-paid", "paid-text", false, new TextBillingConfiguration(
                         new BigDecimal("2"), new BigDecimal("8"), new BigDecimal("0.5"), null)))));

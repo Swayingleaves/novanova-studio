@@ -1,7 +1,7 @@
 "use client";
 
 import type { AudioStrategy } from "@/features/viral-clone/modes";
-import { downloadServerMedia, uploadServerMedia } from "@/services/api/server";
+import { downloadServerMedia, uploadServerMedia } from "@/services/api/server-media";
 import {
     completeViralCloneComposition,
     type ViralCloneJobDetail,

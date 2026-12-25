@@ -1,5 +1,9 @@
 package com.novanovastudio.agent;
 
+import static com.novanovastudio.agent.ToolSchema.schema;
+import static com.novanovastudio.agent.ToolSchema.prop;
+import static com.novanovastudio.agent.ToolSchema.arrayProp;
+import static com.novanovastudio.agent.ToolSchema.str;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
@@ -1270,23 +1274,6 @@ public class ScriptAgenticRunner {
                 .withState(io.agentscope.core.message.ToolResultState.ERROR);
     }
 
-    private static Map<String, Object> schema(Map<String, Object> properties, List<String> required) {
-        Map<String, Object> s = new LinkedHashMap<>();
-        s.put("type", "object");
-        s.put("properties", properties);
-        s.put("required", required);
-        s.put("additionalProperties", false);
-        return s;
-    }
-
-    private static Map<String, Object> prop(String type, String description) {
-        return Map.of("type", type, "description", description);
-    }
-
-    private static Map<String, Object> arrayProp(String description, Map<String, Object> itemsSchema) {
-        return Map.of("type", "array", "description", description, "items", itemsSchema);
-    }
-
     private static String pickText(String incoming, String fallback, int maxLen) {
         return StringUtils.hasText(incoming) ? clip(incoming, maxLen) : safe(fallback);
     }
@@ -1298,10 +1285,6 @@ public class ScriptAgenticRunner {
     private static String clip(String value, int maxLen) {
         String text = safe(value);
         return text.length() <= maxLen ? text : text.substring(0, maxLen);
-    }
-
-    private static String str(Object raw) {
-        return raw == null ? "" : String.valueOf(raw).trim();
     }
 
     private static String emptyToNull(String value) {

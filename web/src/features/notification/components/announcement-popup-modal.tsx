@@ -18,7 +18,7 @@ import {
 } from "@/features/notification/lib/announcement-popup-policy";
 import { useCachedNotificationImage } from "@/features/notification/lib/notification-image-cache";
 import { useNotificationStore } from "@/features/notification/stores/use-notification-store";
-import type { SystemNotification } from "@/services/api/server";
+import type { SystemNotification } from "@/services/api/server-content";
 import { usePathname, useRouter } from "@/shared/lib/team-navigation";
 
 export type AnnouncementPopupPreviewModalProps = {

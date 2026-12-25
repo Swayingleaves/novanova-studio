@@ -10,7 +10,7 @@ import { ModelPicker } from "@/features/settings/components/model-picker";
 import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { generateProductImage, getProductImageTool, quoteProductImage, listProductImages, listProducts, type Product, type PosterDraft, type Photo, type ProductImageInput } from "@/services/api/ecommerce";
-import { waitAiTask, type ServerAiTask } from "@/services/api/server";
+import { waitAiTask, type ServerAiTask } from "@/services/api/server-ai-task";
 import { historyKey, ProductHistory } from "./product-history";
 
 import { creationTools, defaultElements, type CreationKey } from "@/features/ecommerce/creation-tools";

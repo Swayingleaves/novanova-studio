@@ -6,7 +6,7 @@ import { Check, FileUp, Layers, Sparkles, X } from "lucide-react";
 
 import { useTranslation } from "@/features/locale/use-translation";
 import { GenerationStyleCover } from "@/features/generation/components/generation-style-picker";
-import type { SkillOption, SkillType } from "@/services/api/server";
+import type { SkillOption, SkillType } from "@/services/api/server-content";
 import { SkillMarkdownImportModal } from "./skill-markdown-import-modal";
 
 /**

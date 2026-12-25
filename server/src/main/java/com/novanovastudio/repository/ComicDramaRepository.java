@@ -538,15 +538,6 @@ public class ComicDramaRepository {
                 value(row, "script_revision", Long.class, 0L))).all();
     }
 
-    /** 查询来源场次所属分集，避免正式镜头丢失分集关联。 */
-    public Mono<String> getSceneEpisodeId(String projectId, String sceneId) {
-        return databaseClient.sql("""
-                SELECT e.id FROM script_scenes s JOIN script_episodes e ON e.id=s.episode_id
-                WHERE e.project_id=:projectId AND s.id=:sceneId
-                """).bind("projectId", projectId).bind("sceneId", sceneId)
-                .map((row, metadata) -> row.get("id", String.class)).one();
-    }
-
     /** 查询镜头实际引用的资产版本并转换为分镜Agent资产输入（清洗默认版本后缀并注入人物声线配置）。 */
     public Flux<StoryboardDtos.StoryboardAsset> listShotStoryboardAssets(String projectId, String shotId) {
         return databaseClient.sql("""

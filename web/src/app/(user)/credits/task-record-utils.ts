@@ -2,7 +2,7 @@ import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import { translateMessage as translate } from "@/features/locale/translate";
 
-import type { ServerAiTaskStatus } from "@/services/api/server";
+import type { ServerAiTaskStatus } from "@/services/api/server-ai-task";
 
 /** 任务记录每页条数。 */
 export const TASK_RECORD_PAGE_SIZE = 20;

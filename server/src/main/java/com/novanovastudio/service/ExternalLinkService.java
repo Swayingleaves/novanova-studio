@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.novanovastudio.security.AdminGuard;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.common.SystemMessage;
@@ -8,7 +9,6 @@ import com.novanovastudio.entity.PlatformExternalLinkConfigRecords;
 import com.novanovastudio.repository.ExternalLinkConfigRepository;
 import com.novanovastudio.security.CurrentUser;
 import com.novanovastudio.security.CurrentUserProvider;
-import com.novanovastudio.security.TeamScope;
 import com.novanovastudio.storage.MediaAccessService;
 import java.net.URI;
 import lombok.RequiredArgsConstructor;
@@ -98,11 +98,7 @@ public class ExternalLinkService {
      * @return 当前平台管理员
      */
     private Mono<CurrentUser> requirePlatformAdministrator() {
-        return currentUserProvider.currentUser().flatMap(user -> TeamScope.current()
-                .filter(scope -> scope.teamId() == 0 && "admin".equals(user.role()))
-                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED,
-                        SystemMessage.of("business.onlyPlatformAdministratorCanManageExternalLink"))))
-                .thenReturn(user));
+        return AdminGuard.requirePlatformAdministrator(currentUserProvider, SystemMessage.of("business.onlyPlatformAdministratorCanManageExternalLink"));
     }
 
     private void validateLink(String value, String requiredKey, String invalidKey) {

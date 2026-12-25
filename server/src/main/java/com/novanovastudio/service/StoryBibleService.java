@@ -73,6 +73,9 @@ public class StoryBibleService {
     private final TextTokenBillingService textTokenBillingService;
     /** 模型配置服务。 */
     private final PersistenceService persistenceService;
+
+    /** AI渠道与模型配置服务。 */
+    private final ChannelModelConfigService channelModelConfigService;
     /** 文本模型解析。 */
     private final AgentScopeModelFactory modelFactory;
     /** 积分服务。 */
@@ -910,7 +913,7 @@ public class StoryBibleService {
         }
         String channelId = value.substring(0, separator);
         String modelName = value.substring(separator + 2);
-        return persistenceService.getPlatformModelConfigs().flatMap(configs -> configs.stream()
+        return channelModelConfigService.getPlatformModelConfigs().flatMap(configs -> configs.stream()
                 .filter(config -> AiTaskTypes.TEXT.equals(config.modelType()) && channelId.equals(config.channelId())
                         && modelName.equals(config.modelName()))
                 .findFirst().map(config -> Mono.just(config.id()))

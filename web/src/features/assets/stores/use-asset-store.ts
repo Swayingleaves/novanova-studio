@@ -3,7 +3,7 @@
 import { create } from "zustand";
 
 import { nanoid } from "nanoid";
-import { deleteAsset, listAssets, saveAsset } from "@/services/api/server";
+import { deleteAsset, listAssets, saveAsset } from "@/services/api/server-media";
 import { cleanupUnusedImages, resolveImageUrl, uploadImage } from "@/features/storage/services/image-storage";
 import { cleanupUnusedMedia, resolveMediaUrl, uploadMediaFile } from "@/features/storage/services/file-storage";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";

@@ -13,7 +13,7 @@ import Link from "@/shared/lib/team-navigation";
 import { GitHubLink } from "@/features/app-shell/components/github-link";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
-import { logoutCurrentUser } from "@/services/api/server";
+import { logoutCurrentUser } from "@/services/api/server-auth";
 import { useNotificationStore } from "@/features/notification/stores/use-notification-store";
 import { NotificationDetailModal } from "@/features/notification/components/notification-detail-modal";
 import { InvitationNotificationItem } from "@/features/notification/components/invitation-notification-item";

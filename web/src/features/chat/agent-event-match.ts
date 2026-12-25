@@ -1,4 +1,4 @@
-import type { AgentEvent } from "@/features/canvas/api/agent";
+import type { AgentEvent } from "@/services/api/canvas-agent";
 
 /**
  * 判断SSE事件是否属于当前提交的统一主Agent请求。

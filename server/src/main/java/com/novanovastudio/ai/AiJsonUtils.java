@@ -1,5 +1,6 @@
 package com.novanovastudio.ai;
 
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSON;
@@ -209,6 +210,6 @@ public final class AiJsonUtils {
      */
     public static String nestedString(JSONObject data, String objectKey, String valueKey) {
         JSONObject object = data == null ? null : data.getJSONObject(objectKey);
-        return object == null ? "" : AiTaskParameterReader.firstNonEmpty(object.getString(valueKey));
+        return object == null ? "" : TextUtils.firstNonEmpty(object.getString(valueKey));
     }
 }

@@ -1,6 +1,7 @@
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import type { TokenUsageSummary } from "@/shared/lib/token-billing";
-import { serverGet, serverPost, type ServerAiTask } from "./server";
+import { type ServerAiTask } from "./server-ai-task";
+import { serverGet, serverPost } from "./server-request";
 import { requestBrowserNotificationPermission } from "@/features/ai-task/lib/task-completion-notification";
 import type { VideoCompositionTask } from "./video-composition";
 import type {

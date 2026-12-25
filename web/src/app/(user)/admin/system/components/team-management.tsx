@@ -7,7 +7,7 @@ import { ResetAccountPasswordModal } from "./reset-account-password-modal";
 import { AdminUserLabel } from "./admin-user-label";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, App, Button, Checkbox, Form, Image, Input, InputNumber, Modal, Select, Space, Switch, Table, Tabs, Tag } from "antd";
-import { serverGet, serverPost } from "@/services/api/server";
+import { serverGet, serverPost } from "@/services/api/server-request";
 import { listTeams, resendInvitation, getManagedTeam, listMembers, listInvitations, listAvailableResources, listConfigurationModes, listResourcePreferences, listTeamBills, listTeamCreditTransactions, updateMemberRole, type ManagedTeam, type TeamMember } from "@/services/api/team";
 import { useConfigStore } from "@/features/settings/stores/use-config-store";
 import { useTeamStore } from "@/features/team/stores/use-team-store";

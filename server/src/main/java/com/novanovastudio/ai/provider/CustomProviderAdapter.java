@@ -1,5 +1,6 @@
 package com.novanovastudio.ai.provider;
 
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSON;
@@ -208,7 +209,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         }
         String method = normalizeMethod(group.requestMethod());
         String url = resolveCustomUrl(context.channel().baseUrl(), group.requestPath(), null);
-        String mimeType = mimeForSpeechFormat(format);
+        String mimeType = AiMediaSupport.mimeForSpeechFormat(format);
         return resolveSubmitBody(context, group, List.of(), List.of(), List.of())
                 .flatMap(body -> sendBinaryAudio(context, method, url, body, mimeType, "text-to-speech", group.requestHeaders()))
                 .flatMap(binary -> acceptBinaryAudioOrPoll(context, group, binary, format, asyncEnabled));
@@ -238,7 +239,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         String method = normalizeMethod(group.queryMethod());
         String queryUrl = resolveCustomUrl(context.channel().baseUrl(), group.queryPath(), taskId);
         Mono<JSONObject> bodyMono = resolveQueryBody(context, group, taskId).cache();
-        String mimeType = mimeForSpeechFormat(format);
+        String mimeType = AiMediaSupport.mimeForSpeechFormat(format);
         int maxAttempts = AiTaskPollingSupport.maxPollingAttempts(properties, AiTaskTypes.AUDIO);
         return Flux.range(0, maxAttempts)
                 .concatMap(attempt -> Mono.delay(interval)
@@ -292,10 +293,10 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                     SystemMessage.of("business.cannotParseMediaURLCheckAPIExamplesAndResultPath", "音频")));
         }
         if (StringUtils.hasText(content.url())) {
-            return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.AUDIO, content.url(), mimeForSpeechFormat(content.format()), null, null, content.durationMs(), context.channel().apiKey())
+            return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.AUDIO, content.url(), AiMediaSupport.mimeForSpeechFormat(content.format()), null, null, content.durationMs(), context.channel().apiKey())
                     .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
         }
-        return storeAudioBytes(context, new GeneratedBinary(content.data(), mimeForSpeechFormat(content.format())), content.format(), content.durationMs());
+        return storeAudioBytes(context, new GeneratedBinary(content.data(), AiMediaSupport.mimeForSpeechFormat(content.format())), content.format(), content.durationMs());
     }
 
     private Mono<JSONObject> storeAudioBytes(AiTaskExecutionContext context, GeneratedBinary binary, String format) {
@@ -306,7 +307,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         if (binary.data() == null || binary.data().length == 0) {
             return Mono.error(AiErrorSupport.malformedResponse("execution"));
         }
-        String mimeType = mimeForSpeechFormat(format);
+        String mimeType = AiMediaSupport.mimeForSpeechFormat(format);
         GeneratedBinary audio = new GeneratedBinary(binary.data(), mimeType);
         String fileName = "speech." + format;
         return Mono.fromCallable(() -> {
@@ -367,17 +368,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
     }
 
     private static String speechFormat(String value) {
-        String format = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
-        return Set.of("pcm", "wav", "flac").contains(format) ? format : "mp3";
-    }
-
-    private static String mimeForSpeechFormat(String format) {
-        return switch (format) {
-            case "wav" -> "audio/wav";
-            case "pcm" -> "audio/pcm";
-            case "flac" -> "audio/flac";
-            default -> "audio/mpeg";
-        };
+        return AiMediaSupport.speechFormat(value, Set.of("pcm", "wav", "flac"));
     }
 
     /**
@@ -387,9 +378,9 @@ public class CustomProviderAdapter implements AiProviderAdapter {
     static SpeechContent readSpeechContent(String extracted, JSONObject response, String configuredFormat) {
         String value = extracted == null ? "" : extracted.trim();
         if (!StringUtils.hasText(value) && response != null) {
-            value = AiTaskParameterReader.firstNonEmpty(extractByPath(response, "data.audio"), extractByPath(response, "audio"));
+            value = TextUtils.firstNonEmpty(extractByPath(response, "data.audio"), extractByPath(response, "audio"));
         }
-        String format = speechFormat(AiTaskParameterReader.firstNonEmpty(extractByPath(response, "extra_info.audio_format"), configuredFormat));
+        String format = speechFormat(TextUtils.firstNonEmpty(extractByPath(response, "extra_info.audio_format"), configuredFormat));
         Integer durationMs = speechDurationMs(response);
         if (!StringUtils.hasText(value)) {
             throw new IllegalArgumentException("empty audio");
@@ -511,7 +502,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                     }
                     String extracted = extractByPath(response, group.resultPath());
                     if (!StringUtils.hasText(extracted) && AiTaskTypes.AUDIO.equals(taskKind)) {
-                        extracted = AiTaskParameterReader.firstNonEmpty(extractByPath(response, "data.audio"), extractByPath(response, "audio"));
+                        extracted = TextUtils.firstNonEmpty(extractByPath(response, "data.audio"), extractByPath(response, "audio"));
                     }
                     // 异步模式下提交阶段的提取值通常是任务 ID，不能拼接结果前缀，避免把任务 ID 误判为最终地址
                     if (!asyncEnabled) {
@@ -630,7 +621,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
                     }
                     String value = extractByPath(response, group.queryResultPath());
                     if (!StringUtils.hasText(value) && AiTaskTypes.AUDIO.equals(taskKind)) {
-                        value = AiTaskParameterReader.firstNonEmpty(extractByPath(response, "data.audio"), extractByPath(response, "audio"));
+                        value = TextUtils.firstNonEmpty(extractByPath(response, "data.audio"), extractByPath(response, "audio"));
                     }
                     value = applyResultUrlPrefix(value, group.resultUrlPrefix());
                     if (isHttpUrl(value) || (inlineContent && StringUtils.hasText(value))) {
@@ -1003,7 +994,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
      * @return String 视频生成模式
      */
     private String resolveVideoMode(AiTaskExecutionContext context) {
-        String mode = AiTaskParameterReader.firstNonEmpty(context.request().videoGenerationMode());
+        String mode = TextUtils.firstNonEmpty(context.request().videoGenerationMode());
         if (StringUtils.hasText(mode)) {
             return mode;
         }
@@ -1270,7 +1261,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         }
         Object error = response.get("error");
         if (error instanceof JSONObject errorObj) {
-            String message = AiTaskParameterReader.firstNonEmpty(
+            String message = TextUtils.firstNonEmpty(
                     errorObj.getString("message"), errorObj.getString("msg"), errorObj.getString("code"));
             if (StringUtils.hasText(message)) {
                 return message;
@@ -1285,7 +1276,7 @@ public class CustomProviderAdapter implements AiProviderAdapter {
             return StringUtils.hasText(statusMessage) ? statusMessage : String.valueOf(baseResp.getIntValue("status_code"));
         }
         String code = response.getString("code");
-        String message = AiTaskParameterReader.firstNonEmpty(response.getString("msg"), response.getString("message"));
+        String message = TextUtils.firstNonEmpty(response.getString("msg"), response.getString("message"));
         if (StringUtils.hasText(code) && !isSuccessfulCode(code) && StringUtils.hasText(message)) {
             return code + ": " + message;
         }

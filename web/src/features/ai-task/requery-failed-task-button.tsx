@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { App, Button } from "antd";
 import { useTranslation } from "@/features/locale/use-translation";
-import { getAiTaskInfo, requeryAiTask, type ServerAiTask } from "@/services/api/server";
+import { getAiTaskInfo, requeryAiTask, type ServerAiTask } from "@/services/api/server-ai-task";
 
 /**
  * 失败任务上的再次查询按钮。没有供应商任务号时不显示。

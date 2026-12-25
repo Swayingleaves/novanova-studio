@@ -10,7 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Empty, Pagination, Skeleton, Table, Tag, type TableProps } from "antd";
 
 import { AdminUserLabel } from "./admin-user-label";
-import { getAdminRevenueOverview, listAdminRevenueRecords, type ServerAdminRevenueRecord } from "@/services/api/server";
+import { getAdminRevenueOverview, listAdminRevenueRecords, type ServerAdminRevenueRecord } from "@/services/api/server-credits";
 import { CREDIT_TRANSACTION_PAGE_SIZE, formatCreditChange, formatCredits, formatCreditTime } from "@/app/(user)/credits/credit-page-utils";
 
 const CreditChart = dynamic(() => import("@/app/(user)/credits/components/credit-chart").then((module) => module.CreditChart), {

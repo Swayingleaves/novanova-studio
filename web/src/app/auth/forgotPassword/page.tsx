@@ -7,7 +7,7 @@ import { useState } from "react";
 import { App, Button, Form, Input } from "antd";
 import { ArrowLeft, Send } from "lucide-react";
 
-import { requestPasswordReset } from "@/services/api/server";
+import { requestPasswordReset } from "@/services/api/server-auth";
 import { teamPath } from "@/features/team/stores/use-team-store";
 
 type ForgotPasswordForm = {

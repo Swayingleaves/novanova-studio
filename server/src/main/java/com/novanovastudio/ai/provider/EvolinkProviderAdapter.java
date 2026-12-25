@@ -1,5 +1,6 @@
 package com.novanovastudio.ai.provider;
 
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSONArray;
@@ -194,7 +195,7 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
                     return aiHttpClient.sendJsonRequest(context.channel(), "GET", TASK_PATH_PREFIX + providerTaskId, null)
                             .map(AiJsonUtils::responsePayload)
                             .flatMap(response -> {
-                                String status = AiTaskParameterReader.firstNonEmpty(response.getString("status")).toLowerCase(Locale.ROOT);
+                                String status = TextUtils.firstNonEmpty(response.getString("status")).toLowerCase(Locale.ROOT);
                                 int progress = AiTaskPollingSupport.readProgress(response, Math.min(95, 10 + attempt));
                                 return context.updateRunningProgress(progress).then(Mono.defer(() -> {
                                     if ("completed".equals(status)) return Mono.just(response);
@@ -454,22 +455,12 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
             if (width <= 0 || height <= 0) throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.evolinkVideoDimensionsMustBePositive"));
             double ratio = width / height;
             return Set.of("16:9", "9:16", "1:1", "4:3", "3:4", "21:9").stream()
-                    .min(java.util.Comparator.comparingDouble(candidate -> Math.abs(ratio - ratioValue(candidate))))
+                    .min(java.util.Comparator.comparingDouble(candidate -> Math.abs(ratio - AiImageSizeSupport.ratioValue(candidate))))
                     .orElseThrow();
         }
         throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedEvolinkAspectRatio", value));
     }
 
-    /**
-     * 计算比例数值。
-     *
-     * @param ratio String 宽高比文本
-     * @return double 宽高比数值
-     */
-    private static double ratioValue(String ratio) {
-        String[] parts = ratio.split(":");
-        return Double.parseDouble(parts[0]) / Double.parseDouble(parts[1]);
-    }
     /**
      * 将界面中的音频编号转换成渠道显式引用标签。
      * @param prompt String 用户提示词

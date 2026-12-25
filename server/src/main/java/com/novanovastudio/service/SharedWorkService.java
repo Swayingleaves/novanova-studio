@@ -53,6 +53,12 @@ public class SharedWorkService {
     private final PersistenceRepository persistenceRepository;
     /** 复用画布和模型配置查询。 */
     private final PersistenceService persistenceService;
+
+    /** 项目、素材与生成记录服务。 */
+    private final ProjectAssetService projectAssetService;
+
+    /** AI渠道与模型配置服务。 */
+    private final ChannelModelConfigService channelModelConfigService;
     /** 公开字段构造器。 */
     private final SharedWorkSnapshotFactory snapshots;
     /** 私有副本与签名。 */
@@ -324,12 +330,12 @@ public class SharedWorkService {
 
     /** @param userId 来源用户 @param request 投稿参数 @return 已补齐展示模型名的公开快照 */
     private Mono<SharedWorkSnapshotFactory.Snapshot> source(long userId, SharedWorkDtos.SubmitRequest request) {
-        Mono<JSONObject> record = "canvas".equals(request.sourceType()) ? persistenceService.getProject(request.sourceId())
+        Mono<JSONObject> record = "canvas".equals(request.sourceType()) ? projectAssetService.getProject(request.sourceId())
                 : persistenceRepository.findGenerationLogById(userId, request.sourceId()).filter(log -> Set.of("image", "video").contains(log.getType()))
                         .map(log -> JSON.parseObject(log.getData())).switchIfEmpty(Mono.error(notFound()));
         return record.map(value -> snapshots.build(value, request)).flatMap(snapshot -> {
             if (snapshot.modelConfigurationId().isEmpty()) return Mono.just(snapshot);
-            return persistenceService.listModelConfigs().map(models -> {
+            return channelModelConfigService.listModelConfigs().map(models -> {
                 var model = models.stream().filter(value -> snapshot.modelConfigurationId().equals(value.id())).findFirst()
                         .orElseThrow(() -> invalid("原模型已不可访问，请关闭生成信息后分享"));
                 snapshot.data().getJSONObject("generation").put("modelName", model.modelName());

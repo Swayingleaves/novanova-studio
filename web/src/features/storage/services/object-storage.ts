@@ -2,7 +2,8 @@
 import { translateMessage as translate } from "@/features/locale/translate";
 
 
-import { registerRemoteMedia, testObjectStorage, uploadRemoteMediaToObjectStorage, uploadServerMedia } from "@/services/api/server";
+import { testObjectStorage } from "@/services/api/server-channels";
+import { registerRemoteMedia, uploadRemoteMediaToObjectStorage, uploadServerMedia } from "@/services/api/server-media";
 import type { ObjectStorageConfig, ObjectStorageFile } from "@/shared/types/object-storage";
 
 type ObjectStorageUploadKind = "image" | "video" | "audio";

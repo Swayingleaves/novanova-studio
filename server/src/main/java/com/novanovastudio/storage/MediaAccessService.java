@@ -6,7 +6,7 @@ import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.PersistenceDtos;
 import com.novanovastudio.entity.PersistenceRecords;
 import com.novanovastudio.security.TeamScope;
-import com.novanovastudio.service.PersistenceService;
+import com.novanovastudio.service.ObjectStorageConfigService;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
@@ -50,7 +50,7 @@ public class MediaAccessService {
     private static final int SIGNED_URL_CACHE_LIMIT = 10_000;
 
     /** 延迟读取持久化服务，避免与媒体响应构造形成循环依赖。 */
-    private final ObjectProvider<PersistenceService> persistenceServiceProvider;
+    private final ObjectProvider<ObjectStorageConfigService> objectStorageConfigServiceProvider;
 
     /** 对象存储适配器。 */
     private final ObjectStorageService objectStorageService;
@@ -67,14 +67,14 @@ public class MediaAccessService {
     /**
      * 创建读地址签发服务。
      *
-     * @param persistenceServiceProvider ObjectProvider&lt;PersistenceService&gt; 持久化服务
+     * @param objectStorageConfigServiceProvider ObjectProvider&lt;ObjectStorageConfigService&gt; 对象存储配置服务
      * @param objectStorageService ObjectStorageService 对象存储服务
      * @param properties NovanovaProperties 应用配置
      */
-    public MediaAccessService(ObjectProvider<PersistenceService> persistenceServiceProvider,
+    public MediaAccessService(ObjectProvider<ObjectStorageConfigService> objectStorageConfigServiceProvider,
                               ObjectStorageService objectStorageService,
                               NovanovaProperties properties) {
-        this.persistenceServiceProvider = persistenceServiceProvider;
+        this.objectStorageConfigServiceProvider = objectStorageConfigServiceProvider;
         this.objectStorageService = objectStorageService;
         this.properties = properties;
     }
@@ -148,7 +148,7 @@ public class MediaAccessService {
         if (!StringUtils.hasText(storageId) || !StringUtils.hasText(objectKey)) {
             return Mono.empty();
         }
-        return persistenceServiceProvider.getObject().getObjectStorageForCleanup(storageId)
+        return objectStorageConfigServiceProvider.getObject().getObjectStorageForCleanup(storageId)
                 .contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true))
                 .flatMap(config -> signedUrl(config, objectKey, mimeType, fileName, purpose, download))
                 .map(url -> new Access(url, expiresAt(purpose).toString()));
@@ -294,7 +294,7 @@ public class MediaAccessService {
         if (snapshot != null && snapshot.loadedAt().plus(CONFIG_CACHE_TTL).isAfter(Instant.now())) {
             return Mono.just(snapshot.configs());
         }
-        return persistenceServiceProvider.getObject().listSigningObjectStorageConfigs()
+        return objectStorageConfigServiceProvider.getObject().listSigningObjectStorageConfigs()
                 .map(configs -> {
                     cachedConfigs = new CachedConfigs(Instant.now(), configs);
                     return configs;
@@ -308,13 +308,13 @@ public class MediaAccessService {
      * @return Mono&lt;PersistenceDtos.ObjectStorageConfig&gt; 存储配置
      */
     private Mono<PersistenceDtos.ObjectStorageConfig> signingConfig(PersistenceRecords.MediaFileRecord record) {
-        PersistenceService persistenceService = persistenceServiceProvider.getObject();
+        ObjectStorageConfigService objectStorageConfigService = objectStorageConfigServiceProvider.getObject();
         if (StringUtils.hasText(record.getObjectStorageConfigId())) {
             // 优先使用批量读取的配置缓存，停用或已删除的配置再回查清理入口。
             return configs().flatMapMany(Flux::fromIterable)
                     .filter(config -> record.getObjectStorageConfigId().trim().equals(config.id()))
                     .next()
-                    .switchIfEmpty(persistenceService.getObjectStorageForCleanup(record.getObjectStorageConfigId())
+                    .switchIfEmpty(objectStorageConfigService.getObjectStorageForCleanup(record.getObjectStorageConfigId())
                             .contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true)));
         }
         return configs().flatMapMany(Flux::fromIterable)

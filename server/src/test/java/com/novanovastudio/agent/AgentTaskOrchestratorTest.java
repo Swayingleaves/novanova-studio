@@ -78,7 +78,7 @@ class AgentTaskOrchestratorTest {
         AiHttpClient aiHttpClient = org.mockito.Mockito.mock(AiHttpClient.class);
         AgentLoopProfile profile = org.mockito.Mockito.mock(AgentLoopProfile.class);
         when(profile.tools()).thenReturn(List.of());
-        AgentTaskOrchestrator orchestrator = new AgentTaskOrchestrator(aiHttpClient, null, null, null, null, null, null, List.of(), new AgentExecutionRegistry());
+        AgentTaskOrchestrator orchestrator = new AgentTaskOrchestrator(aiHttpClient, null, null, null, null, null, null, null, List.of(), new AgentExecutionRegistry());
         List<String> paths = new ArrayList<>();
         List<JSONObject> payloads = new ArrayList<>();
         when(aiHttpClient.sendStreamingJsonRequest(org.mockito.ArgumentMatchers.any(AiTaskDtos.AiChannelConfig.class),
@@ -198,6 +198,7 @@ class AgentTaskOrchestratorTest {
     void shouldEmitErrorWhenSelectedModelUnavailableBeforeStep() throws Exception {
         // 模型解析发生在执行步骤之前，必须通过 SSE 告知前端停止生成状态。
         CapturingEventEmitter eventEmitter = new CapturingEventEmitter();
+        StubChannelModelConfigService channelService = new StubChannelModelConfigService(List.of(new AiTaskDtos.AiChannelConfig("channel-1", "文本渠道", "https://example.com", "key", "openai", List.of("gpt-4.1"))));
         AgentTaskOrchestrator orchestrator = new AgentTaskOrchestrator(
                 null,
                 new StubAdapterRegistry(),
@@ -205,7 +206,8 @@ class AgentTaskOrchestratorTest {
                 null,
                 eventEmitter,
                 null,
-                new StubPersistenceService(List.of(new AiTaskDtos.AiChannelConfig("channel-1", "文本渠道", "https://example.com", "key", "openai", List.of("gpt-4.1")))),
+                null,
+                channelService,
                 List.of(),
                 new AgentExecutionRegistry()
         );
@@ -436,6 +438,7 @@ class AgentTaskOrchestratorTest {
                 null,
                 null,
                 persistenceService,
+                new StubChannelModelConfigService(persistenceService.channels),
                 List.of(),
                 new AgentExecutionRegistry()
         );
@@ -677,7 +680,7 @@ class AgentTaskOrchestratorTest {
      * @description  测试用持久化服务
      * @createTime   2026-06-28 22:30:00
      */
-    private static final class StubPersistenceService extends PersistenceService {
+    private static final class StubPersistenceService extends com.novanovastudio.service.ProjectAssetService {
 
         /** 全站渠道列表 */
         private final List<AiTaskDtos.AiChannelConfig> channels;
@@ -692,33 +695,8 @@ class AgentTaskOrchestratorTest {
          * @param channels List<AiChannelConfig> 全站渠道列表
          */
         private StubPersistenceService(List<AiTaskDtos.AiChannelConfig> channels) {
-            super(null, null, com.novanovastudio.TeamTestSupport.teamRepository(), com.novanovastudio.TeamTestSupport.storageBilling(), null, null, null, com.novanovastudio.MediaAccessTestSupport.echo(), null, null, null, null);
+            super(null, null, null, null, null, null);
             this.channels = channels;
-        }
-
-        /**
-         * 获取全站AI渠道。
-         *
-         * @return Mono<List<AiChannelConfig>> 全站渠道列表
-         */
-        @Override
-        public Mono<List<AiTaskDtos.AiChannelConfig>> getPlatformAiChannels() {
-            return Mono.just(channels);
-        }
-
-        /**
-         * 获取全站文本模型配置。
-         *
-         * @return Mono<List<ModelConfig>> 全站模型配置列表
-         */
-        @Override
-        public Mono<List<PersistenceDtos.ModelConfig>> getPlatformModelConfigs() {
-            return Mono.just(channels.stream()
-                    .flatMap(channel -> channel.models().stream()
-                            .map(model -> new PersistenceDtos.ModelConfig(
-                                    channel.id() + "::" + model, channel.id(), model, AiTaskTypes.TEXT, List.of(),
-                                    model.equals(channel.models().get(0)), 0, java.math.BigDecimal.valueOf(0), true, "high")))
-                    .toList());
         }
 
         /**
@@ -738,6 +716,33 @@ class AgentTaskOrchestratorTest {
             return Mono.empty();
         }
 
+    }
+
+    /**
+     * 测试用渠道与模型配置服务。
+     */
+    private static final class StubChannelModelConfigService extends com.novanovastudio.service.ChannelModelConfigService {
+        private final List<AiTaskDtos.AiChannelConfig> channels;
+
+        private StubChannelModelConfigService(List<AiTaskDtos.AiChannelConfig> channels) {
+            super(null, null, null, null, null, null);
+            this.channels = channels;
+        }
+
+        @Override
+        public Mono<List<AiTaskDtos.AiChannelConfig>> getPlatformAiChannels() {
+            return Mono.just(channels);
+        }
+
+        @Override
+        public Mono<List<PersistenceDtos.ModelConfig>> getPlatformModelConfigs() {
+            return Mono.just(channels.stream()
+                    .flatMap(channel -> channel.models().stream()
+                            .map(model -> new PersistenceDtos.ModelConfig(
+                                    channel.id() + "::" + model, channel.id(), model, AiTaskTypes.TEXT, List.of(),
+                                    model.equals(channel.models().get(0)), 0, java.math.BigDecimal.valueOf(0), true, "high")))
+                    .toList());
+        }
     }
 
     /**

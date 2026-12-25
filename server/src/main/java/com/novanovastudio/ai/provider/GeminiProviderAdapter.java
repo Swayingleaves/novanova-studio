@@ -1,5 +1,6 @@
 package com.novanovastudio.ai.provider;
 
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSON;
@@ -174,7 +175,7 @@ public class GeminiProviderAdapter implements AiProviderAdapter {
                             }
                             Map<String, Object> fileData = new java.util.LinkedHashMap<>();
                             fileData.put("fileUri", url);
-                            fileData.put("mimeType", AiTaskParameterReader.firstNonEmpty(reference.mimeType(), "image/png"));
+                            fileData.put("mimeType", TextUtils.firstNonEmpty(reference.mimeType(), "image/png"));
                             Map<String, Object> filePart = new java.util.LinkedHashMap<>();
                             filePart.put("fileData", fileData);
                             return Mono.just(filePart);
@@ -204,7 +205,7 @@ public class GeminiProviderAdapter implements AiProviderAdapter {
         if (commaIndex < 0 || !dataUrl.substring(0, commaIndex).contains(";base64")) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.geminiImageDataURLMustBeBase64"));
         }
-        String mimeType = AiTaskParameterReader.firstNonEmpty(dataUrl.substring(5, commaIndex).split(";")[0], "image/png");
+        String mimeType = TextUtils.firstNonEmpty(dataUrl.substring(5, commaIndex).split(";")[0], "image/png");
         String base64 = dataUrl.substring(commaIndex + 1);
         return Map.of("inlineData", Map.of("mimeType", mimeType, "data", base64));
     }
@@ -218,7 +219,7 @@ public class GeminiProviderAdapter implements AiProviderAdapter {
     private String parseGeminiText(JSONObject payload) {
         StringBuilder builder = new StringBuilder();
         for (JSONObject part : candidateParts(payload)) {
-            builder.append(AiTaskParameterReader.firstNonEmpty(part.getString("text")));
+            builder.append(TextUtils.firstNonEmpty(part.getString("text")));
         }
         return builder.toString();
     }

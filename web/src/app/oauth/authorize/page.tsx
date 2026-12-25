@@ -3,7 +3,7 @@
 import { LanguageMenu } from "@/features/locale/components/language-menu";
 import { useTranslation } from "@/features/locale/use-translation";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
-import { approveOAuthAuthorization, denyOAuthAuthorization, getOAuthAuthorizationRequest, type OAuthAuthorizationRequestView } from "@/services/api/server";
+import { approveOAuthAuthorization, denyOAuthAuthorization, getOAuthAuthorizationRequest, type OAuthAuthorizationRequestView } from "@/services/api/server-auth";
 
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";

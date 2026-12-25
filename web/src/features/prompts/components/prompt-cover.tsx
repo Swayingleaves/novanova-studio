@@ -4,7 +4,7 @@ import { useState, useSyncExternalStore } from "react";
 import { createStore } from "zustand";
 import { persist } from "zustand/middleware";
 
-import type { Prompt } from "../api/prompts";
+import type { Prompt } from "../../../services/api/prompts";
 import { canShowPromptImage } from "../lib/prompt-cover";
 
 type PromptCoverPreference = {

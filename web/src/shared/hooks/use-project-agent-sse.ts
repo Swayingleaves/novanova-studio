@@ -8,7 +8,7 @@ import {
     type AgentEvent,
     type AgentTimelineItem,
     type SuspendedQuestionPayload,
-} from "@/features/canvas/api/agent";
+} from "@/services/api/canvas-agent";
 import { notifyInsufficientCredits, useInsufficientCreditsStore } from "@/features/credits/insufficient-credits";
 import { mergeTimelineItems } from "@/shared/lib/agent-timeline";
 import type { TokenUsageSummary } from "@/shared/lib/token-billing";

@@ -40,7 +40,7 @@ import { reuseOrUploadImage, uploadImage } from "@/features/storage/services/ima
 import { uploadMediaFile } from "@/features/storage/services/file-storage";
 import { clipVideoBlobInBrowser, captureVideoFirstFrameJpeg } from "@/features/media/browser-media";
 import { prepareViralCloneBreakdownInBrowser } from "@/features/viral-clone/segment-video";
-import { downloadServerMedia, getServerMediaInfo, uploadServerMedia } from "@/services/api/server";
+import { downloadServerMedia, getServerMediaInfo, uploadServerMedia } from "@/services/api/server-media";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig, type VideoGenerationMode, type VideoResolution } from "@/features/settings/stores/use-config-store";
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";

@@ -9,6 +9,7 @@
  */
 package com.novanovastudio.agent;
 
+import com.novanovastudio.service.ProjectAssetService;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSONObject;
@@ -61,6 +62,9 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
     /** 生成记录持久化服务 */
     protected final PersistenceService persistenceService;
 
+    /** 项目、素材与生成记录服务 */
+    protected final ProjectAssetService projectAssetService;
+
     /** Agent 会话执行登记 */
     protected final AgentExecutionRegistry executionRegistry;
 
@@ -72,13 +76,15 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
      *
      * @param aiTaskService AiTaskService AI任务服务
      * @param persistenceService PersistenceService 生成记录持久化服务
+     * @param projectAssetService ProjectAssetService 项目、素材与生成记录服务
      * @param executionRegistry AgentExecutionRegistry Agent 会话执行登记
      * @param properties NovanovaProperties 服务配置
      */
     protected AbstractTaskProfile(AiTaskService aiTaskService, PersistenceService persistenceService,
-                                  AgentExecutionRegistry executionRegistry, NovanovaProperties properties) {
+                                  ProjectAssetService projectAssetService, AgentExecutionRegistry executionRegistry, NovanovaProperties properties) {
         this.aiTaskService = aiTaskService;
         this.persistenceService = persistenceService;
+        this.projectAssetService = projectAssetService;
         this.executionRegistry = executionRegistry;
         this.properties = properties;
     }
@@ -579,7 +585,7 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
                 model, parameters, references, videoReferences, audioReferences, 100, createdAt, task.status());
         round.put("results", terminalResults(callId, task));
         String title = originalPrompt.length() > 30 ? originalPrompt.substring(0, 30) : originalPrompt;
-        return persistenceService.saveOrUpdateGenerationRound(userId, sessionId, logType(), title, round);
+        return projectAssetService.saveOrUpdateGenerationRound(userId, sessionId, logType(), title, round);
     }
 
     /**
@@ -702,7 +708,7 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
         JSONObject round = buildGenerationRound(callId, taskId, originalPrompt, generationPrompt,
                 model, parameters, references, videoReferences, audioReferences, progress, createdAt, "pending");
         String title = originalPrompt.length() > 30 ? originalPrompt.substring(0, 30) : originalPrompt;
-        return persistenceService.saveOrUpdateGenerationRound(userId, sessionId, logType(), title, round);
+        return projectAssetService.saveOrUpdateGenerationRound(userId, sessionId, logType(), title, round);
     }
 
     /**
@@ -730,7 +736,7 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
         JSONObject round = buildGenerationRound(callId, taskId, originalPrompt, generationPrompt,
                 model, parameters, references, videoReferences, audioReferences, 100, createdAt, "canceled");
         String title = originalPrompt.length() > 30 ? originalPrompt.substring(0, 30) : originalPrompt;
-        return persistenceService.saveOrUpdateGenerationRound(userId, sessionId, logType(), title, round);
+        return projectAssetService.saveOrUpdateGenerationRound(userId, sessionId, logType(), title, round);
     }
 
     /**

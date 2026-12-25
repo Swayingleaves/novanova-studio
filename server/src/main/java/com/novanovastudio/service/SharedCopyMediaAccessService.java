@@ -25,7 +25,7 @@ import reactor.core.scheduler.Schedulers;
 @RequiredArgsConstructor
 public class SharedCopyMediaAccessService {
     /** 延迟读取配置避免与现有持久化服务形成构造环。 */
-    private final ObjectProvider<PersistenceService> persistenceService;
+    private final ObjectProvider<ObjectStorageConfigService> objectStorageConfigService;
     /** 媒体归属检查。 */
     private final PersistenceRepository repository;
     /** 提供方签名。 */
@@ -41,7 +41,7 @@ public class SharedCopyMediaAccessService {
     public Mono<PersistenceRecords.MediaFileRecord> resolve(PersistenceRecords.MediaFileRecord record) {
         if (!record.getStorageKey().contains(":shared-copy:")) return Mono.just(record);
         return billing.requireObjectAvailable(record.getUserId(), record.getObjectStorageConfigId(), record.getObjectStorageKey())
-                .then(persistenceService.getObject().getObjectStorageForCleanup(record.getObjectStorageConfigId())
+                .then(objectStorageConfigService.getObject().getObjectStorageForCleanup(record.getObjectStorageConfigId())
                 .contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true))
                 )
                 .flatMap(config -> Mono.fromCallable(() -> storage.createReadUrl(config, record.getObjectStorageKey(),

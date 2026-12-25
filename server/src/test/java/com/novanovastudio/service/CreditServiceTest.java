@@ -48,6 +48,8 @@ class CreditServiceTest {
     /** 持久化服务 */
     private PersistenceService persistenceService;
 
+    private ChannelModelConfigService channelModelConfigService;
+
     /** 私有存储读地址签发 */
     private MediaAccessService mediaAccessService;
 
@@ -64,7 +66,8 @@ class CreditServiceTest {
         creditGrantService = mock(CreditGrantService.class);
         currentUserProvider = mock(CurrentUserProvider.class);
         persistenceService = mock(PersistenceService.class);
-        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of()));
+        channelModelConfigService = mock(ChannelModelConfigService.class);
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of()));
         mediaAccessService = mock(MediaAccessService.class);
         when(mediaAccessService.signUrls(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
                 .thenAnswer(invocation -> {
@@ -79,7 +82,7 @@ class CreditServiceTest {
         TransactionalOperator transactionalOperator = mock(TransactionalOperator.class);
         when(transactionalOperator.transactional(org.mockito.ArgumentMatchers.<Mono<Object>>any()))
                 .thenAnswer(invocation -> invocation.getArgument(0));
-        creditService = new CreditService(creditRepository, creditGrantService, persistenceService, currentUserProvider, transactionalOperator, com.novanovastudio.TeamTestSupport.taskScope(), mediaAccessService);
+        creditService = new CreditService(creditRepository, creditGrantService, persistenceService, channelModelConfigService, currentUserProvider, transactionalOperator, com.novanovastudio.TeamTestSupport.taskScope(), mediaAccessService);
     }
 
     /**

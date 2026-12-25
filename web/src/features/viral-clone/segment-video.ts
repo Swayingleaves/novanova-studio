@@ -6,7 +6,7 @@ import {
     extractVideoFrameAtMsJpeg,
     probeVideoInBrowser,
 } from "@/features/media/browser-media";
-import { downloadServerMedia, uploadServerMedia } from "@/services/api/server";
+import { downloadServerMedia, uploadServerMedia } from "@/services/api/server-media";
 
 export type SegmentRange = {
     shotIndex: number;

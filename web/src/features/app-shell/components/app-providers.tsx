@@ -3,7 +3,6 @@
 import type { ReactNode } from "react";
 import { useEffect, useLayoutEffect } from "react";
 import { usePathname } from "@/shared/lib/team-navigation";
-import { ProConfigProvider, enUSIntl, zhCNIntl } from "@ant-design/pro-components";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App, ConfigProvider } from "antd";
 import zhCN from "antd/locale/zh_CN";
@@ -29,7 +28,7 @@ import { PwaProvider } from "@/features/pwa/components/pwa-provider";
 import { getAntThemeConfig } from "@/shared/lib/app-theme";
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
 import { trackNavigationHistory } from "@/shared/lib/navigation-history-guard";
-import { isDarkResolvedTheme, type ResolvedTheme, type ThemePreference } from "@/shared/lib/theme-preference";
+import type { ResolvedTheme, ThemePreference } from "@/shared/lib/theme-preference";
 
 const queryClient = new QueryClient({
     defaultOptions: {
@@ -121,17 +120,15 @@ export function AppProviders({
     return (
         <NextIntlClientProvider locale={locale} messages={websiteMessages[locale]} timeZone="Asia/Shanghai">
             <ConfigProvider locale={locale === "en" ? enUS : zhCN} theme={getAntThemeConfig(effectiveResolvedTheme)}>
-                <ProConfigProvider intl={locale === "en" ? enUSIntl : zhCNIntl} dark={isDarkResolvedTheme(effectiveResolvedTheme)}>
-                    <App>
-                        <QueryClientProvider client={queryClient}>
-                            {/* PWA 运行时：安装控制器 + SW 生命周期 + 全局引导/更新弹窗 */}
-                            <PwaProvider />
-                            <InsufficientCreditsModal />
-                            {teamSwitcherOpen ? <TeamSwitcherModal /> : null}
-                            <TeamBoundary><ClientRootInit>{children}</ClientRootInit></TeamBoundary>
-                        </QueryClientProvider>
-                    </App>
-                </ProConfigProvider>
+                <App>
+                    <QueryClientProvider client={queryClient}>
+                        {/* PWA 运行时：安装控制器 + SW 生命周期 + 全局引导/更新弹窗 */}
+                        <PwaProvider />
+                        <InsufficientCreditsModal />
+                        {teamSwitcherOpen ? <TeamSwitcherModal /> : null}
+                        <TeamBoundary><ClientRootInit>{children}</ClientRootInit></TeamBoundary>
+                    </QueryClientProvider>
+                </App>
             </ConfigProvider>
         </NextIntlClientProvider>
     );

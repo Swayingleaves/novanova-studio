@@ -10,7 +10,7 @@ import { WorkPanels, EmptyWorks } from "./work-panels";
 import { composeProduct, exportProduct, extractProduct, readPhoto, type ProductLayer } from "@/features/ecommerce/product-composition";
 import { uploadImage } from "@/features/storage/services/image-storage";
 import { useAssetStore, type ImageAsset } from "@/features/assets/stores/use-asset-store";
-import { saveAsset } from "@/services/api/server";
+import { saveAsset } from "@/services/api/server-media";
 
 const swatches = ["#c5dcd3", "#f2dfc4", "#f1c8c6", "#bed2ed", "#dad4f4", "#2e323a"];
 const button = "inline-flex items-center justify-center gap-2 rounded-lg cursor-pointer px-3 py-2.5 text-sm! hover:bg-[var(--studio-surface-hover)] disabled:opacity-50 disabled:cursor-default";

@@ -6,7 +6,7 @@ import { useEffect, useState, type UIEvent } from "react";
 import { App, Empty, Modal, Spin } from "antd";
 import { Check } from "lucide-react";
 
-import { ALL_PROMPTS_OPTION } from "../api/prompts";
+import { ALL_PROMPTS_OPTION } from "../../../services/api/prompts";
 import { usePromptList } from "../hooks/use-prompt-list";
 import { PromptCard } from "./prompt-card";
 import { PromptFilterPanel } from "./prompt-filter-panel";

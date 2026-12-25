@@ -1,5 +1,6 @@
 package com.novanovastudio.controller;
 
+import com.novanovastudio.logging.HeaderLogSanitizer;
 import com.novanovastudio.common.ApiResponse;
 import com.novanovastudio.dto.ComicDramaDtos;
 import com.novanovastudio.dto.VideoCompositionDtos;
@@ -10,9 +11,7 @@ import com.novanovastudio.service.VideoCompositionTaskService;
 import com.novanovastudio.service.PersistenceService;
 import jakarta.validation.Valid;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.buffer.DataBuffer;
@@ -41,10 +40,6 @@ import reactor.core.scheduler.Schedulers;
 @RequestMapping("/api/v1/comicDrama")
 @RequiredArgsConstructor
 public class ComicDramaController {
-
-    /** 日志中需要脱敏的请求头。 */
-    private static final Set<String> SENSITIVE_HEADERS = Set.of("authorization", "cookie", "set-cookie", "x-api-key",
-            "api-key", "x-auth-token", "x-access-token", "x-refresh-token");
 
     /** 漫剧生产业务服务。 */
     private final ComicDramaService service;
@@ -122,7 +117,7 @@ public class ComicDramaController {
     public Mono<ResponseEntity<Flux<DataBuffer>>> downloadExportVideo(
             @Valid @RequestBody VideoCompositionDtos.VideoCompositionTaskIdRequest request, ServerHttpRequest httpRequest) {
         log.info("下载分镜导出视频: url=/api/v1/comicDrama/downloadExportVideo, headers={}, request={}",
-                sanitizedHeaders(httpRequest), request);
+                HeaderLogSanitizer.sanitize(httpRequest), request);
         return videoCompositionTaskService.getStoryboardExportStorageKey(request.taskId()).flatMap(storageKey ->
             persistenceService.streamVideoMediaForCurrentUser(storageKey)
                     .map(body -> ResponseEntity.ok().contentType(MediaType.valueOf("video/mp4"))
@@ -542,21 +537,9 @@ public class ComicDramaController {
      * @return 统一成功响应
      */
     private <T> Mono<ApiResponse<T>> execute(String action, ServerHttpRequest request, Object body, Mono<T> operation) {
-        log.debug("{}请求: url={}, headers={}, request={}", action, request.getURI(), sanitizedHeaders(request), body);
+        log.debug("{}请求: url={}, headers={}, request={}", action, request.getURI(), HeaderLogSanitizer.sanitize(request), body);
         return operation.map(ApiResponse::ok)
                 .doOnNext(response -> log.debug("{}响应: response={}", action, response));
     }
 
-    /**
-     * 对敏感请求头脱敏后用于日志。
-     *
-     * @param request 当前HTTP请求
-     * @return 可安全记录的请求头映射
-     */
-    private Map<String, List<String>> sanitizedHeaders(ServerHttpRequest request) {
-        Map<String, List<String>> result = new java.util.LinkedHashMap<>();
-        request.getHeaders().forEach((name, values) -> result.put(name,
-                SENSITIVE_HEADERS.contains(name.toLowerCase(Locale.ROOT)) ? List.of("[已脱敏]") : values));
-        return result;
-    }
 }
