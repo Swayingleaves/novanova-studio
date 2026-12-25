@@ -3,6 +3,7 @@ package com.novanovastudio.ai;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.config.NovanovaProperties;
 import java.time.Duration;
+import reactor.util.retry.Retry;
 
 /**
  * AI异步任务状态轮询支持。
@@ -11,6 +12,9 @@ import java.time.Duration;
  * @date 2026-08-13 00:00
  */
 public final class AiTaskPollingSupport {
+
+    /** 单次状态查询遇到瞬时故障时的重试次数。 */
+    private static final int STATUS_QUERY_RETRIES = 3;
 
     /**
      * 创建AI异步任务状态轮询支持工具。
@@ -43,6 +47,20 @@ public final class AiTaskPollingSupport {
             throw new IllegalStateException("异步AI任务状态轮询间隔必须大于0秒");
         }
         return intervalSeconds;
+    }
+
+    /**
+     * 任务状态查询的重试策略：连接中断、限流、网关 5xx 按轮询间隔重查，不放大为任务失败。
+     * <p>
+     * 只用于查询已受理任务的 GET 请求，提交请求不能使用；重试用尽后抛出最后一次的原始异常。
+     *
+     * @param properties NovanovaProperties 服务配置
+     * @return Retry 状态查询重试策略
+     */
+    public static Retry statusQueryRetry(NovanovaProperties properties) {
+        return Retry.fixedDelay(STATUS_QUERY_RETRIES, pollingInterval(properties))
+                .filter(AiHttpClient::isRetryableReadFailure)
+                .onRetryExhaustedThrow((spec, signal) -> signal.failure());
     }
 
     /**

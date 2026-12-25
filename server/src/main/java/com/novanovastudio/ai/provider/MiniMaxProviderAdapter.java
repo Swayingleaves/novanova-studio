@@ -235,6 +235,7 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
             AiTaskExecutionContext context, String providerTaskId, String taskPath, int attempt) {
         log.debug("MiniMax H3视频轮询第{}次: providerTaskId={}", attempt + 1, providerTaskId);
         return aiHttpClient.sendJsonRequest(context.channel(), "GET", taskPath, null)
+                .retryWhen(AiTaskPollingSupport.statusQueryRetry(properties))
                 .map(AiJsonUtils::responsePayload)
                 .map(MiniMaxProviderAdapter::taskPayload)
                 .flatMap(task -> {

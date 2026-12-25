@@ -327,6 +327,7 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
                                 return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.taskCanceled")));
                             }
                             return aiHttpClient.sendJsonRequest(context.channel(), "GET", "/videos/" + providerTaskId, null)
+                                    .retryWhen(AiTaskPollingSupport.statusQueryRetry(properties))
                                     .map(AiJsonUtils::responsePayload)
                                     .flatMap(response -> {
                                         String status = AiTaskParameterReader.firstNonEmpty(response.getString("status")).toLowerCase();

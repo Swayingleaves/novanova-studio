@@ -477,6 +477,7 @@ public class AgnesProviderAdapter implements AiProviderAdapter {
                             String requestUrl = agnesQueryUrl(context.channel().baseUrl(), videoId, context.model());
                             log.debug("Agnes视频轮询第{}次: videoId={}, url={}", attempt + 1, videoId, requestUrl);
                             return aiHttpClient.sendBearerJsonUrlRequest(context.channel(), "GET", requestUrl, null)
+                                    .retryWhen(AiTaskPollingSupport.statusQueryRetry(properties))
                                     .map(this::agnesObjectPayload)
                                     .flatMap(response -> {
                                         log.debug("Agnes视频轮询第{}次响应: videoId={}, response={}", attempt + 1, videoId, response);
