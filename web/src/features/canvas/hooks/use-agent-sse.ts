@@ -70,6 +70,7 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
   const queueStatusRef = useRef<AgentQueueStatus | null>(null);
   const terminalRequestIdsRef = useRef(new Set<string>());
   const activeToolControllersRef = useRef(new Map<string, AbortController>());
+  const timedOutToolCallIdsRef = useRef(new Set<string>());
   const pendingApprovalResolversRef = useRef(new Map<string, (approved: boolean) => void>());
   const approvalModeRef = useRef(approvalMode);
   const snapshotRef = useRef(snapshot);
@@ -133,6 +134,7 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
     queueStatusRef.current = null;
     activeToolControllersRef.current.forEach((controller) => controller.abort());
     activeToolControllersRef.current.clear();
+    timedOutToolCallIdsRef.current.clear();
     pendingApprovalResolversRef.current.forEach((resolve) => resolve(false));
     pendingApprovalResolversRef.current.clear();
     onCanceledRef.current?.(message);
@@ -295,7 +297,7 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
               });
             });
             pendingApprovalResolversRef.current.delete(data.callId!);
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted || timedOutToolCallIdsRef.current.has(data.callId!)) return;
             if (!approved) {
               const deniedResult = { ok: false, message: "用户拒绝执行该操作，请根据用户意见调整方案。" };
               onToolResultRef.current?.(data.callId!, false, deniedResult.message);
@@ -320,13 +322,13 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
               },
             };
           }
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || timedOutToolCallIdsRef.current.has(data.callId!)) return;
           onToolResultRef.current?.(data.callId!, result.ok, result.message, result.data);
           const requestId = data.requestId;
           if (!requestId) return;
           await agentSubmitToolResult({ sessionId, requestId, callId: data.callId!, result });
         } catch (err) {
-          const canceled = controller.signal.aborted;
+          const canceled = controller.signal.aborted || timedOutToolCallIdsRef.current.has(data.callId!);
           if (canceled) return;
           const errorMsg = err instanceof Error ? err.message : translate("canvas.toolExecutionFailed");
           onToolResultRef.current?.(data.callId!, false, errorMsg);
@@ -346,6 +348,7 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
         } finally {
           pendingApprovalResolversRef.current.delete(data.callId!);
           activeToolControllersRef.current.delete(data.callId!);
+          timedOutToolCallIdsRef.current.delete(data.callId!);
         }
       })();
     });
@@ -370,6 +373,18 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
       const data = readCurrentEvent(e);
       if (!data) return;
       if (!data.callId) return;
+      if (data.systemMessage?.key === "system.frontendToolTimeout") {
+        // 服务端等待前端工具结果超时时，不再中止已经在画布节点运行的视频/图片任务监听，
+        // 保留任务完成后回显到画布节点，仅标记该 callId 不再向已超时的 Agent 回传结果。
+        timedOutToolCallIdsRef.current.add(data.callId);
+        activeToolControllersRef.current.delete(data.callId);
+        const approvalResolver = pendingApprovalResolversRef.current.get(data.callId);
+        if (approvalResolver) {
+          pendingApprovalResolversRef.current.delete(data.callId);
+          approvalResolver(false);
+        }
+        return;
+      }
       activeToolControllersRef.current.get(data.callId)?.abort();
       activeToolControllersRef.current.delete(data.callId);
     });
@@ -537,6 +552,7 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
     if (sendingRef.current || activeRequestRef.current) return false;
     activeToolControllersRef.current.forEach((controller) => controller.abort());
     activeToolControllersRef.current.clear();
+    timedOutToolCallIdsRef.current.clear();
     cancelRequestedRef.current = false;
     canceledHandledRef.current = false;
     sessionIdRef.current = undefined;
@@ -550,6 +566,7 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
     if (!sessionIdRef.current || !requestIdRef.current) {
       activeToolControllersRef.current.forEach((controller) => controller.abort());
       activeToolControllersRef.current.clear();
+      timedOutToolCallIdsRef.current.clear();
       cancelRequestedRef.current = true;
       if (!sendingRef.current) cancelRequestedRef.current = false;
       return;
@@ -558,6 +575,7 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
       await cancelAgentChat(sessionIdRef.current, requestIdRef.current, forfeitSubmittedGeneration);
       activeToolControllersRef.current.forEach((controller) => controller.abort());
       activeToolControllersRef.current.clear();
+      timedOutToolCallIdsRef.current.clear();
       cancelRequestedRef.current = true;
       finishCanceledRequest(requestIdRef.current, translate("canvas.generationStopped"));
     } catch (error) {
@@ -629,6 +647,7 @@ export function useAgentSSE({ snapshot, approvalMode = "auto", onApplyOps, onToo
       eventSourceRef.current?.close();
       activeToolControllersRef.current.forEach((controller) => controller.abort());
       activeToolControllersRef.current.clear();
+      timedOutToolCallIdsRef.current.clear();
     };
   }, [token, clearReconnectTimer, connectSSE]);
 

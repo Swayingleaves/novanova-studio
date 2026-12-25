@@ -105,6 +105,19 @@ export function summarizeCanvasAgentOps(ops?: CanvasAgentOp[]): string {
         .join("，");
 }
 
+export function materializeCanvasAgentOpIds(ops?: CanvasAgentOp[]): CanvasAgentOp[] {
+    return normalizeOps(ops).map((op) => {
+        if (op.type === "add_node" && !op.id) {
+            const kind = readNodeKind(op.nodeType);
+            return kind ? { ...op, id: `${kind}-${nanoid()}` } : op;
+        }
+        if (op.type === "connect_nodes" && !op.id) {
+            return { ...op, id: nanoid() };
+        }
+        return op;
+    });
+}
+
 export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasAgentOp[]): CanvasAgentSnapshot {
     const updated = normalizeOps(ops).reduce((state, op, index) => OPERATION_REDUCERS[op.type](state, op, index), snapshot);
     const nodes = synchronizeVideoCompositionInputs(updated.nodes, updated.connections);

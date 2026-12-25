@@ -110,7 +110,7 @@ import { layoutUploadedCanvasNodes, uploadCanvasFiles } from "../services/canvas
 import { readCanvasLastUsedGenerationSettings, saveCanvasLastUsedGenerationSettings } from "../services/canvas-last-used-generation-settings";
 import { clearInitialPromptFromLocation, readInitialPromptFromLocation } from "@/shared/lib/initial-prompt";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
-import { applyCanvasAgentOps, type CanvasAgentOp, type CanvasAgentSnapshot } from "../utils/canvas-agent-ops";
+import { applyCanvasAgentOps, materializeCanvasAgentOpIds, type CanvasAgentOp, type CanvasAgentSnapshot } from "../utils/canvas-agent-ops";
 import { positionCanvasAgentAddNodeOps, type CanvasAgentToolResult } from "../utils/canvas-agent-tools";
 import { buildCanvasResourceReferences, buildNodeMentionReferences, buildPendingMediaReferences } from "../utils/canvas-resource-references";
 import { synchronizeVideoNodeGenerationModes, readCanvasVideoNodeReferenceCounts, resolveVideoGenerationMode, resolveVideoNodeGenerationMode } from "../utils/canvas-video-node-mode";
@@ -1540,6 +1540,16 @@ function CanvasWorkspacePage() {
         [connections, currentDocument?.identity.title, nodes, projectId, selectedNodeIds, viewport, translate.locale],
     );
 
+    const updateNodes = useCallback((updater: (prev: CanvasDomainNode[]) => CanvasDomainNode[]) => {
+        nodesRef.current = updater(nodesRef.current);
+        setNodes(updater);
+    }, []);
+
+    const updateConnections = useCallback((updater: (prev: CanvasConnection[]) => CanvasConnection[]) => {
+        connectionsRef.current = updater(connectionsRef.current);
+        setConnections(updater);
+    }, []);
+
     const commitAgentSnapshot = useCallback(
         (snapshot: CanvasAgentSnapshot) => {
             const nextNodeIds = new Set(snapshot.nodes.map((node) => node.id));
@@ -1572,15 +1582,16 @@ function CanvasWorkspacePage() {
         const alivePreservedIds = preservedIds.filter((id) => existingIds.has(id));
         const allFocusIds = Array.from(new Set([...aliveCreatedIds, ...alivePreservedIds]));
         if (!allFocusIds.length) return;
-        const arranged = aliveCreatedIds.length ? arrangeCanvasAgentTaskNodes(currentNodes, aliveCreatedIds) : currentNodes;
-        if (arranged !== currentNodes) {
+        const beforeArrange = nodesRef.current;
+        if (aliveCreatedIds.length) {
+            updateNodes((prev) => arrangeCanvasAgentTaskNodes(prev, aliveCreatedIds));
+        }
+        if (nodesRef.current !== beforeArrange) {
             requestFocusNodes(allFocusIds);
-            nodesRef.current = arranged;
-            setNodes(arranged);
         } else {
             focusCanvasNodes(allFocusIds);
         }
-    }, [focusCanvasNodes, requestFocusNodes]);
+    }, [focusCanvasNodes, requestFocusNodes, updateNodes]);
 
     const applyAgentOps = useCallback(
         async (ops: CanvasAgentOp[] | undefined, signal: AbortSignal) => {
@@ -1589,11 +1600,12 @@ function CanvasWorkspacePage() {
             const generationOps: CanvasAgentOp[] = [];
             const stateOps: CanvasAgentOp[] = [];
             safeOps.forEach((operation) => (operation.type === "run_generation" ? generationOps : stateOps).push(operation));
-            const next = applyCanvasAgentOps(before, stateOps);
+            const materializedStateOps = materializeCanvasAgentOpIds(stateOps);
+            const next = applyCanvasAgentOps(before, materializedStateOps);
             const beforeNodeIds = new Set(before.nodes.map((node) => node.id));
-            const batchPreservesLayout = stateOps.some((op) => op.type === "add_node" && op.preserveLayout === true);
+            const batchPreservesLayout = materializedStateOps.some((op) => op.type === "add_node" && op.preserveLayout === true);
             const preservedAddIds = new Set(
-                stateOps
+                materializedStateOps
                     .filter((op) => op.type === "add_node" && (op.preserveLayout === true || op.nodeType === "background") && op.id)
                     .map((op) => op.id as string),
             );
@@ -1618,8 +1630,40 @@ function CanvasWorkspacePage() {
                 showMissingAiConfig(mode);
                 throw new Error(translate("settings.contactAdministratorForModel"));
             }
-            setAgentUndoSnapshot(before);
-            commitAgentSnapshot(next);
+            if (materializedStateOps.length > 0) {
+                setAgentUndoSnapshot(before);
+                const nextNodeIds = new Set(next.nodes.map((node) => node.id));
+                const deletedNodeIds = new Set(nodesRef.current.filter((node) => !nextNodeIds.has(node.id)).map((node) => node.id));
+                const canceledTasks = deletedNodeIds.size ? cancelVideoCompositionTasksForDeletedNodes(deletedNodeIds) : [];
+                const nextNodes = canceledTasks.reduce(
+                    (currentNodes, task) => markVideoCompositionTaskFailed(currentNodes, task.compositionNodeId, task.resultVideoNodeId, translate("canvas.taskCanceled")),
+                    next.nodes,
+                );
+                nodesRef.current = nextNodes;
+                connectionsRef.current = next.connections;
+                selectedNodeIdsRef.current = new Set(next.selectedNodeIds);
+                viewportRef.current = next.viewport;
+                const opSnapshotBase = {
+                    projectId,
+                    title: before.title,
+                    selectedNodeIds: before.selectedNodeIds,
+                    viewport: before.viewport,
+                };
+                setNodes((prevNodes) => {
+                    const applied = applyCanvasAgentOps({ ...opSnapshotBase, nodes: prevNodes, connections: before.connections }, materializedStateOps);
+                    return canceledTasks.reduce(
+                        (currentNodes, task) => markVideoCompositionTaskFailed(currentNodes, task.compositionNodeId, task.resultVideoNodeId, translate("canvas.taskCanceled")),
+                        applied.nodes,
+                    );
+                });
+                setConnections((prevConnections) =>
+                    applyCanvasAgentOps({ ...opSnapshotBase, nodes: before.nodes, connections: prevConnections }, materializedStateOps).connections,
+                );
+                setSelectedNodeIds(new Set(next.selectedNodeIds));
+                setViewport(next.viewport);
+                setSelectedConnectionId(null);
+                setContextMenu(null);
+            }
             if (!generationOps.length) {
                 return { snapshot: { ...next, projectId, title: currentDocument?.identity.title || translate("canvas.untitledCanvas") } };
             }
@@ -1638,7 +1682,7 @@ function CanvasWorkspacePage() {
                     return execute(operation.nodeId, mode, prompt, operation.recovery === true, signal, { snapshots });
                 }),
             );
-            const result = withCanvasArgumentSources(mergeCanvasGenerationResults(outcomes), generationOps, stateOps);
+            const result = withCanvasArgumentSources(mergeCanvasGenerationResults(outcomes), generationOps, materializedStateOps);
             return {
                 snapshot: {
                     ...next,
@@ -1652,7 +1696,7 @@ function CanvasWorkspacePage() {
                 result,
             };
         },
-        [commitAgentSnapshot, currentDocument?.identity.title, effectiveConfig, getCanvasCenter, isAiConfigReady, projectId, showMissingAiConfig],
+        [cancelVideoCompositionTasksForDeletedNodes, canvasEffectiveConfig, currentDocument?.identity.title, getCanvasCenter, isAiConfigReady, projectId, showMissingAiConfig],
     );
     const undoAgentOps = useCallback(() => {
         if (!agentUndoSnapshot) return null;
@@ -5646,17 +5690,17 @@ function CanvasWorkspacePage() {
             const styleSnapshots = styleContext?.snapshots || [];
             if (runController.signal.aborted) {
                 finishGenerationRequest(nodeId, runController);
-                setRunningNodeId(null);
+                setRunningNodeId((current) => (current === nodeId ? null : current));
                 detachExternalAbort();
                 return canceledCanvasGenerationResult();
             }
             const markSourceStatus = !sourceNode || (!isImageNode(sourceNode) && !editingTextNode);
             if (markSourceStatus) {
-                setNodes((prev) => prev.map((node) => (node.id === nodeId ? applyCanvasNodeAttributes(node, { prompt, status: NODE_STATUS_LOADING, errorDetails: "" }) : node)));
+                updateNodes((prev) => prev.map((node) => (node.id === nodeId ? applyCanvasNodeAttributes(node, { prompt, status: NODE_STATUS_LOADING, errorDetails: "" }) : node)));
             }
             if (!effectivePrompt && mode === "text") {
                 finishGenerationRequest(nodeId, runController);
-                setRunningNodeId(null);
+                setRunningNodeId((current) => (current === nodeId ? null : current));
                 detachExternalAbort();
                 return failedCanvasGenerationResult(nodeId, canvasError("invalid_parameter", translate("canvas.generationPromptIsRequired"), "prompt"));
             }
@@ -5767,7 +5811,7 @@ function CanvasWorkspacePage() {
                     });
                     const batchConnections = [...(reuseImageNode ? [] : [createRightToLeftConnection(nodeId, rootId)]), ...childIds.map((childId) => createRightToLeftConnection(rootId, childId))];
 
-                    setNodes((prev) => [
+                    updateNodes((prev) => [
                         ...prev.map((node) =>
                             node.id === nodeId
                                 ? reuseImageNode
@@ -5781,7 +5825,7 @@ function CanvasWorkspacePage() {
                         ...childNodes,
                     ]);
                     requestFocusNodes(reuseImageNode ? [nodeId] : [rootId, ...childIds]);
-                    setConnections((prev) => [...prev, ...batchConnections]);
+                    updateConnections((prev) => [...prev, ...batchConnections]);
                     setSelectedNodeIds(new Set([nodeId]));
                     setSelectedConnectionId(null);
                     setDialogNodeId(nodeId);
@@ -5794,10 +5838,10 @@ function CanvasWorkspacePage() {
                             try {
                                 // 任务号写回节点，刷新后可以按任务号续订进度。
                                 const markTaskCreated = (taskId: string) =>
-                                    setNodes((prev) => prev.map((node) => (node.id === targetId ? updateCanvasNodeExecution(node, { taskId }) : node)));
+                                    updateNodes((prev) => prev.map((node) => (node.id === targetId ? updateCanvasNodeExecution(node, { taskId }) : node)));
                                 const updateTargetProgress = (progress: number) => {
                                     if (!controller.signal.aborted) {
-                                        setNodes((prev) => prev.map((node) => (node.id === targetId ? updateCanvasNodeExecution(node, { progress }) : node)));
+                                        updateNodes((prev) => prev.map((node) => (node.id === targetId ? updateCanvasNodeExecution(node, { progress }) : node)));
                                     }
                                 };
                                 const generationRequest = referenceImages.length
@@ -5821,7 +5865,7 @@ function CanvasWorkspacePage() {
                                 const uploaded = await reuseOrUploadImage(image);
                                 if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
                                 const imageSize = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
-                                setNodes((currentNodes) =>
+                                updateNodes((currentNodes) =>
                                     applyGeneratedImageToBatchNodes(currentNodes, {
                                         rootId,
                                         targetId,
@@ -5836,7 +5880,7 @@ function CanvasWorkspacePage() {
                                 return { nodeId: targetId, chargedCredits: image.chargedCredits };
                             } catch (error) {
                                 if (isGenerationCanceled(error)) {
-                                    setNodes((prev) =>
+                                    updateNodes((prev) =>
                                         synchronizeImageBatchRootExecution(
                                             prev.map((node) => (node.id === targetId ? updateCanvasNodeExecution(node, { phase: "idle", errorMessage: "" }) : node)),
                                             rootId,
@@ -5845,7 +5889,7 @@ function CanvasWorkspacePage() {
                                     return { nodeId: targetId, canceled: true };
                                 }
                                 const structuredError = readAiTaskError(error);
-                                setNodes((prev) =>
+                                updateNodes((prev) =>
                                     synchronizeImageBatchRootExecution(
                                         prev.map((node) => (node.id === targetId ? updateCanvasNodeExecution(node, { phase: "failed", errorMessage: structuredError.message }) : node)),
                                         rootId,
@@ -5881,12 +5925,12 @@ function CanvasWorkspacePage() {
                     const count = normalizeVideoGenerationCount(generationConfig.count);
                     const referenceImages = await ensureVideoReferenceImagesObjectStorage(generationContext.referenceImages);
                     if (!referenceImages) {
-                        if (markSourceStatus) setNodes((prev) => prev.map((node) => (node.id === nodeId ? updateCanvasNodeExecution(node, { phase: "idle", errorMessage: "" }) : node)));
+                        if (markSourceStatus) updateNodes((prev) => prev.map((node) => (node.id === nodeId ? updateCanvasNodeExecution(node, { phase: "idle", errorMessage: "" }) : node)));
                         return canceledCanvasGenerationResult();
                     }
                     const referenceAudios = await ensureVideoReferenceAudiosObjectStorage(generationContext.referenceAudios);
                     if (!referenceAudios) {
-                        if (markSourceStatus) setNodes((prev) => prev.map((node) => (node.id === nodeId ? updateCanvasNodeExecution(node, { phase: "idle", errorMessage: "" }) : node)));
+                        if (markSourceStatus) updateNodes((prev) => prev.map((node) => (node.id === nodeId ? updateCanvasNodeExecution(node, { phase: "idle", errorMessage: "" }) : node)));
                         return canceledCanvasGenerationResult();
                     }
                     if (runController.signal.aborted) return canceledCanvasGenerationResult();
@@ -5940,10 +5984,10 @@ function CanvasWorkspacePage() {
                         return videoNode;
                     });
                     pendingChildIds = isEmptyVideoNode ? videoIds.slice(1) : videoIds;
-                    setNodes((prev) => [...prev.map((node) => (node.id === nodeId ? (isEmptyVideoNode ? videoNodes[0] : updateCanvasNodeExecution(node, { phase: "succeeded" })) : node)), ...videoNodes.slice(isEmptyVideoNode ? 1 : 0)]);
+                    updateNodes((prev) => [...prev.map((node) => (node.id === nodeId ? (isEmptyVideoNode ? videoNodes[0] : updateCanvasNodeExecution(node, { phase: "succeeded" })) : node)), ...videoNodes.slice(isEmptyVideoNode ? 1 : 0)]);
                     requestFocusNodes(videoIds);
                     const connectionTargets = isEmptyVideoNode ? videoIds.slice(1) : videoIds;
-                    if (connectionTargets.length) setConnections((prev) => [...prev, ...connectionTargets.map((videoId) => createRightToLeftConnection(nodeId, videoId))]);
+                    if (connectionTargets.length) updateConnections((prev) => [...prev, ...connectionTargets.map((videoId) => createRightToLeftConnection(nodeId, videoId))]);
                     videoIds.filter((videoId) => videoId !== nodeId).forEach((videoId) => startGenerationRequest(videoId, nodeId, nodeId, runController));
 
                     const outcomes = await Promise.all(
@@ -5955,17 +5999,17 @@ function CanvasWorkspacePage() {
                                     generationStyleIds: styleSnapshots.length ? undefined : styleIds,
                                     generationStyleSnapshots: styleSnapshots.length ? styleSnapshots : undefined,
                                     onProgress: (progress) => {
-                                        if (!runController.signal.aborted) setNodes((prev) => prev.map((node) => (node.id === videoId ? updateCanvasNodeExecution(node, { progress }) : node)));
+                                        if (!runController.signal.aborted) updateNodes((prev) => prev.map((node) => (node.id === videoId ? updateCanvasNodeExecution(node, { progress }) : node)));
                                     },
                                     onTaskCreated: (taskId) => {
-                                        if (!runController.signal.aborted) setNodes((prev) => prev.map((node) => (node.id === videoId ? updateCanvasNodeExecution(node, { taskId }) : node)));
+                                        if (!runController.signal.aborted) updateNodes((prev) => prev.map((node) => (node.id === videoId ? updateCanvasNodeExecution(node, { taskId }) : node)));
                                     },
                                 });
                                 if (runController.signal.aborted) throw new DOMException("Aborted", "AbortError");
                                 const video = await storeGeneratedVideo(generatedVideo);
                                 if (runController.signal.aborted) throw new DOMException("Aborted", "AbortError");
                                 const completedSize = fitNodeSize(video.width || spec.width, video.height || spec.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
-                                setNodes((prev) =>
+                                updateNodes((prev) =>
                                     prev.map((node) => {
                                         if (node.id !== videoId) return node;
                                         const center = { x: node.frame.position.x + node.frame.width / 2, y: node.frame.position.y + node.frame.height / 2 };
@@ -5989,11 +6033,11 @@ function CanvasWorkspacePage() {
                                 return { nodeId: videoId, chargedCredits: generatedVideo.chargedCredits };
                             } catch (error) {
                                 if (isGenerationCanceled(error)) {
-                                    setNodes((prev) => prev.map((node) => (node.id === videoId ? updateCanvasNodeExecution(node, { phase: "idle", errorMessage: "" }) : node)));
+                                    updateNodes((prev) => prev.map((node) => (node.id === videoId ? updateCanvasNodeExecution(node, { phase: "idle", errorMessage: "" }) : node)));
                                     return { nodeId: videoId, canceled: true };
                                 }
                                 const structuredError = readAiTaskError(error);
-                                setNodes((prev) => prev.map((node) => (node.id === videoId ? updateCanvasNodeExecution(node, { phase: "failed", errorMessage: structuredError.message }) : node)));
+                                updateNodes((prev) => prev.map((node) => (node.id === videoId ? updateCanvasNodeExecution(node, { phase: "failed", errorMessage: structuredError.message }) : node)));
                                 return { nodeId: videoId, error: structuredError };
                             } finally {
                                 if (videoId !== nodeId) finishGenerationRequest(videoId, runController);
@@ -6040,9 +6084,9 @@ function CanvasWorkspacePage() {
                             },
                         ),
                     );
-                    setNodes((prev) => [...prev, ...childNodes]);
+                    updateNodes((prev) => [...prev, ...childNodes]);
                     requestFocusNodes(childIds);
-                    setConnections((prev) => [...prev, ...childIds.map((childId) => createRightToLeftConnection(nodeId, childId))]);
+                    updateConnections((prev) => [...prev, ...childIds.map((childId) => createRightToLeftConnection(nodeId, childId))]);
                 }
 
                 const controller = runController;
@@ -6065,7 +6109,7 @@ function CanvasWorkspacePage() {
                         return createAiTask({ taskType: "text", prompt: effectivePrompt, model: textModel, references: textReferences, generationSource: "canvas" })
                             .then((task) => {
                                 // 任务号写回节点，刷新后可以按任务号续订进度。
-                                setNodes((prev) => prev.map((node) => (node.id === targetNodeId ? updateCanvasNodeExecution(node, { taskId: task.id }) : node)));
+                                updateNodes((prev) => prev.map((node) => (node.id === targetNodeId ? updateCanvasNodeExecution(node, { taskId: task.id }) : node)));
                                 return { targetNodeId, taskId: task.id };
                             })
                             .then(async ({ targetNodeId, taskId }) => {
@@ -6074,7 +6118,7 @@ function CanvasWorkspacePage() {
                                     if (deltaTaskId !== taskId || controller.signal.aborted) return;
                                     localStreamed += delta;
                                     streamed = localStreamed;
-                                    setNodes((prev) => prev.map((node) => (node.id === targetNodeId ? replaceCanvasNodeWithText(node, localStreamed, node.title, "running") : node)));
+                                    updateNodes((prev) => prev.map((node) => (node.id === targetNodeId ? replaceCanvasNodeWithText(node, localStreamed, node.title, "running") : node)));
                                 });
                                 try {
                                     if (controller.signal.aborted) void cancelAiTask(taskId).catch(() => {});
@@ -6090,7 +6134,7 @@ function CanvasWorkspacePage() {
                 );
                 if (controller.signal.aborted) return canceledCanvasGenerationResult();
                 const answerByNodeId = new Map(answers.map((item) => [item.nodeId, item.content]));
-                setNodes((prev) =>
+                updateNodes((prev) =>
                     prev.map((node) =>
                         childIds.includes(node.id)
                             ? replaceCanvasNodeWithText(node, answerByNodeId.get(node.id) || streamed, node.title, "succeeded")
@@ -6103,12 +6147,12 @@ function CanvasWorkspacePage() {
                 return canvasGenerationResult(textTargetIds, [], actualToolArguments);
             } catch (error) {
                 if (isGenerationCanceled(error)) {
-                    setNodes((prev) => prev.map((node) => (node.id === nodeId || pendingChildIds.includes(node.id) ? updateCanvasNodeExecution(node, { phase: "idle", errorMessage: "" }) : node)));
+                    updateNodes((prev) => prev.map((node) => (node.id === nodeId || pendingChildIds.includes(node.id) ? updateCanvasNodeExecution(node, { phase: "idle", errorMessage: "" }) : node)));
                     return canceledCanvasGenerationResult();
                 }
                 const structuredError = readAiTaskError(error);
                 if (!isInsufficientCreditsError(error)) message.error(structuredError.message);
-                setNodes((prev) =>
+                updateNodes((prev) =>
                     prev.map((node) => (node.id === nodeId || pendingChildIds.includes(node.id) ? (node.id === nodeId && !markSourceStatus ? node : updateCanvasNodeExecution(node, { phase: "failed", errorMessage: structuredError.message })) : node)),
                 );
                 const failedNodeIds = pendingChildIds.length ? pendingChildIds : [nodeId];
@@ -6120,10 +6164,10 @@ function CanvasWorkspacePage() {
             } finally {
                 detachExternalAbort();
                 finishGenerationRequest(nodeId, runController);
-                setRunningNodeId(null);
+                setRunningNodeId((current) => (current === nodeId ? null : current));
             }
         },
-        [effectiveConfig, ensureVideoReferenceAudiosObjectStorage, ensureVideoReferenceImagesObjectStorage, finishGenerationRequest, isAiConfigReady, isGenerationRunning, message, requestFocusNodes, showMissingAiConfig, startGenerationRequest],
+        [canvasEffectiveConfig, ensureVideoReferenceAudiosObjectStorage, ensureVideoReferenceImagesObjectStorage, finishGenerationRequest, isAiConfigReady, isGenerationRunning, message, requestFocusNodes, showMissingAiConfig, startGenerationRequest, updateConnections, updateNodes, videoNodeSupportsAudio],
     );
 
     const submitImageRepaint = useCallback(
@@ -6265,7 +6309,7 @@ function CanvasWorkspacePage() {
                       : [];
             if (useReferenceImages && !retryReferenceImages) {
                 message.error(translate("canvas.referenceImageLostCannotRetry"));
-                setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { phase: "failed", errorMessage: translate("canvas.referenceImageLostCannotRetry") }) : item)));
+                updateNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { phase: "failed", errorMessage: translate("canvas.referenceImageLostCannotRetry") }) : item)));
                 return failedCanvasGenerationResult(node.id, canvasError("configuration", translate("canvas.referenceImageLostCannotRetry")));
             }
             const retryImages = retryReferenceImages || [];
@@ -6306,7 +6350,7 @@ function CanvasWorkspacePage() {
             if (externalSignal?.aborted) return canceledCanvasGenerationResult();
 
             setRunningNodeId(node.id);
-            setNodes((prev) => prev.map((item) => {
+            updateNodes((prev) => prev.map((item) => {
                 if (item.id !== node.id) return item;
                 const running = updateCanvasNodeExecution(item, { phase: "running", progress: 0, errorMessage: "" });
                 if ((!isImageNode(item) && !isVideoNode(item)) || item.content.source || (isImageNode(item) && item.grouping.isRoot)) return running;
@@ -6326,23 +6370,23 @@ function CanvasWorkspacePage() {
                         (text) => {
                             if (controller.signal.aborted) return;
                             streamed = text;
-                            setNodes((prev) => prev.map((item) => (item.id === node.id ? replaceCanvasNodeWithText(item, text, item.title, "running") : item)));
+                            updateNodes((prev) => prev.map((item) => (item.id === node.id ? replaceCanvasNodeWithText(item, text, item.title, "running") : item)));
                         },
                         { signal: controller.signal },
                     );
                     if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
-                    setNodes((prev) => prev.map((item) => (item.id === node.id ? replaceCanvasNodeWithText(item, answer || streamed, item.title, "succeeded") : item)));
+                    updateNodes((prev) => prev.map((item) => (item.id === node.id ? replaceCanvasNodeWithText(item, answer || streamed, item.title, "succeeded") : item)));
                     return canvasGenerationResult([node.id], [], actualToolArguments);
                 }
                 if (isVideoNode(node)) {
                     const videoReferenceImages = await ensureVideoReferenceImagesObjectStorage(retryVideoImages);
                     if (!videoReferenceImages) {
-                        setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { phase: "idle", errorMessage: "" }) : item)));
+                        updateNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { phase: "idle", errorMessage: "" }) : item)));
                         return canceledCanvasGenerationResult();
                     }
                     const videoReferenceAudios = await ensureVideoReferenceAudiosObjectStorage(retryAudioReferences);
                     if (!videoReferenceAudios) {
-                        setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { phase: "idle", errorMessage: "" }) : item)));
+                        updateNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { phase: "idle", errorMessage: "" }) : item)));
                         return canceledCanvasGenerationResult();
                     }
                     const generatedVideo = await requestVideoGeneration(generationConfig, prompt, videoReferenceImages, retryVideoReferences, "canvas", {
@@ -6351,10 +6395,10 @@ function CanvasWorkspacePage() {
                         generationStyleIds: savedStyleSnapshots.length ? undefined : savedStyleIds,
                         generationStyleSnapshots: savedStyleSnapshots.length ? savedStyleSnapshots : undefined,
                         onProgress: (progress) => {
-                            if (!controller.signal.aborted) setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { progress }) : item)));
+                            if (!controller.signal.aborted) updateNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { progress }) : item)));
                         },
                         onTaskCreated: (taskId) => {
-                            if (!controller.signal.aborted) setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { taskId }) : item)));
+                            if (!controller.signal.aborted) updateNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { taskId }) : item)));
                         },
                     });
                     if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
@@ -6362,7 +6406,7 @@ function CanvasWorkspacePage() {
                     const video = await storeGeneratedVideo(generatedVideo);
                     if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
                     const videoSize = fitNodeSize(video.width || node.frame.width, video.height || node.frame.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
-                    setNodes((prev) =>
+                    updateNodes((prev) =>
                         prev.map((item) => {
                             if (item.id !== node.id) return item;
                             const center = { x: item.frame.position.x + item.frame.width / 2, y: item.frame.position.y + item.frame.height / 2 };
@@ -6388,10 +6432,10 @@ function CanvasWorkspacePage() {
                 }
 
                 // 任务号写回节点，刷新后可以按任务号续订进度。
-                const markRetryTaskCreated = (taskId: string) => setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { taskId }) : item)));
+                const markRetryTaskCreated = (taskId: string) => updateNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { taskId }) : item)));
                 const updateRetryProgress = (progress: number) => {
                     if (!controller.signal.aborted) {
-                        setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { progress }) : item)));
+                        updateNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { progress }) : item)));
                     }
                 };
                 const image = useReferenceImages
@@ -6429,7 +6473,7 @@ function CanvasWorkspacePage() {
                           generationStyleSnapshots: completedStyleSnapshots,
                       }
                     : buildImageGenerationAttributes(useReferenceImages ? "edit" : "generation", generationConfig, 1, retryImages, savedStyleIds, completedStyleSnapshots);
-                setNodes((prev) =>
+                updateNodes((prev) =>
                     prev.map((item) => {
                         if (item.id !== node.id) return item;
                         const center = { x: item.frame.position.x + item.frame.width / 2, y: item.frame.position.y + item.frame.height / 2 };
@@ -6443,20 +6487,20 @@ function CanvasWorkspacePage() {
                 return canvasGenerationResult([node.id], [], actualToolArguments);
             } catch (error) {
                 if (isGenerationCanceled(error)) {
-                    setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { phase: "idle", errorMessage: "" }) : item)));
+                    updateNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { phase: "idle", errorMessage: "" }) : item)));
                     return canceledCanvasGenerationResult();
                 }
                 const structuredError = readAiTaskError(error);
                 if (!isInsufficientCreditsError(error)) message.error(structuredError.message);
-                setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { phase: "failed", errorMessage: structuredError.message }) : item)));
+                updateNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { phase: "failed", errorMessage: structuredError.message }) : item)));
                 return failedCanvasGenerationResult(node.id, structuredError, actualToolArguments);
             } finally {
                 detachExternalAbort();
                 finishGenerationRequest(node.id, controller);
-                setRunningNodeId(null);
+                setRunningNodeId((current) => (current === node.id ? null : current));
             }
         },
-        [handleGenerateNode, effectiveConfig, ensureVideoReferenceAudiosObjectStorage, ensureVideoReferenceImagesObjectStorage, finishGenerationRequest, isAiConfigReady, isGenerationRunning, message, showMissingAiConfig, startGenerationRequest],
+        [canvasEffectiveConfig, handleGenerateNode, effectiveConfig, ensureVideoReferenceAudiosObjectStorage, ensureVideoReferenceImagesObjectStorage, finishGenerationRequest, isAiConfigReady, isGenerationRunning, message, showMissingAiConfig, startGenerationRequest, updateNodes, videoNodeSupportsAudio],
     );
 
     useEffect(() => {

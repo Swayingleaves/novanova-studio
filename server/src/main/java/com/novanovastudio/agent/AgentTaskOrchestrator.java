@@ -27,7 +27,9 @@ import com.novanovastudio.ai.AiErrorDetails;
 import com.novanovastudio.ai.AiProviderAdapterRegistry;
 import com.novanovastudio.ai.AiRequestBodySupport;
 import com.novanovastudio.ai.AiTaskSources;
+import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.ai.ThinkingEffortSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
@@ -50,6 +52,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -99,6 +102,8 @@ public class AgentTaskOrchestrator {
     private final ChannelModelConfigService channelModelConfigService;
     /** Agent 会话执行登记 */
     private final AgentExecutionRegistry executionRegistry;
+    /** 服务配置（用于对齐前端生成工具等待超时与平台视频任务超时配置） */
+    private NovanovaProperties properties;
     /** Profile 列表，按 name() 路由 */
     private final List<AgentLoopProfile> profiles;
 
@@ -137,6 +142,16 @@ public class AgentTaskOrchestrator {
         this.channelModelConfigService = channelModelConfigService;
         this.profiles = profiles != null ? profiles : List.of();
         this.executionRegistry = executionRegistry;
+    }
+
+    /**
+     * 注入服务端配置属性，使画布前端生成工具超时与平台任务等待超时保持一致。
+     *
+     * @param properties NovanovaProperties 服务端配置属性（单元测试未注入时可为空）
+     */
+    @Autowired(required = false)
+    public void setProperties(NovanovaProperties properties) {
+        this.properties = properties;
     }
 
 
@@ -1102,16 +1117,34 @@ public class AgentTaskOrchestrator {
 
     /**
      * 按工具类型选择前端执行等待时间。
+     * <p>
+     * 生成类工具超时对齐平台视频/常规任务等待超时上限并预留轮询缓冲，避免视频仍在服务端正常生成时
+     * 提前发出超时取消信号导致前端中断监听、画布节点不回显。
      *
      * @param toolName String 工具名称
      * @param args Map<String, Object> 工具参数
-     * @return Duration 生成工具十二分钟，普通工具三十秒
+     * @return Duration 生成工具对齐平台视频任务等待超时（至少 15 分钟），普通工具 30 秒
      */
     private Duration frontendToolTimeout(String toolName, Map<String, Object> args) {
         boolean autoGenerationFlow = "canvas_create_generation_flow".equals(toolName)
                 && Boolean.TRUE.equals(args.get("autoRun"));
-        return CANVAS_GENERATION_TOOLS.contains(toolName) || autoGenerationFlow
-                ? Duration.ofMinutes(12) : Duration.ofSeconds(30);
+        if (!CANVAS_GENERATION_TOOLS.contains(toolName) && !autoGenerationFlow) {
+            return Duration.ofSeconds(30);
+        }
+        Duration minTimeout = Duration.ofMinutes(15);
+        if (properties != null && properties.timeoutSettings() != null) {
+            Duration videoTimeout = AiTaskPollingSupport.taskWaitTimeout(properties, AiTaskTypes.VIDEO);
+            Duration regularTimeout = AiTaskPollingSupport.taskWaitTimeout(properties, AiTaskTypes.IMAGE);
+            Duration maxTaskWait = videoTimeout.compareTo(regularTimeout) >= 0 ? videoTimeout : regularTimeout;
+            Duration pollingBuffer = AiTaskPollingSupport.pollingInterval(properties).multipliedBy(2).plusSeconds(30);
+            Duration configured = maxTaskWait.plus(pollingBuffer);
+            return configured.compareTo(minTimeout) >= 0 ? configured : minTimeout;
+        }
+        NovanovaProperties.RuntimeTimeouts defaults = NovanovaProperties.RuntimeTimeouts.defaults();
+        long maxTaskWaitSeconds = Math.max(defaults.videoTaskWaitTimeoutSeconds(), defaults.taskWaitTimeoutSeconds());
+        Duration fallback = Duration.ofSeconds(maxTaskWaitSeconds)
+                .plusSeconds(defaults.aiTaskPollingIntervalSeconds() * 2L + 30L);
+        return fallback.compareTo(minTimeout) >= 0 ? fallback : minTimeout;
     }
 
     /**
