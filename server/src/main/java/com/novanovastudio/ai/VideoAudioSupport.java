@@ -96,6 +96,9 @@ public final class VideoAudioSupport {
             // ImagineArt目录里只有seedance-2.0-references声明generate_audio，
             // 基础与首尾帧变体没有这个字段，界面上不提供开关，按模型默认。
             case "imagineart" -> UNKNOWN;
+            // MartLLM 一个渠道里有几百个视频模型，声音能力各不相同（有的有 audio 开关，有的固定带声或无声），
+            // 只看模型名判断不了，界面上不提供开关，按模型默认；自定义模型可在约束里声明。
+            case "martllm" -> UNKNOWN;
             case "openai" -> alwaysAudible(name) ? ALWAYS : UNKNOWN;
             default -> UNKNOWN;
         };
