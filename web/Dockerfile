@@ -10,9 +10,12 @@ ENV NEXT_PUBLIC_SERVER_URL=${NEXT_PUBLIC_SERVER_URL}
 # corepack 下载 pnpm 本体时使用镜像源：它不读取 .npmrc 的 registry，默认的 npmjs.org 在部分网络下会返回 503。
 ENV COREPACK_NPM_REGISTRY=https://registry.npmmirror.com/
 RUN corepack enable
-COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/.npmrc ./
-# 预热 packageManager 声明的 pnpm 版本，下载失败时在此报错，而不是等到 install 阶段。
-RUN corepack install
+COPY web/package.json ./
+# 预热 packageManager 声明的 pnpm 版本：镜像源偶发抖动时重试一次，仍失败则回退官方源。
+RUN corepack install \
+    || (sleep 2 && corepack install) \
+    || (sleep 2 && COREPACK_NPM_REGISTRY=https://registry.npmjs.org/ corepack install)
+COPY web/pnpm-lock.yaml web/pnpm-workspace.yaml web/.npmrc ./
 RUN --mount=type=cache,id=novanova-studio-pnpm,target=/app/web/.pnpm-store pnpm install --frozen-lockfile
 
 COPY web/ ./
