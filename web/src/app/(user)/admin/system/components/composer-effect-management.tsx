@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Skeleton, Slider, Switch } from "antd";
 import { Check, RotateCcw, X } from "lucide-react";
 
@@ -8,6 +8,7 @@ import {
     COMPOSER_EFFECT_THEME_LIST,
     ComposerEffectCanvas,
     getComposerEffectThemeMeta,
+    type ComposerEffectCascadeTargets,
 } from "@/features/generation/components/composer-effect";
 import { useTranslation } from "@/features/locale/use-translation";
 import {
@@ -28,10 +29,11 @@ const DEFAULT_DRAFT: SaveComposerEffectSettingsRequest = {
     theme: DEFAULT_SITE_SETTINGS.composerEffectTheme,
     density: DEFAULT_SITE_SETTINGS.composerEffectDensity,
     pileHeight: DEFAULT_SITE_SETTINGS.composerEffectPileHeight,
+    cascadeEnabled: DEFAULT_SITE_SETTINGS.composerEffectCascadeEnabled,
 };
 
 function draftSignature(draft: SaveComposerEffectSettingsRequest) {
-    return `${draft.enabled ? 1 : 0}|${draft.theme}|${draft.density}|${draft.pileHeight}`;
+    return `${draft.enabled ? 1 : 0}|${draft.theme}|${draft.density}|${draft.pileHeight}|${draft.cascadeEnabled ? 1 : 0}`;
 }
 
 /**
@@ -47,6 +49,11 @@ export function ComposerEffectManagement() {
     const [saving, setSaving] = useState(false);
     const [baseline, setBaseline] = useState<SaveComposerEffectSettingsRequest>(DEFAULT_DRAFT);
     const [draft, setDraft] = useState<SaveComposerEffectSettingsRequest>(DEFAULT_DRAFT);
+    const previewStageRef = useRef<HTMLDivElement>(null);
+    const previewTopSlotRef = useRef<HTMLDivElement>(null);
+    const previewTrayRef = useRef<HTMLDivElement>(null);
+    const previewLowerRef = useRef<HTMLDivElement>(null);
+    const [previewCascade, setPreviewCascade] = useState<ComposerEffectCascadeTargets | null>(null);
 
     const loadSettings = useCallback(async () => {
         setLoading(true);
@@ -59,6 +66,7 @@ export function ComposerEffectManagement() {
                 theme: normalized.composerEffectTheme,
                 density: normalized.composerEffectDensity,
                 pileHeight: normalized.composerEffectPileHeight,
+                cascadeEnabled: normalized.composerEffectCascadeEnabled,
             };
             setBaseline(loaded);
             setDraft(loaded);
@@ -72,6 +80,21 @@ export function ComposerEffectManagement() {
     useEffect(() => {
         void loadSettings();
     }, [loadSettings]);
+
+    useEffect(() => {
+        if (!draft.cascadeEnabled || loading || loadError) {
+            setPreviewCascade(null);
+            return;
+        }
+        const stageEl = previewStageRef.current;
+        const topSlotEl = previewTopSlotRef.current;
+        const trayEl = previewTrayRef.current;
+        if (!stageEl || !topSlotEl || !trayEl) {
+            setPreviewCascade(null);
+            return;
+        }
+        setPreviewCascade({ stageEl, topSlotEl, trayEl, lowerEl: previewLowerRef.current });
+    }, [draft.cascadeEnabled, loading, loadError]);
 
     const dirty = draftSignature(draft) !== draftSignature(baseline);
     const isDefault = draftSignature(draft) === draftSignature(DEFAULT_DRAFT);
@@ -87,6 +110,7 @@ export function ComposerEffectManagement() {
                 theme: saved.composerEffectTheme,
                 density: saved.composerEffectDensity,
                 pileHeight: saved.composerEffectPileHeight,
+                cascadeEnabled: saved.composerEffectCascadeEnabled,
             };
             setBaseline(next);
             setDraft(next);
@@ -184,22 +208,67 @@ export function ComposerEffectManagement() {
                             </span>
                         </div>
 
-                        <div className="mx-auto max-w-3xl">
-                            <div className="relative h-[108px] w-full overflow-hidden rounded-t-xl">
-                                <ComposerEffectCanvas
-                                    theme={draft.theme}
-                                    density={draft.density}
-                                    pileHeight={draft.pileHeight}
-                                />
-                                <span className="pointer-events-none absolute top-2 right-2 inline-flex h-7 items-center gap-1 rounded-full border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2.5 text-xs text-[var(--studio-muted)] shadow-[var(--studio-shadow)]">
-                                    {translate(activeMeta.hideKey)}
-                                    <X className="size-3" strokeWidth={2} aria-hidden="true" />
-                                </span>
+                        {draft.cascadeEnabled ? (
+                            <div
+                                ref={previewStageRef}
+                                className="relative mx-auto w-full max-w-4xl overflow-hidden px-4 pb-12 sm:px-10"
+                            >
+                                <div className="mx-auto max-w-2xl">
+                                    <div ref={previewTopSlotRef} className="relative z-20 h-[96px] w-full">
+                                        <span className="pointer-events-none absolute top-2 right-2 inline-flex h-7 items-center gap-1 rounded-full border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2.5 text-xs text-[var(--studio-muted)] shadow-[var(--studio-shadow)]">
+                                            {translate(activeMeta.hideKey)}
+                                            <X className="size-3" strokeWidth={2} aria-hidden="true" />
+                                        </span>
+                                    </div>
+                                    <div
+                                        ref={previewTrayRef}
+                                        className="rounded-2xl border border-[var(--studio-line)] bg-[var(--studio-panel)] px-4 py-5 text-xs text-[var(--studio-muted)]"
+                                    >
+                                        {translate("administration.composerEffectPreviewComposer")}
+                                    </div>
+                                </div>
+                                <div ref={previewLowerRef} className="mt-4 grid grid-cols-5 gap-2">
+                                    {Array.from({ length: 5 }).map((_, index) => (
+                                        <div
+                                            key={index}
+                                            className="h-10 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-soft)]"
+                                        />
+                                    ))}
+                                </div>
+                                {previewCascade ? (
+                                    <div
+                                        className="pointer-events-none absolute inset-x-0 z-[15] overflow-hidden"
+                                        style={{ top: 0, height: 96 }}
+                                        aria-hidden="true"
+                                    >
+                                        <ComposerEffectCanvas
+                                            theme={draft.theme}
+                                            density={draft.density}
+                                            pileHeight={draft.pileHeight}
+                                            cascade={previewCascade}
+                                            className="block size-full"
+                                        />
+                                    </div>
+                                ) : null}
                             </div>
-                            <div className="rounded-2xl border border-[var(--studio-line)] bg-[var(--studio-panel)] px-4 py-3.5 text-xs text-[var(--studio-muted)]">
-                                {translate("administration.composerEffectPreviewComposer")}
+                        ) : (
+                            <div className="mx-auto max-w-3xl">
+                                <div className="relative h-[108px] w-full overflow-hidden rounded-t-xl">
+                                    <ComposerEffectCanvas
+                                        theme={draft.theme}
+                                        density={draft.density}
+                                        pileHeight={draft.pileHeight}
+                                    />
+                                    <span className="pointer-events-none absolute top-2 right-2 inline-flex h-7 items-center gap-1 rounded-full border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2.5 text-xs text-[var(--studio-muted)] shadow-[var(--studio-shadow)]">
+                                        {translate(activeMeta.hideKey)}
+                                        <X className="size-3" strokeWidth={2} aria-hidden="true" />
+                                    </span>
+                                </div>
+                                <div className="rounded-2xl border border-[var(--studio-line)] bg-[var(--studio-panel)] px-4 py-3.5 text-xs text-[var(--studio-muted)]">
+                                    {translate("administration.composerEffectPreviewComposer")}
+                                </div>
                             </div>
-                        </div>
+                        )}
                     </div>
 
                     {/* 开关与参数配置 */}
@@ -217,6 +286,22 @@ export function ComposerEffectManagement() {
                                 checked={draft.enabled}
                                 disabled={saving}
                                 onChange={(enabled) => setDraft((prev) => ({ ...prev, enabled }))}
+                            />
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--studio-line)] pt-4">
+                            <div>
+                                <div className="text-sm font-semibold text-[var(--studio-ink)]">
+                                    {translate("administration.composerEffectCascadeLabel")}
+                                </div>
+                                <div className="mt-0.5 text-xs text-[var(--studio-muted)]">
+                                    {translate("administration.composerEffectCascadeHint")}
+                                </div>
+                            </div>
+                            <Switch
+                                checked={draft.cascadeEnabled}
+                                disabled={saving}
+                                onChange={(cascadeEnabled) => setDraft((prev) => ({ ...prev, cascadeEnabled }))}
                             />
                         </div>
 

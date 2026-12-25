@@ -74,6 +74,7 @@ public final class SiteSettingsDtos {
      * @param composerEffectTheme String 对话框上方动效预设主题（snow、firecracker、flower、leaf、confetti、apple、christmas）
      * @param composerEffectDensity int 对话框上方动效飘落密度（20-100）
      * @param composerEffectPileHeight int 对话框上方动效底部堆积高度像素（0-28）
+     * @param composerEffectCascadeEnabled boolean 首页对话框动效是否开启向下流淌效果
      */
     public record SiteSettings(
             String creditStoreUrl,
@@ -91,7 +92,8 @@ public final class SiteSettingsDtos {
             boolean composerEffectEnabled,
             String composerEffectTheme,
             int composerEffectDensity,
-            int composerEffectPileHeight
+            int composerEffectPileHeight,
+            boolean composerEffectCascadeEnabled
     ) {
 
         /** 兼容仅传入站点品牌与页脚字段的既有构造调用。 */
@@ -121,7 +123,8 @@ public final class SiteSettingsDtos {
                     false,
                     "snow",
                     60,
-                    16);
+                    16,
+                    false);
         }
 
         /** 兼容未传入对话框上方动效字段的既有构造调用。 */
@@ -154,7 +157,8 @@ public final class SiteSettingsDtos {
                     false,
                     "snow",
                     60,
-                    16);
+                    16,
+                    false);
         }
     }
 
@@ -213,12 +217,14 @@ public final class SiteSettingsDtos {
      * @param theme String 预设主题（snow、firecracker、flower、leaf、confetti、apple、christmas）
      * @param density Integer 飘落密度（20-100）
      * @param pileHeight Integer 底部堆积高度像素（0-28）
+     * @param cascadeEnabled Boolean 是否开启首页向下流淌效果，为空时默认关闭
      */
     public record SaveComposerEffectSettingsRequest(
             Boolean enabled,
             String theme,
             Integer density,
-            Integer pileHeight
+            Integer pileHeight,
+            Boolean cascadeEnabled
     ) {
     }
 }

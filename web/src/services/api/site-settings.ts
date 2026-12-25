@@ -32,6 +32,7 @@ export type SiteSettings = {
     composerEffectTheme: ComposerEffectTheme;
     composerEffectDensity: number;
     composerEffectPileHeight: number;
+    composerEffectCascadeEnabled: boolean;
 };
 
 export type SaveHeaderFooterSettingsRequest = {
@@ -68,6 +69,7 @@ export type SaveComposerEffectSettingsRequest = {
     theme: ComposerEffectTheme;
     density: number;
     pileHeight: number;
+    cascadeEnabled: boolean;
 };
 
 /** 平台管理员保存首页欢迎词配置。 */

@@ -344,13 +344,15 @@ public class SiteSettingsService {
             String theme = normalizeComposerEffectTheme(request == null ? null : request.theme());
             int density = normalizeComposerEffectDensity(request == null ? null : request.density());
             int pileHeight = normalizeComposerEffectPileHeight(request == null ? null : request.pileHeight());
-            return repository.upsertComposerEffectSettings(enabled, theme, density, pileHeight)
+            boolean cascadeEnabled = request != null && Boolean.TRUE.equals(request.cascadeEnabled());
+            return repository.upsertComposerEffectSettings(enabled, theme, density, pileHeight, cascadeEnabled)
                     .doOnNext(record -> log.info(
-                            "保存对话框上方动效配置成功: enabled={}, theme={}, density={}, pileHeight={}",
+                            "保存对话框上方动效配置成功: enabled={}, theme={}, density={}, pileHeight={}, cascadeEnabled={}",
                             enabled,
                             theme,
                             density,
-                            pileHeight))
+                            pileHeight,
+                            cascadeEnabled))
                     .map(SiteSettingsService::toDto)
                     .flatMap(settings -> signSettings(settings, MediaAccessService.Purpose.PREVIEW));
         }));
@@ -773,6 +775,7 @@ public class SiteSettingsService {
         int effectPileHeight = rawPileHeight == null
                 ? DEFAULT_COMPOSER_EFFECT_PILE_HEIGHT
                 : Math.max(MIN_COMPOSER_EFFECT_PILE_HEIGHT, Math.min(MAX_COMPOSER_EFFECT_PILE_HEIGHT, rawPileHeight));
+        boolean effectCascadeEnabled = Boolean.TRUE.equals(record.getComposerEffectCascadeEnabled());
         return new SiteSettingsDtos.SiteSettings(
                 record.getCreditStoreUrl(),
                 brandName,
@@ -789,7 +792,8 @@ public class SiteSettingsService {
                 effectEnabled,
                 effectTheme,
                 effectDensity,
-                effectPileHeight);
+                effectPileHeight,
+                effectCascadeEnabled);
     }
 
     /**
@@ -952,7 +956,8 @@ public class SiteSettingsService {
                             settings.composerEffectEnabled(),
                             settings.composerEffectTheme(),
                             settings.composerEffectDensity(),
-                            settings.composerEffectPileHeight());
+                            settings.composerEffectPileHeight(),
+                            settings.composerEffectCascadeEnabled());
                 });
     }
 

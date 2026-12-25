@@ -68,6 +68,9 @@ public final class PlatformSiteSettingsRecords {
         /** 对话框上方动效底部堆积高度像素（0-28） */
         private Integer composerEffectPileHeight;
 
+        /** 首页对话框动效是否开启向下流淌效果 */
+        private Boolean composerEffectCascadeEnabled;
+
         /** 创建时间 */
         private OffsetDateTime createdAt;
 

@@ -1399,6 +1399,7 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `platform_site_settings` | `composer_effect_theme` | `VARCHAR(32) NOT NULL DEFAULT 'snow'` | 预设主题：`snow`（雪花）、`firecracker`（爆竹礼炮）、`flower`（鲜花花瓣）、`leaf`（秋日落叶）、`confetti`（彩纸屑庆典）、`apple`（平安果/下苹果）、`christmas`（圣诞欢庆） |
 | `platform_site_settings` | `composer_effect_density` | `INTEGER NOT NULL DEFAULT 60` | 飘落密度（`20`–`100`，默认 `60`） |
 | `platform_site_settings` | `composer_effect_pile_height` | `INTEGER NOT NULL DEFAULT 16` | 底部堆积高度像素（`0`–`28`，`0` 表示不堆积，默认 `16`） |
+| `platform_site_settings` | `composer_effect_cascade_enabled` | `BOOLEAN NOT NULL DEFAULT FALSE` | 首页对话框动效是否开启向下流淌效果：`true` 沿输入框与下方卡片外沿流淌飘落、`false` 仅在对话框上方展示（默认关闭；V176 / 社区版 V177） |
 
 后台入口为「界面管理 · 对话框上方动效」。读取沿用公开接口 `GET /api/v1/platform/getSiteSettings`，平台管理员保存走 `POST /api/v1/admin/platform/saveComposerEffectSettings`（仅平台空间的全局管理员可修改）。
 

@@ -356,4 +356,72 @@ class SiteSettingsServiceTest {
         Assertions.assertThrows(BusinessException.class,
                 () -> SiteSettingsService.normalizeComposerEffectPileHeight(29));
     }
+
+    /** 对话框动效向下流淌开关应默认关闭，并支持保存与读取 true/null 值。 */
+    @Test
+    void shouldSaveAndReadComposerEffectCascadeSetting() {
+        SiteSettingsRepository repository = mock(SiteSettingsRepository.class);
+        CurrentUserProvider currentUserProvider = mock(CurrentUserProvider.class);
+        NovanovaProperties properties = new NovanovaProperties();
+        MediaAccessService mediaAccessService = mock(MediaAccessService.class);
+
+        when(currentUserProvider.currentUser()).thenReturn(Mono.just(
+                new CurrentUser(1L, "admin@admin.com", "admin", 1)));
+        when(repository.upsertComposerEffectSettings(true, "snow", 60, 16, true))
+                .thenAnswer(invocation -> {
+                    PlatformSiteSettingsRecords.SiteSettingsRecord record =
+                            new PlatformSiteSettingsRecords.SiteSettingsRecord();
+                    record.setBrandName("NanaiTV");
+                    record.setComposerEffectEnabled(true);
+                    record.setComposerEffectTheme("snow");
+                    record.setComposerEffectDensity(60);
+                    record.setComposerEffectPileHeight(16);
+                    record.setComposerEffectCascadeEnabled(true);
+                    return Mono.just(record);
+                });
+        when(repository.upsertComposerEffectSettings(true, "christmas", 80, 20, false))
+                .thenAnswer(invocation -> {
+                    PlatformSiteSettingsRecords.SiteSettingsRecord record =
+                            new PlatformSiteSettingsRecords.SiteSettingsRecord();
+                    record.setBrandName("NanaiTV");
+                    record.setComposerEffectEnabled(true);
+                    record.setComposerEffectTheme("christmas");
+                    record.setComposerEffectDensity(80);
+                    record.setComposerEffectPileHeight(20);
+                    record.setComposerEffectCascadeEnabled(null);
+                    return Mono.just(record);
+                });
+        when(repository.findSingleton()).thenAnswer(invocation -> {
+            PlatformSiteSettingsRecords.SiteSettingsRecord record =
+                    new PlatformSiteSettingsRecords.SiteSettingsRecord();
+            record.setBrandName("NanaiTV");
+            record.setComposerEffectEnabled(true);
+            record.setComposerEffectTheme("snow");
+            record.setComposerEffectDensity(60);
+            record.setComposerEffectPileHeight(16);
+            record.setComposerEffectCascadeEnabled(null);
+            return Mono.just(record);
+        });
+
+        SiteSettingsService service = new SiteSettingsService(
+                repository, currentUserProvider, properties, mediaAccessService);
+
+        SiteSettingsDtos.SiteSettings enabledSaved = service.saveComposerEffectSettings(
+                new SiteSettingsDtos.SaveComposerEffectSettingsRequest(true, "snow", 60, 16, true))
+                .block();
+        verify(repository).upsertComposerEffectSettings(true, "snow", 60, 16, true);
+        Assertions.assertNotNull(enabledSaved);
+        Assertions.assertTrue(enabledSaved.composerEffectCascadeEnabled());
+
+        SiteSettingsDtos.SiteSettings nullCascadeSaved = service.saveComposerEffectSettings(
+                new SiteSettingsDtos.SaveComposerEffectSettingsRequest(true, "christmas", 80, 20, null))
+                .block();
+        verify(repository).upsertComposerEffectSettings(true, "christmas", 80, 20, false);
+        Assertions.assertNotNull(nullCascadeSaved);
+        Assertions.assertFalse(nullCascadeSaved.composerEffectCascadeEnabled());
+
+        SiteSettingsDtos.SiteSettings loaded = service.getSettings().block();
+        Assertions.assertNotNull(loaded);
+        Assertions.assertFalse(loaded.composerEffectCascadeEnabled());
+    }
 }
