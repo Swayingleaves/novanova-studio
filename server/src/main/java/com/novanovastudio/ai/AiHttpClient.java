@@ -1275,7 +1275,7 @@ public class AiHttpClient {
             throw new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.aPIFormatIsRequired"));
         }
         String normalizedFormat = apiFormat.trim().toLowerCase(Locale.ROOT);
-        Set<String> supportedFormats = Set.of("openai", "pixelrouter", "openrouter", "nana", "newapi", "evolink", "imagineart", "gemini", "anthropic", "agnes", "seedance", "minimax", "dashscope", "custom");
+        Set<String> supportedFormats = Set.of("openai", "pixelrouter", "martllm", "openrouter", "nana", "newapi", "evolink", "imagineart", "gemini", "anthropic", "agnes", "seedance", "minimax", "dashscope", "custom");
         if (!supportedFormats.contains(normalizedFormat)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedAPIFormat", normalizedFormat));
         }
@@ -1414,6 +1414,8 @@ public class AiHttpClient {
             case "minimax" -> stripApiVersion(baseUrl) + "/v1/models";
             case "dashscope" -> buildDashScopeUrl(baseUrl, "/models");
             case "nana" -> buildAiUrl(buildNanaBaseUrl(baseUrl), "/models");
+            // MartLLM 的 /models 默认只列文本模型，按类型列出图片和视频模型。
+            case "martllm" -> buildAiUrl(baseUrl, "/models") + "?type=image,video";
             default -> buildAiUrl(baseUrl, "/models");
         };
         try {

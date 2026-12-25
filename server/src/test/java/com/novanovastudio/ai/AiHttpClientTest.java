@@ -35,6 +35,22 @@ class AiHttpClientTest {
         }
     }
 
+    /** 验证 MartLLM 只拉取图片和视频模型。 */
+    @Test
+    void shouldFetchMartLLMImageAndVideoModels() throws IOException {
+        AtomicReference<String> uri = new AtomicReference<>();
+        HttpServer server = startJsonServer(200, "{\"data\":[{\"id\":\"bytedance/seedream-v5-5\",\"type\":\"image\"},"
+                        + "{\"id\":\"alibaba/happy-wan/text-to-video\",\"type\":\"video\"}]}",
+                exchange -> uri.set(exchange.getRequestURI().toString()));
+        try {
+            var result = new AiHttpClient().fetchChannelModelList(baseUrl(server) + "/v1", "mart_fixture", "martllm").block();
+            Assertions.assertEquals(List.of("alibaba/happy-wan/text-to-video", "bytedance/seedream-v5-5"), result.models());
+            Assertions.assertEquals("/v1/models?type=image,video", uri.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     /**
      * OpenAI兼容格式应由服务端携带Bearer鉴权拉取模型并完成去重排序，同时解析模型分组标识。
      *

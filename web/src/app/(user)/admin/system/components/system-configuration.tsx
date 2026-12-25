@@ -262,6 +262,7 @@ const createApiFormatOptions = (translator: typeof translate = translate): Array
     { label: "ImagineArt", value: "imagineart" },
     { label: "Gemini", value: "gemini" },
     { label: "Pixel Router", value: "pixelrouter" },
+    { label: "MartLLM", value: "martllm" },
     { label: "Agnes", value: "agnes" },
     { label: "Anthropic", value: "anthropic" },
     { label: "Seedance", value: "seedance" },
@@ -5097,6 +5098,7 @@ function apiFormatLabel(apiFormat: ApiCallFormat) {
     if (apiFormat === "newapi") return "New API";
     if (apiFormat === "evolink") return "Evolink";
     if (apiFormat === "pixelrouter") return "Pixel Router";
+    if (apiFormat === "martllm") return "MartLLM";
     if (apiFormat === "imagineart") return "ImagineArt";
     if (apiFormat === "agnes") return "Agnes";
     if (apiFormat === "gemini") return "Gemini";
