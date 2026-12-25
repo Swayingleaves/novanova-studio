@@ -47,6 +47,7 @@ export type ResultDetail = {
 export function ResultDetailDialog({ detail, onClose }: { detail: ResultDetail | null; onClose: () => void }) {
     const translate = useTranslation();
     const { message } = App.useApp();
+    const copyText = useCopyText();
     const activeDownloads = useRef(new Set<string>());
     const [downloadingMedia, setDownloadingMedia] = useState(new Set<string>());
     const [detailsCollapsed, setDetailsCollapsed] = useState(false);
@@ -96,8 +97,6 @@ export function ResultDetailDialog({ detail, onClose }: { detail: ResultDetail |
             setDownloadingMedia(new Set(activeDownloads.current));
         }
     };
-
-    const copyText = useCopyText();
 
     return (
         <Modal
