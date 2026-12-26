@@ -55,7 +55,7 @@ function JobCard({
     const enqueueCompose = useComposeQueueStore((state) => state.enqueueCompose);
     const abortCompose = useComposeQueueStore((state) => state.abortCompose);
 
-    const modeLabel = viralCloneModes.find((m) => m.key === job.toolKey)?.name || job.toolKey;
+    const modeLabel = viralCloneModes.find((m) => m.key === (job.toolKey === "multiShot" ? "singleShot" : job.toolKey))?.name || job.toolKey;
     const isActive = ACTIVE_STATUSES.has(job.status);
     const isWaiting =
         job.status === "waitingScript" ||

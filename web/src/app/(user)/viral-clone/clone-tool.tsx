@@ -14,7 +14,7 @@ import {
     Video,
     X,
 } from "lucide-react";
-import { WorkPanels } from "../ecommerce/work-panels";
+import { TemplateGallery, WorkPanels } from "../ecommerce/work-panels";
 import { EcommerceImageSettings } from "../ecommerce/image-settings";
 import { AssetPickerModal } from "@/features/assets/components/asset-picker-modal";
 import { CreationSettingsModal, SettingsRatioGlyph } from "@/features/generation/components/creation-settings-modal";
@@ -65,19 +65,17 @@ import {
     AUDIO_STRATEGY_OPTIONS,
     DEFAULT_MAX_SHOT_DURATION_SECONDS,
     ROUTE_PREFERENCE_OPTIONS,
-    normalizeScenarioToolKey,
     resolveBuiltinTemplateCover,
-    viralCloneScenarioPresets,
     type AudioStrategy,
     type CloneMode,
     type RoutePreference,
     type ViralCloneKey,
 } from "@/features/viral-clone/modes";
 import {
-    clearUnifiedViralCloneDraft,
+    clearViralCloneDraft,
     hasViralCloneDraftContent,
-    loadUnifiedViralCloneDraft,
-    saveUnifiedViralCloneDraft,
+    loadViralCloneDraft,
+    saveViralCloneDraft,
     type ViralCloneDraft,
 } from "@/features/viral-clone/draft-storage";
 import {
@@ -103,15 +101,12 @@ type UploadedVideo = {
 const VALID_ASPECT_RATIOS = new Set<string>(["auto", "9:16", "16:9", "1:1", "3:4", "4:3", "21:9"]);
 const DIRECT_R2V_FALLBACK_MAX_SECONDS = 15;
 
-export function CloneTool({ toolKey: initialToolKey, unified = true }: { toolKey: ViralCloneKey; unified?: boolean }) {
+export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
     const client = useQueryClient();
     const config = useEffectiveConfig();
     const theme = useThemeStore((state) => canvasThemes[state.resolvedTheme]);
     const userId = useUserStore((state) => state.user?.id);
     const { recentReferenceAssets, recordRecentReferenceAsset } = useRecentReferenceAssets(userId);
-
-    const [activePreset, setActivePreset] = useState<ViralCloneKey>(() => normalizeScenarioToolKey(initialToolKey));
-    const toolKey = unified ? activePreset : initialToolKey;
 
     const { data: tool, error: loadError } = useQuery({
         queryKey: ["viralCloneTool", toolKey],
@@ -347,10 +342,9 @@ export function CloneTool({ toolKey: initialToolKey, unified = true }: { toolKey
             try {
                 const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
                 const urlSourceVideoKey = params?.get("sourceVideo")?.trim() || "";
-                const draft = await loadUnifiedViralCloneDraft(userId);
+                const draft = await loadViralCloneDraft(userId, toolKey);
                 if (!active) return;
                 if (draft) {
-                    if (unified && draft.presetKey) setActivePreset(normalizeScenarioToolKey(draft.presetKey));
                     if (draft.templateKey) setTemplateKey(draft.templateKey);
                     if (draft.aspectRatio) setAspectRatio(draft.aspectRatio);
                     if (draft.resolution) setResolution(draft.resolution);
@@ -435,7 +429,7 @@ export function CloneTool({ toolKey: initialToolKey, unified = true }: { toolKey
         return () => {
             active = false;
         };
-    }, [unified, userId]);
+    }, [toolKey, userId]);
 
     // 统一草稿防抖保存（切场景预设不丢失素材）。
     const currentDraft: ViralCloneDraft = useMemo(
@@ -491,10 +485,10 @@ export function CloneTool({ toolKey: initialToolKey, unified = true }: { toolKey
     useEffect(() => {
         if (!draftHydrated) return;
         const timer = setTimeout(() => {
-            void saveUnifiedViralCloneDraft(userId, currentDraft);
+            void saveViralCloneDraft(userId, toolKey, currentDraft);
         }, 350);
         return () => clearTimeout(timer);
-    }, [currentDraft, draftHydrated, userId]);
+    }, [currentDraft, draftHydrated, toolKey, userId]);
 
     // 消费 ?persona= / ?product= 预填参数并立即 replaceState 清理，避免切预设重复覆盖用户新选素材。
     useEffect(() => {
@@ -816,7 +810,7 @@ export function CloneTool({ toolKey: initialToolKey, unified = true }: { toolKey
         setRoutePreference("auto");
         setPauseAtCheckpoints(false);
         setError("");
-        await clearUnifiedViralCloneDraft(userId);
+        await clearViralCloneDraft(userId, toolKey);
     }
 
     async function handleClipSourceVideo() {
@@ -892,7 +886,6 @@ export function CloneTool({ toolKey: initialToolKey, unified = true }: { toolKey
                 Promise.all((prev.characterKeys || []).map(restorePhoto)),
                 Promise.all((prev.productKeys || []).map(restorePhoto)),
             ]);
-            if (unified) setActivePreset(normalizeScenarioToolKey(prev.toolKey));
             setSourceVideo({
                 storageKey: videoInfo.storageKey,
                 url: videoInfo.url,
@@ -966,7 +959,7 @@ export function CloneTool({ toolKey: initialToolKey, unified = true }: { toolKey
             setProductPhotos([]);
             setSelectedProduct(null);
             setNotes("");
-            await clearUnifiedViralCloneDraft(userId);
+            await clearViralCloneDraft(userId, toolKey);
             await client.invalidateQueries({ queryKey: viralCloneHistoryKey() });
             setDetailJobId(detail.jobId);
         } catch (reason) {
@@ -978,53 +971,24 @@ export function CloneTool({ toolKey: initialToolKey, unified = true }: { toolKey
     }
 
     return (
-        <WorkPanels works={<CloneHistory toolKey="" onOpenDetail={setDetailJobId} />}>
+        <WorkPanels works={<CloneHistory toolKey={toolKey} onOpenDetail={setDetailJobId} />}>
             {loadError ? (
                 <p role="alert" className="text-sm">{loadError.message}</p>
             ) : !settings ? (
                 <p className="text-sm text-[var(--studio-muted)]">正在加载复刻配置…</p>
             ) : !settings.enabled ? (
-                <p className="text-sm text-[var(--studio-muted)]">该复刻预设当前已下架</p>
+                <p className="text-sm text-[var(--studio-muted)]">该复刻模式当前已下架</p>
             ) : (
                 <>
-                    <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto pr-1 [scrollbar-gutter:stable]">
-                        {/* 场景预设一键切换 + 单行轻量风格标签 */}
-                        {unified && (
-                            <div className="space-y-2">
-                                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="复刻场景预设">
-                                    {viralCloneScenarioPresets.map((preset) => (
-                                        <button
-                                            key={preset.key}
-                                            type="button"
-                                            title={preset.summary}
-                                            aria-pressed={toolKey === preset.key}
-                                            onClick={() => setActivePreset(preset.key)}
-                                            className="cursor-pointer rounded-full border border-[var(--studio-line)] bg-[var(--studio-panel)] px-3 py-1.5 text-xs! font-medium text-[var(--studio-title)]! transition hover:border-[var(--studio-action)] aria-pressed:border-[var(--studio-action)] aria-pressed:bg-[var(--studio-primary-soft)] aria-pressed:text-[var(--studio-action)]!"
-                                        >
-                                            {preset.label}
-                                        </button>
-                                    ))}
-                                </div>
-                                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="风格模板">
-                                    {settings.templates.map((t) => {
-                                        const cover = resolveBuiltinTemplateCover(toolKey, t.key, t.coverUrl);
-                                        return (
-                                            <button
-                                                key={t.key}
-                                                type="button"
-                                                title={t.description || t.name}
-                                                aria-pressed={effectiveTemplateKey === t.key}
-                                                onClick={() => setTemplateKey(t.key)}
-                                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2 py-1 text-[11px]! text-[var(--studio-muted)]! transition hover:border-[var(--studio-action)] aria-pressed:border-[var(--studio-action)] aria-pressed:bg-[var(--studio-primary-soft)] aria-pressed:font-medium aria-pressed:text-[var(--studio-action)]!"
-                                            >
-                                                {cover && <img src={cover} alt="" className="size-4 rounded object-cover" />}
-                                                <span>{t.name}</span>
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-                        )}
+                    <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1 [scrollbar-gutter:stable]">
+                        <TemplateGallery
+                            templates={settings.templates.map((t) => ({
+                                ...t,
+                                coverUrl: resolveBuiltinTemplateCover(toolKey, t.key, t.coverUrl),
+                            }))}
+                            selected={effectiveTemplateKey}
+                            onSelect={setTemplateKey}
+                        />
 
                         {!webCodecsOk && (
                             <div role="alert" className="rounded-xl border border-[var(--studio-line-strong)] bg-[var(--studio-primary-soft)] p-3 text-xs text-[var(--studio-title)]">

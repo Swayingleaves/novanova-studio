@@ -1,15 +1,14 @@
 export const viralCloneModes = [
-    { key: "singleShot", name: "短视频一镜复刻", group: "core", badge: "推荐", summary: "15 秒内单镜高效复刻动作与运镜" },
-    { key: "multiShot", name: "多镜头全片复刻", group: "core", badge: "长片", summary: "自动分镜切点→逐镜生成→自动合片" },
+    { key: "singleShot", name: "短视频一键复刻", group: "core", badge: "推荐", summary: "自动识别单/多镜头切点，智能匹配直出或首帧精控" },
     { key: "characterSwap", name: "人物换角复刻", group: "core", badge: "换角", summary: "保持场景姿态，精准替换出镜人物" },
     { key: "productPromo", name: "商品带货复刻", group: "scenario", badge: "带货", summary: "联动商品库，复刻爆款种草演示" },
     { key: "talkingHead", name: "口播数字人复刻", group: "scenario", badge: "口播", summary: "复刻口播神态手势并支持改写台词" },
 ] as const;
 
-export type ViralCloneKey = (typeof viralCloneModes)[number]["key"];
+export type ViralCloneKey = (typeof viralCloneModes)[number]["key"] | "multiShot";
 
 export const viralCloneGroups = [
-    { name: "核心复刻", keys: ["singleShot", "multiShot", "characterSwap"] as ViralCloneKey[] },
+    { name: "核心复刻", keys: ["singleShot", "characterSwap"] as ViralCloneKey[] },
     { name: "专项场景", keys: ["productPromo", "talkingHead"] as ViralCloneKey[] },
 ] as const;
 
@@ -88,11 +87,16 @@ const BUILTIN_TEMPLATE_KEYS: Record<ViralCloneKey, readonly string[]> = {
     talkingHead: ["knowledgeShare", "emotionalHook"],
 };
 
+const MERGED_MULTI_SHOT_TEMPLATES = new Set(["storyline", "fastCut", "vlog"]);
+
 /**
  * 若内置模板尚未配置自定义封面，则返回站内预设示意图地址。
  */
 export function resolveBuiltinTemplateCover(toolKey: ViralCloneKey, templateKey: string, coverUrl?: string): string {
     if (coverUrl && coverUrl.trim()) return coverUrl;
+    if (toolKey === "singleShot" && MERGED_MULTI_SHOT_TEMPLATES.has(templateKey)) {
+        return `/viral-clone/templates/multiShot-${templateKey}.webp`;
+    }
     if (BUILTIN_TEMPLATE_KEYS[toolKey]?.includes(templateKey)) {
         return `/viral-clone/templates/${toolKey}-${templateKey}.webp`;
     }

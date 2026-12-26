@@ -51,7 +51,7 @@ class ViralCloneServiceQuoteTest {
                 mock(ViralCloneJobQueue.class));
 
         Tool tool = new Tool("singleShot", 1L, new ToolSettings(
-                "短视频一镜复刻", "说明", true, "gpt-4o",
+                "短视频一键复刻", "说明", true, "gpt-4o",
                 List.of("img-model"), "img-model",
                 List.of("vid-model"), "vid-model",
                 15, 1, "系统指令",

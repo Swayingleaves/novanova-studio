@@ -76,6 +76,10 @@ export async function loadViralCloneDraft(
             videoModel: stored?.videoModel || "",
             notes: stored?.notes || "",
             audioStrategy: stored?.audioStrategy || "native",
+            routePreference:
+                stored?.routePreference === "direct" || stored?.routePreference === "storyboard" || stored?.routePreference === "auto"
+                    ? stored.routePreference
+                    : "auto",
             pauseAtCheckpoints: Boolean(stored?.pauseAtCheckpoints),
             imageQuality: stored?.imageQuality || "medium",
             imageResolution: stored?.imageResolution || "2K",

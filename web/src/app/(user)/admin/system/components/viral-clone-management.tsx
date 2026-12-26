@@ -11,7 +11,8 @@ import {
     type ViralCloneTool,
     type ViralCloneToolSettings,
 } from "@/services/api/viral-clone";
-import { modelOptionLabel, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { ModelMultiPicker, ModelPicker } from "@/features/settings/components/model-picker";
+import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 
 const field = "block mt-2 w-full rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] p-2";
 
@@ -150,97 +151,92 @@ function ToolSettings({ toolKey }: { toolKey: ViralCloneKey }) {
                     </label>
                 </div>
 
-                <label className="block">
-                    视频拆解多模态分析模型（不选则使用平台默认文本模型）
-                    <select
-                        className={field}
+                <div className="space-y-2">
+                    <span className="block">视频拆解多模态分析模型（不选则使用平台默认文本模型）</span>
+                    <ModelPicker
+                        config={config}
+                        capability="text"
+                        modelOptions={textModels}
                         value={settings.analysisModel}
-                        onChange={(e) => update({ analysisModel: e.target.value })}
-                    >
-                        <option value="">使用平台默认文本模型</option>
-                        {Array.from(new Set([...textModels, ...(settings.analysisModel ? [settings.analysisModel] : [])])).map(
-                            (model) => (
-                                <option key={model} value={model}>
-                                    {modelOptionLabel(config, model, false)}
-                                </option>
-                            ),
-                        )}
-                    </select>
-                </label>
+                        allowClear
+                        fullWidth
+                        disabled={saving}
+                        placeholder="使用平台默认文本模型"
+                        onChange={(val) => update({ analysisModel: val })}
+                    />
+                </div>
 
-                <label className="block">
-                    允许的首帧图生图模型（不选则开放全部可用图生图模型）
-                    <select
-                        multiple
-                        className={field}
-                        value={settings.imageModels}
-                        onChange={(e) =>
+                <div className="space-y-2">
+                    <span className="block">允许的首帧图生图模型（不选则开放全部可用图生图模型）</span>
+                    <ModelMultiPicker
+                        config={config}
+                        capability="image"
+                        modelOptions={imageModels}
+                        values={settings.imageModels}
+                        fullWidth
+                        disabled={saving}
+                        placeholder="不选则开放全部可用图生图模型"
+                        onChange={(next) =>
                             update({
-                                imageModels: Array.from(e.target.selectedOptions, (opt) => opt.value),
-                                defaultImageModel: "",
+                                imageModels: next,
+                                defaultImageModel: !next.length || next.includes(settings.defaultImageModel)
+                                    ? settings.defaultImageModel
+                                    : "",
                             })
                         }
-                    >
-                        {Array.from(new Set([...imageModels, ...settings.imageModels])).map((model) => (
-                            <option key={model} value={model}>
-                                {modelOptionLabel(config, model, false)}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                    />
+                </div>
 
-                <label className="block">
-                    默认首帧图生图模型
-                    <select
-                        className={field}
+                <div className="space-y-2">
+                    <span className="block">默认首帧图生图模型</span>
+                    <ModelPicker
+                        config={config}
+                        capability="image"
+                        modelOptions={settings.imageModels.length ? settings.imageModels : imageModels}
                         value={settings.defaultImageModel}
-                        onChange={(e) => update({ defaultImageModel: e.target.value })}
-                    >
-                        <option value="">使用空间默认图片模型</option>
-                        {(settings.imageModels.length ? settings.imageModels : imageModels).map((model) => (
-                            <option key={model} value={model}>
-                                {modelOptionLabel(config, model, false)}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                        allowClear
+                        fullWidth
+                        disabled={saving}
+                        placeholder="使用空间默认图片模型"
+                        onChange={(val) => update({ defaultImageModel: val })}
+                    />
+                </div>
 
-                <label className="block">
-                    允许的视频生成模型（不选则开放全部图生视频/全能参考模型）
-                    <select
-                        multiple
-                        className={field}
-                        value={settings.videoModels}
-                        onChange={(e) =>
+                <div className="space-y-2">
+                    <span className="block">允许的视频生成模型（不选则开放全部图生视频/全能参考模型）</span>
+                    <ModelMultiPicker
+                        config={config}
+                        capability="video"
+                        modelOptions={videoModels}
+                        values={settings.videoModels}
+                        fullWidth
+                        disabled={saving}
+                        placeholder="不选则开放全部图生视频/全能参考模型"
+                        onChange={(next) =>
                             update({
-                                videoModels: Array.from(e.target.selectedOptions, (opt) => opt.value),
-                                defaultVideoModel: "",
+                                videoModels: next,
+                                defaultVideoModel: !next.length || next.includes(settings.defaultVideoModel)
+                                    ? settings.defaultVideoModel
+                                    : "",
                             })
                         }
-                    >
-                        {Array.from(new Set([...videoModels, ...settings.videoModels])).map((model) => (
-                            <option key={model} value={model}>
-                                {modelOptionLabel(config, model, false)}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                    />
+                </div>
 
-                <label className="block">
-                    默认视频生成模型
-                    <select
-                        className={field}
+                <div className="space-y-2">
+                    <span className="block">默认视频生成模型</span>
+                    <ModelPicker
+                        config={config}
+                        capability="video"
+                        modelOptions={settings.videoModels.length ? settings.videoModels : videoModels}
                         value={settings.defaultVideoModel}
-                        onChange={(e) => update({ defaultVideoModel: e.target.value })}
-                    >
-                        <option value="">使用空间默认视频模型</option>
-                        {(settings.videoModels.length ? settings.videoModels : videoModels).map((model) => (
-                            <option key={model} value={model}>
-                                {modelOptionLabel(config, model, false)}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                        allowClear
+                        fullWidth
+                        disabled={saving}
+                        placeholder="使用空间默认视频模型"
+                        onChange={(val) => update({ defaultVideoModel: val })}
+                    />
+                </div>
 
                 <label className="block">
                     模式系统提示词

@@ -135,7 +135,7 @@ function LinkedProductRow({ product }: { product: Product }) {
                         href={`/viral-clone/tools/singleShot?product=${product.productId}`}
                         className="text-[var(--studio-muted)] hover:text-[var(--studio-action)]"
                     >
-                        单镜复刻使用
+                        一键复刻使用
                     </Link>
                 </div>
             </div>
