@@ -193,6 +193,7 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
                 .concatMap(attempt -> Mono.delay(pollingInterval).then(context.isCancelRequested()).flatMap(cancelled -> {
                     if (Boolean.TRUE.equals(cancelled)) return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.taskCanceled")));
                     return aiHttpClient.sendJsonRequest(context.channel(), "GET", TASK_PATH_PREFIX + providerTaskId, null)
+                            .retryWhen(AiTaskPollingSupport.statusQueryRetry(properties))
                             .map(AiJsonUtils::responsePayload)
                             .flatMap(response -> {
                                 String status = TextUtils.firstNonEmpty(response.getString("status")).toLowerCase(Locale.ROOT);

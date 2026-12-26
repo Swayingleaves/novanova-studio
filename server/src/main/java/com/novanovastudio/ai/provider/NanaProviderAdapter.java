@@ -467,6 +467,7 @@ public class NanaProviderAdapter implements AiProviderAdapter {
                                 return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.taskCanceled")));
                             }
                             return aiHttpClient.sendJsonRequest(channel, "GET", path, null)
+                                    .retryWhen(AiTaskPollingSupport.statusQueryRetry(properties))
                                     .map(response -> unwrapResponse ? AiJsonUtils.responsePayload(response) : (response == null ? new JSONObject() : response))
                                     .flatMap(response -> processVideoTaskResponse(context, response, reader.apply(response), attempt));
                         }))

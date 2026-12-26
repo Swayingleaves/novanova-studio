@@ -1043,7 +1043,7 @@ public class AiHttpClient {
                     }
                     return new RemoteMediaFile(bytes, download.mimeType());
                 } catch (Exception exception) {
-                    if (attempt < RESULT_MEDIA_MAXIMUM_ATTEMPTS && isRetryableResultMediaFailure(exception)) {
+                    if (attempt < RESULT_MEDIA_MAXIMUM_ATTEMPTS && isRetryableReadFailure(exception)) {
                         log.warn("结果媒体下载中断，第 {} 次续传: url={}, received={}, reason={}", attempt, uri, received, exception.toString());
                         Thread.sleep(resultMediaRetryDelay.toMillis() * attempt);
                         continue;
@@ -1140,13 +1140,13 @@ public class AiHttpClient {
     }
 
     /**
-     * 判断结果媒体下载失败是否值得续传：连接或读取中断、限流、服务端 5xx 可以重试，
+     * 判断结果媒体下载或任务状态查询失败是否值得重试：连接或读取中断、限流、服务端 5xx 可以重试，
      * 地址失效、鉴权失败这类再试也没用的直接失败。
      *
-     * @param exception Exception 本次下载抛出的异常
-     * @return boolean 值得续传时为 true
+     * @param exception Throwable 本次请求抛出的异常
+     * @return boolean 值得重试时为 true
      */
-    private static boolean isRetryableResultMediaFailure(Exception exception) {
+    static boolean isRetryableReadFailure(Throwable exception) {
         if (exception instanceof AiProviderException providerException) {
             Integer status = providerException.getDetails() == null ? null : providerException.getDetails().httpStatus();
             return status == null || status == 429 || status >= 500;
@@ -1264,7 +1264,7 @@ public class AiHttpClient {
             throw new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.aPIFormatIsRequired"));
         }
         String normalizedFormat = apiFormat.trim().toLowerCase(Locale.ROOT);
-        Set<String> supportedFormats = Set.of("openai", "pixelrouter", "openrouter", "nana", "newapi", "evolink", "imagineart", "gemini", "anthropic", "agnes", "seedance", "minimax", "dashscope", "custom");
+        Set<String> supportedFormats = Set.of("openai", "pixelrouter", "martllm", "openrouter", "nana", "newapi", "evolink", "imagineart", "gemini", "anthropic", "agnes", "seedance", "minimax", "dashscope", "loopling", "custom");
         if (!supportedFormats.contains(normalizedFormat)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedAPIFormat", normalizedFormat));
         }
@@ -1403,6 +1403,8 @@ public class AiHttpClient {
             case "minimax" -> stripApiVersion(baseUrl) + "/v1/models";
             case "dashscope" -> buildDashScopeUrl(baseUrl, "/models");
             case "nana" -> buildAiUrl(buildNanaBaseUrl(baseUrl), "/models");
+            // MartLLM 的 /models 默认只列文本模型，按类型列出图片和视频模型。
+            case "martllm" -> buildAiUrl(baseUrl, "/models") + "?type=image,video";
             default -> buildAiUrl(baseUrl, "/models");
         };
         try {
@@ -1454,6 +1456,10 @@ public class AiHttpClient {
                 }
                 String status = model.getString("status");
                 if (status != null && "shutdown".equalsIgnoreCase(status.trim())) {
+                    continue;
+                }
+                // loopling 的列表包含图片模型和暂停服务的模型，渠道只接入当前可用的视频模型。
+                if ("loopling".equals(apiFormat) && (!"video".equals(model.getString("type")) || Boolean.FALSE.equals(model.getBoolean("available")))) {
                     continue;
                 }
                 String modelName = model.getString(modelField);

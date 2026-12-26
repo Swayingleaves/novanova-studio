@@ -901,6 +901,7 @@ export function apiFormatLabel(apiFormat: ApiCallFormat) {
     if (apiFormat === "newapi") return "New API";
     if (apiFormat === "evolink") return "Evolink";
     if (apiFormat === "pixelrouter") return "Pixel Router";
+    if (apiFormat === "martllm") return "MartLLM";
     if (apiFormat === "imagineart") return "ImagineArt";
     if (apiFormat === "agnes") return "Agnes";
     if (apiFormat === "gemini") return "Gemini";
@@ -908,6 +909,7 @@ export function apiFormatLabel(apiFormat: ApiCallFormat) {
     if (apiFormat === "seedance") return "Seedance";
     if (apiFormat === "minimax") return "MiniMax";
     if (apiFormat === "dashscope") return translate("appShell.dashscopeNative");
+    if (apiFormat === "loopling") return "loopling";
     if (apiFormat === "custom") return translate("appShell.custom");
     return "OpenAI";
 }

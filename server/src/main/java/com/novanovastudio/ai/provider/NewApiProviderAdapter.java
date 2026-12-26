@@ -243,6 +243,7 @@ public class NewApiProviderAdapter implements AiProviderAdapter {
                         .flatMap(cancelled -> {
                             if (Boolean.TRUE.equals(cancelled)) return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.taskCanceled")));
                             return aiHttpClient.sendJsonRequest(context.channel(), "GET", taskPath, null)
+                                    .retryWhen(AiTaskPollingSupport.statusQueryRetry(properties))
                                     .map(NewApiProviderAdapter::responseTaskPayload)
                                     .flatMap(response -> processVideoTaskStatus(context, response, attempt));
                         }))

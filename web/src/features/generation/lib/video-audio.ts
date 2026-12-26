@@ -14,6 +14,11 @@ const SEEDANCE_AUDIBLE = /seedance-?(?:1[-.]5|2(?:[-.]\d)?)(?!\d)/;
 /** 模型名里单独的 h3（MiniMax-H3、minimax-h3-reference-to-video、h3_video）。 */
 const H3 = /(?:^|[^a-z0-9])h3(?:[^a-z0-9]|$)/;
 
+/** loopling 固定带声、不能关闭的模型。 */
+const LOOPLING_ALWAYS = ["omni-1.2-flash", "muse-video-2", "kling-4.5", "magi-2"];
+/** loopling 可开关声音的非 Seedance 模型。 */
+const LOOPLING_SWITCHABLE = ["pixverse-v7", "kling-4.0", "happywan"];
+
 /** 非自定义模型按渠道格式与模型名判断。 */
 export function videoAudioOutput(apiFormat: string, model: string): VideoAudioOutput {
     const name = model.trim().toLowerCase();
@@ -33,6 +38,13 @@ export function videoAudioOutput(apiFormat: string, model: string): VideoAudioOu
             // Only seedance-2.0-references declares generate_audio in the
             // ImagineArt catalog; no switch is offered, model default applies.
             return "unknown";
+        case "martllm":
+            // MartLLM serves hundreds of video models whose sound support
+            // differs (some take an audio switch, some always or never have
+            // sound), so the name alone can't tell: no switch, model default.
+            return "unknown";
+        case "loopling":
+            return LOOPLING_ALWAYS.includes(name) ? "always" : LOOPLING_SWITCHABLE.includes(name) ? "switchable" : seedanceAudioOutput(name);
         case "openai":
             return alwaysAudible(name) ? "always" : "unknown";
         default:

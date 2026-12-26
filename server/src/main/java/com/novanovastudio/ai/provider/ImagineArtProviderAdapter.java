@@ -184,6 +184,7 @@ public class ImagineArtProviderAdapter implements AiProviderAdapter {
                 .concatMap(attempt -> Mono.delay(pollingInterval).then(context.isCancelRequested()).flatMap(cancelled -> {
                     if (Boolean.TRUE.equals(cancelled)) return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.taskCanceled")));
                     return aiHttpClient.sendJsonRequest(context.channel(), "GET", STATUS_PATH.formatted(providerTaskId), null)
+                            .retryWhen(AiTaskPollingSupport.statusQueryRetry(properties))
                             .map(ImagineArtProviderAdapter::dataPayload)
                             .flatMap(response -> {
                                 String status = TextUtils.firstNonEmpty(response.getString("status")).toLowerCase(Locale.ROOT);

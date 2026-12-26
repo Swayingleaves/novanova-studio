@@ -202,6 +202,7 @@ const createApiFormatOptions = (translator: typeof translate = translate): Array
     { label: "ImagineArt", value: "imagineart" },
     { label: "Gemini", value: "gemini" },
     { label: "Pixel Router", value: "pixelrouter" },
+    { label: "MartLLM", value: "martllm" },
     { label: "Agnes", value: "agnes" },
     { label: "Anthropic", value: "anthropic" },
     { label: "Seedance", value: "seedance" },
@@ -212,6 +213,7 @@ const createApiFormatOptions = (translator: typeof translate = translate): Array
         },
         value: "dashscope",
     },
+    { label: "loopling", value: "loopling" },
     {
         get label() {
             return translator("appShell.custom");

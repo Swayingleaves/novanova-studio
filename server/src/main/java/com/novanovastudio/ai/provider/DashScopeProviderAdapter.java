@@ -321,6 +321,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
                             log.debug("DashScope轮询第{}次: taskId={}, providerTaskId={}",
                                     attempt + 1, context.task().getId(), providerTaskId);
                             return aiHttpClient.sendBearerJsonUrlRequest(context.channel(), "GET", queryUrl, null)
+                                    .retryWhen(AiTaskPollingSupport.statusQueryRetry(properties))
                                     .flatMap(DashScopeProviderAdapter::verifyResponseSuccess)
                                     .flatMap(response -> {
                                         JSONObject output = response.getJSONObject("output");

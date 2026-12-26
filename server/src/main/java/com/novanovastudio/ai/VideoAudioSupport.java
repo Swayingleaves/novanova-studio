@@ -53,6 +53,12 @@ public final class VideoAudioSupport {
     /** 模型名里单独的 h3（MiniMax-H3、minimax-h3-reference-to-video、h3_video）。 */
     private static final Pattern H3 = Pattern.compile("(?:^|[^a-z0-9])h3(?:[^a-z0-9]|$)");
 
+    /** loopling 固定带声、不能关闭的模型。 */
+    private static final Set<String> LOOPLING_ALWAYS = Set.of("omni-1.2-flash", "muse-video-2", "kling-4.5", "magi-2");
+
+    /** loopling 可开关声音的非 Seedance 模型。 */
+    private static final Set<String> LOOPLING_SWITCHABLE = Set.of("pixverse-v7", "kling-4.0", "happywan");
+
     private VideoAudioSupport() {
     }
 
@@ -96,6 +102,10 @@ public final class VideoAudioSupport {
             // ImagineArt目录里只有seedance-2.0-references声明generate_audio，
             // 基础与首尾帧变体没有这个字段，界面上不提供开关，按模型默认。
             case "imagineart" -> UNKNOWN;
+            // MartLLM 一个渠道里有几百个视频模型，声音能力各不相同（有的有 audio 开关，有的固定带声或无声），
+            // 只看模型名判断不了，界面上不提供开关，按模型默认；自定义模型可在约束里声明。
+            case "martllm" -> UNKNOWN;
+            case "loopling" -> LOOPLING_ALWAYS.contains(name) ? ALWAYS : LOOPLING_SWITCHABLE.contains(name) ? SWITCHABLE : seedanceOutput(name);
             case "openai" -> alwaysAudible(name) ? ALWAYS : UNKNOWN;
             default -> UNKNOWN;
         };

@@ -138,6 +138,7 @@ public class PixelRouterProviderAdapter implements AiProviderAdapter {
         return context.isCancelRequested().flatMap(cancel -> {
             if (cancel) return Mono.error(cancelled());
             return client.sendBearerJsonUrlRequest(channel(context), "GET", ENDPOINT + "/" + id, null)
+                    .retryWhen(AiTaskPollingSupport.statusQueryRetry(properties))
                     .flatMap(receipt -> handle(context, id, receipt));
         });
     }
