@@ -11,7 +11,7 @@ import { BrandLoader } from "@/shared/components/brand-loader";
 import { safeAuthRedirect } from "@/features/auth/lib/oauth2-login";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
-import { sendAuthHeartbeat } from "@/services/api/server";
+import { sendAuthHeartbeat } from "@/services/api/server-auth";
 
 const ONLINE_HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
 

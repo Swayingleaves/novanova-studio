@@ -57,7 +57,6 @@ export function EpisodeOneClickModal({
     const [includeAssets, setIncludeAssets] = useState(true);
     const [includePrompts, setIncludePrompts] = useState(true);
     const [includeVideos, setIncludeVideos] = useState(true);
-    const [includeExport, setIncludeExport] = useState(true);
 
     const [showModelConfig, setShowModelConfig] = useState(false);
     const [textModel, setTextModel] = useState("");
@@ -123,7 +122,6 @@ export function EpisodeOneClickModal({
         setIncludeAssets(needsSplit || gaps.missingAssetVersionIds.length > 0);
         setIncludePrompts(needsSplit || gaps.missingPromptShotIds.length > 0);
         setIncludeVideos(needsSplit || gaps.missingVideoShotIds.length > 0);
-        setIncludeExport(videoExportEnabled);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open]);
 
@@ -203,7 +201,7 @@ export function EpisodeOneClickModal({
 
     const handleStart = async () => {
         if (!workspace) return;
-        if (!includeSplit && !includeAssets && !includePrompts && !includeVideos && !includeExport) {
+        if (!includeSplit && !includeAssets && !includePrompts && !includeVideos) {
             message.warning("请至少勾选一个需要执行的步骤");
             return;
         }
@@ -233,7 +231,7 @@ export function EpisodeOneClickModal({
                 includeAssets,
                 includePrompts,
                 includeVideos,
-                includeExport: videoExportEnabled && includeExport,
+                includeExport: false,
                 textModel,
                 imageModel,
                 videoModel,
@@ -357,16 +355,11 @@ export function EpisodeOneClickModal({
                     </label>
 
                     {videoExportEnabled ? (
-                        <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-page)] p-3">
-                            <div className="flex items-start gap-2.5">
-                                <Checkbox checked={includeExport} onChange={(e) => setIncludeExport(e.target.checked)} />
-                                <div>
-                                    <div className="text-xs font-semibold text-[var(--studio-ink)]">5. 自动拼接并导出本集 MP4</div>
-                                    <div className="mt-0.5 text-xs text-[var(--studio-muted)]">全部镜头视频完成后自动合成字幕与音频轨输出成片</div>
-                                </div>
-                            </div>
-                            <span className="shrink-0 text-xs text-[var(--studio-muted)]">免费</span>
-                        </label>
+                        <Alert
+                            type="info"
+                            showIcon
+                            title="全部镜头视频就绪后，可在「成片预览」页一键使用浏览器本地合成 MP4，预览满意后再下载或上传保存到服务端。"
+                        />
                     ) : null}
                 </div>
 

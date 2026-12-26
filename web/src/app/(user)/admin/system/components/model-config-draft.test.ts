@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ModelChannel } from "@/features/settings/stores/use-config-store";
 import { normalizeServerModelConfig } from "@/features/settings/stores/use-config-store";
-import type { ServerModelConfig } from "@/services/api/server";
+import type { ServerModelConfig } from "@/services/api/server-channels";
 import { blockingModelConfigDependencyIssues, createDraftModelConfigs, modelConfigDependencyIssues, reconcileModelConfigDraft, updateModelConfigSelection } from "./model-config-draft";
 
 /** 构造模型配置，测试保留用户配置内容及服务器标识。 */

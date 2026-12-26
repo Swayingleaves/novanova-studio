@@ -7,7 +7,7 @@ import type {
     VideoGenerationMode,
     VideoResolution,
 } from "@/features/settings/stores/use-config-store";
-import type { ServerModelConfig } from "@/services/api/server";
+import type { ServerModelConfig } from "@/services/api/server-channels";
 
 export type NanaCatalogPeakWindow = {
     start: string;

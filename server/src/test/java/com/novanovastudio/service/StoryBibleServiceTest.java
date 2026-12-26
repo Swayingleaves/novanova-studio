@@ -60,6 +60,8 @@ class StoryBibleServiceTest {
     @Mock private TextTokenBillingService textTokenBillingService;
     /** 模型配置服务。 */
     @Mock private PersistenceService persistenceService;
+    /** 渠道模型配置服务。 */
+    @Mock private ChannelModelConfigService channelModelConfigService;
     /** 模型解析。 */
     @Mock private AgentScopeModelFactory modelFactory;
     /** 积分服务。 */
@@ -83,7 +85,7 @@ class StoryBibleServiceTest {
     void setUp() {
         TransactionalOperator transactionalOperator = mock(TransactionalOperator.class);
         lenient().when(transactionalOperator.transactional(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
-        service = new StoryBibleService(repository, sourceRepository, textTokenBillingService, persistenceService, modelFactory,
+        service = new StoryBibleService(repository, sourceRepository, textTokenBillingService, persistenceService, channelModelConfigService, modelFactory,
                 creditService, creditRepository, currentUserProvider, transactionalOperator, queueProvider);
         lenient().when(textTokenBillingService.requirePositiveBalance(anyLong(), anyString(), any(), anyString())).thenReturn(Mono.empty());
         lenient().when(currentUserProvider.currentUserId()).thenReturn(Mono.just(USER_ID));

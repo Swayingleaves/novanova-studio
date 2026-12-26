@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { useTeamStore } from "../../features/team/stores/use-team-store.ts";
-import { createCreditPurchaseOrder, getCreditPurchaseOrderStatus, listCreditProducts } from "./server.ts";
+import { createCreditPurchaseOrder, getCreditPurchaseOrderStatus, listCreditProducts } from "./server-credits.ts";
 
 test("平台积分支付请求不携带团队请求头", async () => {
     const previousFetch = globalThis.fetch;

@@ -1,6 +1,6 @@
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import type { TextBillingConfiguration, TokenCostEstimate, TokenUsageSummary } from "@/shared/lib/token-billing";
-import type { AgentTimelineItem, SuspendedQuestionPayload } from "@/features/canvas/api/agent";
+import type { AgentTimelineItem, SuspendedQuestionPayload } from "@/services/api/canvas-agent";
 export type ScriptStage = "idea" | "outline" | "writing" | "completed" | "production";
 export type ScriptContentType = "comicDrama" | "liveActionShort" | "animation" | "advertisement" | "musicVideo" | "storyShort";
 export type SaveStatus = "idle" | "dirty" | "saving" | "saved" | "error" | "conflict";

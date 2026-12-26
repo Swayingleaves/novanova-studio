@@ -1,5 +1,5 @@
 import { useConfigStore, type ModelCapability } from "@/features/settings/stores/use-config-store";
-import type { SystemNotification } from "@/services/api/server";
+import type { SystemNotification } from "@/services/api/server-content";
 
 const PENDING_TARGET_MODEL_STORAGE_KEY = "novanova:announcement:pending-target-model";
 

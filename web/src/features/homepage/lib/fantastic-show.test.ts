@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { creatorMonogram, filterFantasticShowcases, getFantasticShowcases } from "./fantastic-show";
-import type { HomepageShowcase } from "@/services/api/server";
+import type { HomepageShowcase } from "@/services/api/server-content";
 
 const showcase = (id: number, category: string, creatorName: string, title = "作品标题"): HomepageShowcase => ({
     id,

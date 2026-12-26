@@ -64,6 +64,22 @@ class ViralCloneWorkflowRunnerTest {
         when(repository.renewLease(anyString(), anyInt())).thenReturn(Mono.just(true));
         when(repository.updateJobState(anyString(), anyString(), anyInt(), anyString(), anyBoolean()))
                 .thenReturn(Mono.just(1L));
+        when(repository.updateJobProgressMonotonic(anyString(), anyString(), anyInt()))
+                .thenReturn(Mono.just(1L));
+        when(repository.updateAnchorShotIndex(anyString(), anyInt()))
+                .thenReturn(Mono.just(1L));
+        when(repository.updateJobSuccess(anyString(), any(ResultData.class)))
+                .thenReturn(Mono.just(1L));
+        when(repository.appendAnalysisTaskId(anyString(), anyString()))
+                .thenReturn(Mono.just(1L));
+        when(repository.incrementAnalysisAttemptAndRecordTask(anyString(), anyString()))
+                .thenReturn(Mono.just(1L));
+        when(repository.updateShotFailed(anyString(), anyInt(), anyString()))
+                .thenReturn(Mono.just(1L));
+        when(repository.updateShotFrameTask(anyString(), anyInt(), anyString(), anyString()))
+                .thenReturn(Mono.just(1L));
+        when(repository.updateShotVideoTask(anyString(), anyInt(), anyString(), anyString(), anyString()))
+                .thenReturn(Mono.just(1L));
         when(repository.updateShotFrameResult(anyString(), anyInt(), anyString(), anyString(), anyString()))
                 .thenReturn(Mono.just(1L));
         when(repository.updateShotVideoResult(anyString(), anyInt(), anyString(), anyString(), anyString(), anyString()))
@@ -73,10 +89,10 @@ class ViralCloneWorkflowRunnerTest {
                 .thenReturn(Mono.just(1L));
 
         defaultTool = new Tool("singleShot", 1L, new ToolSettings(
-                "短视频一镜复刻", "说明", true, "gpt-4o",
+                "短视频一键复刻", "说明", true, "gpt-4o",
                 List.of("img-model"), "img-model",
                 List.of("vid-model"), "vid-model",
-                15, 1, "系统指令",
+                60, 12, "系统指令",
                 List.of(new Template("faithful", "高保真", "模板指令", "通用", "描述", ""))));
         defaultProfile = new VideoCloneModelProfile(
                 "vid-model", false, true,
@@ -86,6 +102,8 @@ class ViralCloneWorkflowRunnerTest {
         when(repository.tool("singleShot")).thenReturn(Mono.just(defaultTool));
         when(aiTaskService.resolveVideoCloneModelProfile(anyString(), anyString()))
                 .thenReturn(Mono.just(defaultProfile));
+        when(aiTaskService.resolveImageCloneModelProfile(anyString()))
+                .thenReturn(Mono.just(new AiTaskService.ImageCloneModelProfile("img-model", 6)));
     }
 
     /** 视频镜头已有 running 任务时恢复等待原任务直至成功，不重复发起生视频请求。 */
@@ -99,20 +117,27 @@ class ViralCloneWorkflowRunnerTest {
                 JSONObject.of("storageKey", "video:reused-1"), null);
 
         java.util.concurrent.atomic.AtomicReference<JobRow> currentJob = new java.util.concurrent.atomic.AtomicReference<>(job);
+        java.util.concurrent.atomic.AtomicReference<ShotRow> currentShot = new java.util.concurrent.atomic.AtomicReference<>(shot);
         when(repository.findJob("job-1")).thenAnswer(inv -> Mono.just(currentJob.get()));
-        when(repository.updateJobState(eq("job-1"), eq("composing"), anyInt(), anyString(), anyBoolean()))
+        when(repository.listShots("job-1")).thenAnswer(inv -> Flux.just(currentShot.get()));
+        when(repository.updateShotVideoResult(eq("job-1"), eq(1), anyString(), anyString(), anyString(), anyString()))
                 .thenAnswer(inv -> {
-                    currentJob.set(buildJob("job-1", "success", null, true));
+                    currentShot.set(buildShot("job-1", 1, "frame-key", "frame-task-1", "vid-task-1",
+                            inv.getArgument(2), currentShot.get().scriptData()));
                     return Mono.just(1L);
                 });
-        when(repository.listShots("job-1")).thenReturn(Flux.just(shot));
         when(aiTaskService.getTaskForUser(42L, "vid-task-1")).thenReturn(Mono.just(running));
         when(aiTaskService.watchTask("vid-task-1")).thenReturn(Flux.just(done));
+        when(persistenceService.getMediaInfoForUser(eq(42L), anyString(), any()))
+                .thenReturn(Mono.empty());
 
         runner.process("job-1").block(java.time.Duration.ofSeconds(10));
 
         verify(aiTaskService, never()).createTaskForUser(anyLong(), any(), any());
         verify(repository).updateShotVideoResult("job-1", 1, "video:reused-1", "image-to-video", "success", "");
+        // 单镜非 keepSource 且无视觉包装，直通 success 并复用 frameStorageKey 作为封面。
+        verify(repository).updateJobSuccess(eq("job-1"), argThat(res ->
+                "frame-key".equals(res.coverStorageKey()) && "image-to-video".equals(res.videoTrackMode())));
     }
 
     /** 视频镜头已有 success 任务时直接复用成片键，不重复创建视频任务。 */
@@ -125,19 +150,25 @@ class ViralCloneWorkflowRunnerTest {
                 JSONObject.of("storageKey", "video:done-2"), null);
 
         java.util.concurrent.atomic.AtomicReference<JobRow> currentJob = new java.util.concurrent.atomic.AtomicReference<>(job);
+        java.util.concurrent.atomic.AtomicReference<ShotRow> currentShot = new java.util.concurrent.atomic.AtomicReference<>(shot);
         when(repository.findJob("job-2")).thenAnswer(inv -> Mono.just(currentJob.get()));
-        when(repository.updateJobState(eq("job-2"), eq("composing"), anyInt(), anyString(), anyBoolean()))
+        when(repository.listShots("job-2")).thenAnswer(inv -> Flux.just(currentShot.get()));
+        when(repository.updateShotVideoResult(eq("job-2"), eq(1), anyString(), anyString(), anyString(), anyString()))
                 .thenAnswer(inv -> {
-                    currentJob.set(buildJob("job-2", "success", null, true));
+                    currentShot.set(buildShot("job-2", 1, "frame-key", "frame-task-2", "vid-task-2",
+                            inv.getArgument(2), currentShot.get().scriptData()));
                     return Mono.just(1L);
                 });
-        when(repository.listShots("job-2")).thenReturn(Flux.just(shot));
         when(aiTaskService.getTaskForUser(42L, "vid-task-2")).thenReturn(Mono.just(done));
+        when(persistenceService.getMediaInfoForUser(eq(42L), anyString(), any()))
+                .thenReturn(Mono.empty());
 
         runner.process("job-2").block(java.time.Duration.ofSeconds(10));
 
         verify(aiTaskService, never()).createTaskForUser(anyLong(), any(), any());
         verify(repository).updateShotVideoResult("job-2", 1, "video:done-2", "image-to-video", "success", "");
+        verify(repository).updateJobSuccess(eq("job-2"), argThat(res ->
+                "frame-key".equals(res.coverStorageKey()) && res.durationMs() == 5000L));
     }
 
     /** 视频镜头已有 failed 任务时中止并标记失败，避免静默重复扣费。 */
@@ -155,7 +186,8 @@ class ViralCloneWorkflowRunnerTest {
         runner.process("job-3").block(java.time.Duration.ofSeconds(10));
 
         verify(aiTaskService, never()).createTaskForUser(anyLong(), any(), any());
-        verify(repository).updateJobState("job-3", "failed", 0, "上游超时", true);
+        verify(repository).updateShotFailed(eq("job-3"), eq(1), contains("上游超时"));
+        verify(repository).updateJobState(eq("job-3"), eq("failed"), eq(0), contains("上游超时"), eq(true));
     }
 
     /** 首帧镜头已有 running 或 success 任务时复用结果或继续等待，不重复发起生图任务。 */
@@ -261,6 +293,7 @@ class ViralCloneWorkflowRunnerTest {
         runner.process("job-7").block(java.time.Duration.ofSeconds(10));
 
         verify(aiTaskService, never()).createTaskForUser(anyLong(), any(), any());
+        verify(repository).updateShotFailed(eq("job-7"), eq(6), contains("镜头 6 的首帧实景图未转存到对象存储"));
         verify(repository).updateJobState(eq("job-7"), eq("failed"), eq(0),
                 contains("镜头 6 的首帧实景图未转存到对象存储"), eq(true));
     }
@@ -302,6 +335,186 @@ class ViralCloneWorkflowRunnerTest {
         verify(repository).updateShotScript(eq("job-5"), eq(1), argThat(script ->
                 "高清首帧提示词".equals(script.imagePrompt()) && "自然流畅视频提示词".equals(script.videoPrompt())));
         verify(repository).updateJobAnalysis(eq("job-5"), any(AnalysisSummary.class), eq("waitingScript"), eq(30), eq(true));
+    }
+
+    /** 分析 JSON 损坏时发起 1 次纯文本修复重试（带 systemRetryFree），仍失败则中止不静默降级假文案。 */
+    @Test
+    void repairsInvalidAnalysisJsonOnceAndFailsWithoutSilentFallback() {
+        JobRow job = buildJob("job-repair", "analyzing", "bad-task-1", false);
+        ShotRow initialShot = buildShot("job-repair", 1, null, null, null, null,
+                new ShotScriptData("", "", "", "", "", ""));
+        AiGenerationTaskResponse badResult = taskResponse("bad-task-1", "text", "success",
+                JSONObject.of("content", "抱歉我无法输出 JSON"), null);
+        AiGenerationTaskResponse stillBad = taskResponse("repair-task-1", "text", "success",
+                JSONObject.of("content", "{bad json"), null);
+
+        when(repository.findJob("job-repair")).thenReturn(Mono.just(job));
+        when(repository.listShots("job-repair")).thenReturn(Flux.just(initialShot));
+        when(aiTaskService.getTaskForUser(42L, "bad-task-1")).thenReturn(Mono.just(badResult));
+        when(aiTaskService.createTaskForUser(eq(42L), any(), any())).thenReturn(Mono.just(stillBad));
+        when(aiTaskService.getTaskForUser(42L, "repair-task-1")).thenReturn(Mono.just(stillBad));
+
+        runner.process("job-repair").block(java.time.Duration.ofSeconds(10));
+
+        verify(aiTaskService, times(1)).createTaskForUser(eq(42L), argThat(req ->
+                "text".equals(req.taskType())
+                        && req.references().isEmpty()
+                        && Boolean.TRUE.equals(req.parameters().get("systemRetryFree"))), any());
+        verify(repository).updateJobState(eq("job-repair"), eq("failed"), eq(0),
+                contains("视频结构解析异常"), eq(true));
+        verify(repository, never()).updateJobAnalysis(anyString(), any(), anyString(), anyInt(), anyBoolean());
+    }
+
+    /** 多镜头生成首帧时：锚点镜优先生成，非锚点镜参考图将锚点置于第 2 位，视频阶段不传锚点图。 */
+    @Test
+    void ordersAnchorShotFrameAtIndexTwoForNonAnchorShots() {
+        CloneInput input = new CloneInput(
+                "singleShot", 1L, "faithful", "video:source",
+                List.of("image:char-1"), null, null, List.of(), null, null,
+                "9:16", "720p", "img-model", "vid-model", "", "mute",
+                true, "medium", "2K");
+        JobRow job = new JobRow("job-anchor", 0L, 42L, null, UUID.randomUUID(), "singleShot",
+                "generatingFrames", true, "mute", input, null, 2, 0, List.of(), 1, new JSONObject(),
+                new AnalysisSummary("", "", "", "", 2, 2),
+                new ResultData(null, null, null, null, null, null, null, null, "mute"),
+                35, "", null, null);
+        ShotRow shot1 = buildShot("job-anchor", 1, null, null, null, null,
+                new ShotScriptData("镜头1", "固定", "动作1", "", "首帧1", "视频1"));
+        ShotRow shot2 = buildShot("job-anchor", 2, "image:anchor-ready", "f2", null, null,
+                new ShotScriptData("镜头2", "固定", "动作2", "", "首帧2", "视频2"));
+
+        com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile cosFile =
+                new com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile(
+                        "cos", "https://cos.example.com/ok.png", "images/ok.png",
+                        "bucket", "ap-chongqing", 1024L, "image/png", "2026-12-22T00:00:00Z");
+        when(repository.findJob("job-anchor")).thenReturn(Mono.just(job));
+        when(repository.listShots("job-anchor")).thenReturn(Flux.just(shot1, shot2));
+        when(persistenceService.getMediaInfoForUser(eq(42L), anyString(), any()))
+                .thenAnswer(inv -> {
+                    String key = inv.getArgument(1);
+                    return Mono.just(new com.novanovastudio.dto.PersistenceDtos.UploadedMediaResponse(
+                            key, "https://cos.example.com/" + key.replace(":", "_") + ".png",
+                            1024L, "image/png", 720, 1280, null, cosFile, null, null));
+                });
+        AiGenerationTaskResponse frameDone = taskResponse("f1-new", "image", "success",
+                JSONObject.of("storageKey", "image:frame-1-new"), null);
+        when(aiTaskService.createTaskForUser(eq(42L), any(), any())).thenReturn(Mono.just(frameDone));
+        when(aiTaskService.getTaskForUser(42L, "f1-new")).thenReturn(Mono.just(frameDone));
+
+        runner.process("job-anchor").block(java.time.Duration.ofSeconds(10));
+
+        verify(aiTaskService).createTaskForUser(eq(42L), argThat(req ->
+                "image".equals(req.taskType())
+                        && req.references().size() == 3
+                        && "image:src-frame".equals(req.references().get(0).storageKey())
+                        && "image:anchor-ready".equals(req.references().get(1).storageKey())
+                        && "image:char-1".equals(req.references().get(2).storageKey())), any());
+    }
+
+    /** 图生视频提示词应清洗失效的 @引用 标签与后期叠字备注，跳过含 @引用 的补充要求并保留原生口播台词。 */
+    @Test
+    void sanitizesVideoPromptAndSkipsMentionNotesWhileKeepingDialogue() {
+        CloneInput input = new CloneInput(
+                "singleShot", 1L, "faithful", "video:source",
+                List.of(), null, null, List.of(), null, null,
+                "9:16", "720p", "img-model", "vid-model",
+                "把@视频1中的讲解商品替换为@图片1，床替换为@图片2", "native",
+                false, "medium", "2K");
+        JobRow job = new JobRow("job-sanitize", 0L, 42L, null, UUID.randomUUID(), "singleShot",
+                "generatingVideos", false, "native", input, null, 1, 0, List.of(), 1, new JSONObject(),
+                new AnalysisSummary("", "", "", "", 1, 1),
+                new ResultData(null, null, null, null, null, null, null, null, "native"),
+                65, "", null, null);
+        ShotRow shot = buildShot("job-sanitize", 1, "image:frame-ok", "frame-task-ok", null, null,
+                new ShotScriptData("镜头1", "固定", "动作", "一抖就铺开了。", "首帧词",
+                        "0–1.1秒，@图片1碎花被扬起，落向@图片2床面。后期可叠『铺开就能盖』，不沿用原片促销数字。"));
+        com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile cosFile =
+                new com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile(
+                        "cos", "https://cos.example.com/ok.png", "images/ok.png",
+                        "bucket", "ap-chongqing", 1024L, "image/png", "2026-12-26T00:00:00Z");
+        when(repository.findJob("job-sanitize")).thenReturn(Mono.just(job));
+        when(repository.listShots("job-sanitize")).thenReturn(Flux.just(shot));
+        when(persistenceService.getMediaInfoForUser(eq(42L), anyString(), any()))
+                .thenReturn(Mono.just(new com.novanovastudio.dto.PersistenceDtos.UploadedMediaResponse(
+                        "image:frame-ok", "https://cos.example.com/ok.png", 1024L, "image/png",
+                        720, 1280, null, cosFile, null, null)));
+        AiGenerationTaskResponse created = taskResponse("vid-sanitize", "video", "success",
+                JSONObject.of("storageKey", "video:done-sanitize"), null);
+        when(aiTaskService.createTaskForUser(eq(42L), any(), any())).thenReturn(Mono.just(created));
+        when(aiTaskService.getTaskForUser(42L, "vid-sanitize")).thenReturn(Mono.just(created));
+
+        runner.process("job-sanitize").block(java.time.Duration.ofSeconds(10));
+
+        verify(aiTaskService).createTaskForUser(eq(42L), argThat(req -> {
+            String p = req.prompt();
+            return p.contains("碎花被扬起，落向床面。")
+                    && p.contains("人物口播台词：一抖就铺开了。")
+                    && !p.contains("@图片1")
+                    && !p.contains("@图片2")
+                    && !p.contains("@视频1")
+                    && !p.contains("后期可叠")
+                    && !p.contains("补充要求：");
+        }), any());
+    }
+
+    /** 不含媒体引用的纯风格补充要求应继续保留在分镜视频提示词中。 */
+    @Test
+    void keepsPlainStyleNotesInShotVideoPrompt() {
+        CloneInput input = new CloneInput(
+                "singleShot", 1L, "faithful", "video:source",
+                List.of(), null, null, List.of(), null, null,
+                "9:16", "720p", "img-model", "vid-model",
+                "整体暖色调，节奏轻快", "native",
+                false, "medium", "2K");
+        JobRow job = new JobRow("job-plain-notes", 0L, 42L, null, UUID.randomUUID(), "singleShot",
+                "generatingVideos", false, "native", input, null, 1, 0, List.of(), 1, new JSONObject(),
+                new AnalysisSummary("", "", "", "", 1, 1),
+                new ResultData(null, null, null, null, null, null, null, null, "native"),
+                65, "", null, null);
+        ShotRow shot = buildShot("job-plain-notes", 1, "image:frame-ok", "frame-task-ok", null, null,
+                new ShotScriptData("镜头1", "固定", "动作", "", "首帧词", "缓慢推进展示被面质感。"));
+        com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile cosFile =
+                new com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile(
+                        "cos", "https://cos.example.com/ok.png", "images/ok.png",
+                        "bucket", "ap-chongqing", 1024L, "image/png", "2026-12-26T00:00:00Z");
+        when(repository.findJob("job-plain-notes")).thenReturn(Mono.just(job));
+        when(repository.listShots("job-plain-notes")).thenReturn(Flux.just(shot));
+        when(persistenceService.getMediaInfoForUser(eq(42L), anyString(), any()))
+                .thenReturn(Mono.just(new com.novanovastudio.dto.PersistenceDtos.UploadedMediaResponse(
+                        "image:frame-ok", "https://cos.example.com/ok.png", 1024L, "image/png",
+                        720, 1280, null, cosFile, null, null)));
+        AiGenerationTaskResponse created = taskResponse("vid-plain", "video", "success",
+                JSONObject.of("storageKey", "video:done-plain"), null);
+        when(aiTaskService.createTaskForUser(eq(42L), any(), any())).thenReturn(Mono.just(created));
+        when(aiTaskService.getTaskForUser(42L, "vid-plain")).thenReturn(Mono.just(created));
+
+        runner.process("job-plain-notes").block(java.time.Duration.ofSeconds(10));
+
+        verify(aiTaskService).createTaskForUser(eq(42L), argThat(req ->
+                req.prompt().contains("补充要求：整体暖色调，节奏轻快")), any());
+    }
+
+    /** 首帧图生图补充要求应将 @视频1/@图片N 改写为实际参考图编号，且清洗函数应移除留位叠字备注。 */
+    @Test
+    void rewritesFrameNotesMentionsToActualRefPositions() {
+        var extra1 = new com.novanovastudio.dto.AiTaskDtos.AiTaskMediaReference(
+                "image:p1", "商品1", "image/png", "image:p1", "https://cos.example.com/p1.png");
+        var extra2 = new com.novanovastudio.dto.AiTaskDtos.AiTaskMediaReference(
+                "image:p2", "商品2", "image/png", "image:p2", "https://cos.example.com/p2.png");
+        var src = new com.novanovastudio.dto.AiTaskDtos.AiTaskMediaReference(
+                "image:src", "原镜头首帧", "image/png", "image:src", "https://cos.example.com/src.png");
+        var anchor = new com.novanovastudio.dto.AiTaskDtos.AiTaskMediaReference(
+                "image:anchor", "锚点镜定妆参考", "image/png", "image:anchor", "https://cos.example.com/anchor.png");
+
+        String rewritten = ViralCloneWorkflowRunner.rewriteNotesForFrameRefs(
+                "把@视频1中的讲解商品替换为@图片1，床替换为@图片2",
+                List.of(extra1, extra2),
+                List.of(src, anchor, extra1, extra2));
+        assertEquals("把图1（原镜头首帧）中的讲解商品替换为图3，床替换为图4", rewritten);
+
+        String cleaned = ViralCloneWorkflowRunner.sanitizeShotVideoPrompt(
+                "保持右侧柔光和安静神态，不做夸张的弹起。后期下方留位叠『蓬松柔软』。");
+        assertEquals("保持右侧柔光和安静神态，不做夸张的弹起。", cleaned);
     }
 
     private JobRow buildJob(String id, String status, String analysisTaskId, boolean pauseAtCheckpoints) {

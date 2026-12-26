@@ -7,7 +7,7 @@ import { Image } from "antd";
 import { AudioLines, BookOpenText, LoaderCircle, Palette } from "lucide-react";
 import { nanoid } from "nanoid";
 
-import type { AgentAction, AgentTimelineItem } from "@/features/canvas/api/agent";
+import type { AgentAction, AgentTimelineItem } from "@/services/api/canvas-agent";
 import type { AgentActivityState, ChatAttachment, ChatGenerationStyle, ChatMessageItem, ThinkingBlockState, ToolCallState } from "../../chat/types.ts";
 import { isAgentActivityState } from "./agent-activity.ts";
 import type { CreationThreadRound, CreationThreadSection } from "./creation-workspace-types.ts";

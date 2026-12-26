@@ -59,7 +59,7 @@ class ComicDramaAssetDeleteTest {
         lenient().when(transactionalOperator.transactional(any(Mono.class))).thenAnswer(inv -> inv.getArgument(0));
         service = new ComicDramaService(
                 currentUserProvider, repository, scriptService, storyboardAgentService,
-                aiTaskService, persistenceService, transactionalOperator,
+                aiTaskService, persistenceService, org.mockito.Mockito.mock(ProjectAssetService.class), transactionalOperator,
                 new NovanovaProperties(), mediaAccessService);
     }
 

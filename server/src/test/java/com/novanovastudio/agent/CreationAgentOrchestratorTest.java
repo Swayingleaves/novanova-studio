@@ -22,6 +22,7 @@ import com.novanovastudio.repository.AgentPlanRepository;
 import com.novanovastudio.repository.CreationAgentRequestRepository;
 import com.novanovastudio.service.AiTaskService;
 import com.novanovastudio.service.PersistenceService;
+import com.novanovastudio.service.ProjectAssetService;
 import com.novanovastudio.service.SkillService;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -504,6 +505,7 @@ class CreationAgentOrchestratorTest {
                 mock(AiTaskService.class),
                 mock(SkillService.class),
                 mock(PersistenceService.class),
+                mock(ProjectAssetService.class),
                 new AgentToolRegistry(),
                 new CanvasSnapshotCompactor(),
                 mock(CreationAgentRequestRepository.class),
@@ -542,6 +544,7 @@ class CreationAgentOrchestratorTest {
                 aiTaskService,
                 mock(SkillService.class),
                 mock(PersistenceService.class),
+                mock(ProjectAssetService.class),
                 new AgentToolRegistry(),
                 new CanvasSnapshotCompactor(),
                 requestRepository,

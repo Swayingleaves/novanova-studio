@@ -54,7 +54,7 @@ public class StorageCapacityService {
     /** 复用欠费检查和实际对象台账。 */
     private final StorageBillingService billingService;
     /** 按需读取存储，避免与持久化服务循环构造。 */
-    private final ObjectProvider<PersistenceService> persistenceServiceProvider;
+    private final ObjectProvider<ObjectStorageConfigService> objectStorageConfigServiceProvider;
     /** 物理对象删除。 */
     private final ObjectStorageService objectStorageService;
     /** 数据库短事务。 */
@@ -154,7 +154,7 @@ public class StorageCapacityService {
      * @return 当前默认存储提供方，实际存储归属与前端选择无关
      */
     private Mono<Long> defaultStorageOwner() {
-        return persistenceServiceProvider.getObject().getPlatformObjectStorageConfig()
+        return objectStorageConfigServiceProvider.getObject().getPlatformObjectStorageConfig()
                 .flatMap(config -> teamRepository.findResource("objectStorage", config.id()))
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "默认对象存储不存在")))
                 .map(item -> item.getLongValue("teamId"));
@@ -322,7 +322,7 @@ public class StorageCapacityService {
      * @return 失败和过期上传清理完成信号，物理删除错误保留记录继续预占
      */
     public Mono<Void> cleanupReservations() {
-        return repository.pendingCleanup().concatMap(item -> persistenceServiceProvider.getObject().getObjectStorageForCleanup(item.getString("storageId"))
+        return repository.pendingCleanup().concatMap(item -> objectStorageConfigServiceProvider.getObject().getObjectStorageForCleanup(item.getString("storageId"))
                 .flatMap(config -> Mono.fromRunnable(() -> objectStorageService.deletePrivateObject(config, item.getString("objectKey"))).subscribeOn(Schedulers.boundedElastic()))
                 .then(repository.release(item.getString("id")))
                 .onErrorResume(error -> {

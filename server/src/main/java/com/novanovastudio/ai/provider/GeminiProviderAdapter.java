@@ -1,5 +1,6 @@
 package com.novanovastudio.ai.provider;
 
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSON;
@@ -9,6 +10,7 @@ import com.alibaba.fastjson2.TypeReference;
 import com.novanovastudio.ai.*;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.dto.AiTaskDtos;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -73,24 +75,69 @@ public class GeminiProviderAdapter implements AiProviderAdapter {
     }
 
     /**
-     * 执行Gemini文本任务
+     * 执行Gemini文本任务（支持可选图文交错多模态参考图与JSON输出约束）
      *
      * @param context AiTaskExecutionContext AI任务执行上下文
      * @return Mono<JSONObject> 文本结果
      */
     private Mono<JSONObject> executeTextTask(AiTaskExecutionContext context) {
-        Map<String, Object> payload = new java.util.LinkedHashMap<>();
-        String systemPrompt = AiTaskParameterReader.stringParameter(context.request().parameters(), "systemPrompt", "");
-        if (StringUtils.hasText(systemPrompt)) {
-            payload.put("systemInstruction", Map.of("parts", List.of(Map.of("text", systemPrompt))));
-        }
-        payload.putAll(textPayload(context.request().prompt()));
-        return aiHttpClient.sendGeminiJsonRequest(context.channel(), generateContentPath(context.model()), AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
-                .map(response -> {
-                    JSONObject result = AiJsonUtils.jsonObject(Map.of("content", parseGeminiText(response)));
-                    TextTaskUsageSupport.attachUsage(result, response);
-                    return result;
-                });
+        List<AiTaskDtos.AiTaskMediaReference> references = AiTaskParameterReader.safeReferences(context.request().references());
+        Mono<List<Map<String, Object>>> partsMono = references.isEmpty()
+                ? Mono.just(List.of(Map.of("text", context.request().prompt())))
+                : buildLabeledGeminiParts(context.task().getUserId(), context.request().prompt(), references);
+        return partsMono.flatMap(parts -> {
+            Map<String, Object> payload = new java.util.LinkedHashMap<>();
+            String systemPrompt = AiTaskParameterReader.stringParameter(context.request().parameters(), "systemPrompt", "");
+            if (StringUtils.hasText(systemPrompt)) {
+                payload.put("systemInstruction", Map.of("parts", List.of(Map.of("text", systemPrompt))));
+            }
+            payload.put("contents", List.of(Map.of("role", "user", "parts", parts)));
+            if ("json_object".equals(AiTaskParameterReader.stringParameter(context.request().parameters(), "responseFormat", ""))) {
+                payload.put("generationConfig", Map.of("responseMimeType", "application/json"));
+            }
+            return aiHttpClient.sendGeminiJsonRequest(context.channel(), generateContentPath(context.model()), AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
+                    .map(response -> {
+                        JSONObject result = AiJsonUtils.jsonObject(Map.of("content", parseGeminiText(response)));
+                        TextTaskUsageSupport.attachUsage(result, response);
+                        return result;
+                    });
+        });
+    }
+
+    /**
+     * 构建带图文交错角色标签的Gemini请求片段。
+     *
+     * @param userId     long 用户标识
+     * @param prompt     String 文本提示词
+     * @param references List<AiTaskDtos.AiTaskMediaReference> 参考图片列表
+     * @return Mono<List<Map<String, Object>>> 请求片段列表
+     */
+    private Mono<List<Map<String, Object>>> buildLabeledGeminiParts(
+            long userId, String prompt, List<AiTaskDtos.AiTaskMediaReference> references) {
+        List<Map<String, Object>> parts = new ArrayList<>();
+        parts.add(Map.of("text", prompt == null ? "" : prompt));
+        return Flux.range(0, references.size())
+                .concatMap(index -> {
+                    AiTaskDtos.AiTaskMediaReference reference = references.get(index);
+                    return mediaSupport.resolveReferenceUrl(userId, reference)
+                            .map(url -> {
+                                List<Map<String, Object>> entry = new ArrayList<>();
+                                if (StringUtils.hasText(reference.name())) {
+                                    entry.add(Map.of("text", "[图" + (index + 1) + ": " + reference.name().trim() + "]"));
+                                }
+                                if (url.startsWith("data:")) {
+                                    entry.add(toGeminiImagePart(url));
+                                } else {
+                                    Map<String, Object> fileData = new java.util.LinkedHashMap<>();
+                                    fileData.put("fileUri", url);
+                                    fileData.put("mimeType", TextUtils.firstNonEmpty(reference.mimeType(), "image/png"));
+                                    entry.add(Map.of("fileData", fileData));
+                                }
+                                return entry;
+                            });
+                })
+                .doOnNext(parts::addAll)
+                .then(Mono.just(parts));
     }
 
     /**
@@ -174,7 +221,7 @@ public class GeminiProviderAdapter implements AiProviderAdapter {
                             }
                             Map<String, Object> fileData = new java.util.LinkedHashMap<>();
                             fileData.put("fileUri", url);
-                            fileData.put("mimeType", AiTaskParameterReader.firstNonEmpty(reference.mimeType(), "image/png"));
+                            fileData.put("mimeType", TextUtils.firstNonEmpty(reference.mimeType(), "image/png"));
                             Map<String, Object> filePart = new java.util.LinkedHashMap<>();
                             filePart.put("fileData", fileData);
                             return Mono.just(filePart);
@@ -204,7 +251,7 @@ public class GeminiProviderAdapter implements AiProviderAdapter {
         if (commaIndex < 0 || !dataUrl.substring(0, commaIndex).contains(";base64")) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.geminiImageDataURLMustBeBase64"));
         }
-        String mimeType = AiTaskParameterReader.firstNonEmpty(dataUrl.substring(5, commaIndex).split(";")[0], "image/png");
+        String mimeType = TextUtils.firstNonEmpty(dataUrl.substring(5, commaIndex).split(";")[0], "image/png");
         String base64 = dataUrl.substring(commaIndex + 1);
         return Map.of("inlineData", Map.of("mimeType", mimeType, "data", base64));
     }
@@ -218,7 +265,7 @@ public class GeminiProviderAdapter implements AiProviderAdapter {
     private String parseGeminiText(JSONObject payload) {
         StringBuilder builder = new StringBuilder();
         for (JSONObject part : candidateParts(payload)) {
-            builder.append(AiTaskParameterReader.firstNonEmpty(part.getString("text")));
+            builder.append(TextUtils.firstNonEmpty(part.getString("text")));
         }
         return builder.toString();
     }

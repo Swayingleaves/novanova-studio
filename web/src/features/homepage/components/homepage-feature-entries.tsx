@@ -15,7 +15,11 @@ const featureEntries = [
 export function HomepageFeatureEntries() {
     const translate = useTranslation();
     return (
-        <section className="mt-8 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" aria-label={translate("page.featureEntries")}>
+        <section
+            className="mt-8 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"
+            aria-label={translate("page.featureEntries")}
+            data-composer-effect-lower="true"
+        >
             {featureEntries.map((entry) => {
                 const tool = navigationTools.find((item) => item.slug === entry.slug);
                 return (

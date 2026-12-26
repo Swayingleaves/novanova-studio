@@ -55,6 +55,10 @@ class SharedWorkIntegrationTest {
     private SharedWorkCopyService copies;
     private PersistenceRepository persistence;
     private PersistenceService persistenceService;
+
+    private ProjectAssetService projectAssetService;
+
+    private ObjectStorageConfigService objectStorageConfigService;
     private SharedWorkRepository repository;
     private StorageCapacityService capacity;
     private StorageBillingService billing;
@@ -76,15 +80,18 @@ class SharedWorkIntegrationTest {
         var teams = new TeamRepository(client); var users = new CurrentUserProvider();
         var credits = new CreditRepository(client); var grants = new CreditGrantService(credits, transaction);
         persistence = new PersistenceRepository(client); repository = new SharedWorkRepository(client, teams);
-        persistenceService = mock(PersistenceService.class); storage = mock(ObjectStorageService.class);
-        var provider = (ObjectProvider<PersistenceService>) mock(ObjectProvider.class); when(provider.getObject()).thenReturn(persistenceService);
+        persistenceService = mock(PersistenceService.class);
+        projectAssetService = mock(ProjectAssetService.class);
+        objectStorageConfigService = mock(ObjectStorageConfigService.class);
+        storage = mock(ObjectStorageService.class);
+        var provider = (ObjectProvider<ObjectStorageConfigService>) mock(ObjectProvider.class); when(provider.getObject()).thenReturn(objectStorageConfigService);
         var capacityProvider = (ObjectProvider<StorageCapacityService>) mock(ObjectProvider.class);
         billing = new StorageBillingService(new StorageBillingRepository(client, teams), new StorageReferenceRepository(client), teams, users, grants, provider, capacityProvider, storage, transaction);
         capacity = new StorageCapacityService(new StorageCapacityRepository(client, teams), teams, credits, grants, users, billing, provider, storage, transaction); when(capacityProvider.getObject()).thenReturn(capacity);
-        lenient().when(persistenceService.getPlatformObjectStorageConfig()).thenAnswer(ignored -> Mono.just(config()));
-        lenient().when(persistenceService.getObjectStorageForCleanup(anyString())).thenAnswer(ignored -> Mono.just(config()));
-        lenient().when(persistenceService.getProject(anyString())).thenAnswer(call -> users.currentUserId().flatMap(id -> persistence.getProject(id, call.getArgument(0)).map(record -> JSON.parseObject(record.getData()))).switchIfEmpty(Mono.error(new BusinessException(com.novanovastudio.common.ErrorCode.RESOURCE_NOT_FOUND, "画布不存在"))));
-        lenient().when(persistenceService.saveProject(any())).thenAnswer(call -> saveCanvas(call.getArgument(0)));
+        lenient().when(objectStorageConfigService.getPlatformObjectStorageConfig()).thenAnswer(ignored -> Mono.just(config()));
+        lenient().when(objectStorageConfigService.getObjectStorageForCleanup(anyString())).thenAnswer(ignored -> Mono.just(config()));
+        lenient().when(projectAssetService.getProject(anyString())).thenAnswer(call -> users.currentUserId().flatMap(id -> persistence.getProject(id, call.getArgument(0)).map(record -> JSON.parseObject(record.getData()))).switchIfEmpty(Mono.error(new BusinessException(com.novanovastudio.common.ErrorCode.RESOURCE_NOT_FOUND, "画布不存在"))));
+        lenient().when(projectAssetService.saveProject(any())).thenAnswer(call -> saveCanvas(call.getArgument(0)));
         lenient().when(storage.verifyPrivateBucket(any())).thenReturn(true);
         lenient().doAnswer(call -> { objects.put(call.getArgument(1), Files.readAllBytes(call.getArgument(2, Path.class))); return null; }).when(storage).putPrivateObject(any(), anyString(), any(), anyString());
         lenient().when(storage.createReadUrl(any(), anyString(), anyString(), anyString(), anyBoolean(), any())).thenAnswer(call -> "https://private.example/" + call.getArgument(1) + "?expires=" + call.getArgument(5, Instant.class).getEpochSecond());
@@ -99,9 +106,9 @@ class SharedWorkIntegrationTest {
         lenient().when(mediaAccess.signObject(any(), any(), any(), any(), any(), anyBoolean()))
                 .thenAnswer(call -> Mono.just(new com.novanovastudio.storage.MediaAccessService.Access(
                         "https://private.example/" + call.getArgument(1), "2099-01-01T00:00:00Z")));
-        var media = new SharedWorkMediaService(persistence, persistenceService, repository, storage, billing, http, properties, mediaAccess);
-        works = new SharedWorkService(repository, persistence, persistenceService, new SharedWorkSnapshotFactory(), media, users, new UserRepository(client), teams, new AdminGuard(users), transaction, billing, mediaAccess);
-        copies = new SharedWorkCopyService(works, repository, persistence, persistenceService, billing, media, storage, http, properties, users, transaction);
+        var media = new SharedWorkMediaService(persistence, persistenceService, objectStorageConfigService, repository, storage, billing, http, properties, mediaAccess);
+        works = new SharedWorkService(repository, persistence, persistenceService, projectAssetService, mock(ChannelModelConfigService.class), new SharedWorkSnapshotFactory(), media, users, new UserRepository(client), teams, new AdminGuard(users), transaction, billing, mediaAccess);
+        copies = new SharedWorkCopyService(works, repository, persistence, persistenceService, projectAssetService, objectStorageConfigService, billing, media, storage, http, properties, users, transaction);
     }
 
     /** 图片、视频固定副本经过审核后才对访客开放，撤回后停止新授权。 */

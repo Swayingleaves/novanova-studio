@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Apple, Flower2, Leaf, PartyPopper, Snowflake, Sparkles, TreePine, X, type LucideIcon } from "lucide-react";
 
 import { useTranslation } from "@/features/locale/use-translation";
@@ -95,6 +96,10 @@ type ParticleKind =
     | "tree"
     | "star";
 
+type ParticleStage = "top" | "top-slide" | "composer-side" | "shelf" | "flank";
+
+type ParticleSide = -1 | 1;
+
 type Particle = {
     x: number;
     y: number;
@@ -110,6 +115,38 @@ type Particle = {
     life: number;
     maxLife: number;
     kind: ParticleKind;
+    stage: ParticleStage;
+    side: ParticleSide;
+    laneOffset: number;
+    flowSpeed: number;
+};
+
+/**
+ * 首页级联流淌动效所依赖的容器与锚点元素。
+ */
+export type ComposerEffectCascadeTargets = {
+    stageEl: HTMLElement;
+    topSlotEl: HTMLElement;
+    trayEl: HTMLElement;
+    lowerEl: HTMLElement | null;
+};
+
+type FlowGeometry = {
+    canvasTop: number;
+    width: number;
+    height: number;
+    pileLeft: number;
+    pileWidth: number;
+    pileBaseY: number;
+    composerLeft: number;
+    composerRight: number;
+    composerTop: number;
+    composerBottom: number;
+    lowerLeft: number;
+    lowerRight: number;
+    lowerTop: number;
+    hasLower: boolean;
+    flowMode: boolean;
 };
 
 type PileSpeck = {
@@ -258,10 +295,17 @@ function makeAmbientParticle(
     width: number,
     height: number,
     fromTop: boolean,
+    spawnMinX = 0,
+    spawnMaxX = width,
 ): Particle {
-    const x = Math.random() * width;
+    const span = Math.max(1, spawnMaxX - spawnMinX);
+    const x = spawnMinX + Math.random() * span;
     const y = fromTop ? -12 - Math.random() * 28 : Math.random() * height * 0.8;
     const phase = Math.random() * Math.PI * 2;
+    const side: ParticleSide = Math.random() < 0.5 ? -1 : 1;
+    const laneOffset = 4 + Math.random() * 20;
+    const flowSpeed = Math.random();
+    const flow = { stage: "top" as ParticleStage, side, laneOffset, flowSpeed };
 
     if (effectTheme === "snow") {
         const soft = Math.random() < 0.45;
@@ -280,6 +324,7 @@ function makeAmbientParticle(
             life: 0,
             maxLife: 0,
             kind: "flake",
+            ...flow,
         };
     }
 
@@ -299,6 +344,7 @@ function makeAmbientParticle(
             life: 0,
             maxLife: 0,
             kind: "scrap",
+            ...flow,
         };
     }
 
@@ -319,6 +365,7 @@ function makeAmbientParticle(
             life: 0,
             maxLife: 0,
             kind: blossom ? "blossom" : "petal",
+            ...flow,
         };
     }
 
@@ -338,6 +385,7 @@ function makeAmbientParticle(
             life: 0,
             maxLife: 0,
             kind: "leaf",
+            ...flow,
         };
     }
 
@@ -359,6 +407,7 @@ function makeAmbientParticle(
                 life: 0,
                 maxLife: 0,
                 kind: "flake",
+                ...flow,
             };
         }
         if (roll < 0.65) {
@@ -378,6 +427,7 @@ function makeAmbientParticle(
                 life: 0,
                 maxLife: 0,
                 kind: "gift",
+                ...flow,
             };
         }
         if (roll < 0.82) {
@@ -397,6 +447,7 @@ function makeAmbientParticle(
                 life: 0,
                 maxLife: 0,
                 kind: "star",
+                ...flow,
             };
         }
         const size = 5.4 + Math.random() * 2.2;
@@ -415,6 +466,7 @@ function makeAmbientParticle(
             life: 0,
             maxLife: 0,
             kind: "tree",
+            ...flow,
         };
     }
 
@@ -435,6 +487,7 @@ function makeAmbientParticle(
             life: 0,
             maxLife: 0,
             kind: "apple",
+            ...flow,
         };
     }
 
@@ -454,6 +507,7 @@ function makeAmbientParticle(
         life: 0,
         maxLife: 0,
         kind: ribbon ? "ribbon" : "confetti",
+        ...flow,
     };
 }
 
@@ -652,12 +706,13 @@ export type ComposerEffectCanvasProps = {
     density: number;
     pileHeight: number;
     className?: string;
+    cascade?: ComposerEffectCascadeTargets | null;
 };
 
 /**
- * 纯 Canvas 动效层，可复用于前台创作对话框上方与后台管理实时预览。
+ * 纯 Canvas 动效层，可复用于前台创作对话框上方、首页级联流淌与后台管理实时预览。
  */
-export function ComposerEffectCanvas({ theme, density, pileHeight, className }: ComposerEffectCanvasProps) {
+export function ComposerEffectCanvas({ theme, density, pileHeight, className, cascade }: ComposerEffectCanvasProps) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
 
     useEffect(() => {
@@ -667,8 +722,23 @@ export function ComposerEffectCanvas({ theme, density, pileHeight, className }: 
         if (!canvas || !host || !context) return;
 
         let frame = 0;
-        let width = 0;
-        let height = 0;
+        let geom: FlowGeometry = {
+            canvasTop: 0,
+            width: 1,
+            height: 1,
+            pileLeft: 0,
+            pileWidth: 1,
+            pileBaseY: 1,
+            composerLeft: 0,
+            composerRight: 1,
+            composerTop: 1,
+            composerBottom: 1,
+            lowerLeft: 0,
+            lowerRight: 1,
+            lowerTop: 1,
+            hasLower: false,
+            flowMode: false,
+        };
         let pile = new Float32Array(0);
         let specks: PileSpeck[] = [];
         const particles: Particle[] = [];
@@ -678,10 +748,76 @@ export function ComposerEffectCanvas({ theme, density, pileHeight, className }: 
         const clampedPile = Math.max(0, Math.min(28, pileHeight));
         const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         let lastBurstAt = 0;
+        let initialized = false;
+
+        const spawnTopParticle = (palette: Palette, fromTop: boolean) => {
+            if (geom.flowMode) {
+                return makeAmbientParticle(
+                    theme,
+                    palette,
+                    geom.width,
+                    geom.pileBaseY,
+                    fromTop,
+                    geom.composerLeft - 22,
+                    geom.composerRight + 22,
+                );
+            }
+            return makeAmbientParticle(theme, palette, geom.width, geom.height, fromTop);
+        };
+
+        const seedCascadeParticle = (palette: Palette, ratio: number): Particle => {
+            const p = spawnTopParticle(palette, false);
+            const side: ParticleSide = Math.random() < 0.5 ? -1 : 1;
+            p.side = side;
+
+            if (ratio < 0.34) {
+                p.stage = "top";
+                p.y = Math.random() * Math.max(12, geom.pileBaseY * 0.85);
+                return p;
+            }
+
+            if (ratio < 0.52) {
+                p.stage = "composer-side";
+                const dist = 5 + p.laneOffset * 0.7;
+                p.x = side === -1 ? geom.composerLeft - dist : geom.composerRight + dist;
+                p.y = geom.composerTop + Math.random() * Math.max(16, geom.composerBottom - geom.composerTop);
+                p.vx = 0;
+                p.vy = 0.75 + Math.random() * 0.7;
+                return p;
+            }
+
+            const shelfGap = side === -1 ? geom.composerLeft - geom.lowerLeft : geom.lowerRight - geom.composerRight;
+            if (ratio < 0.68 && geom.hasLower && shelfGap > 16) {
+                p.stage = "shelf";
+                const progress = Math.random();
+                p.x =
+                    side === -1
+                        ? geom.composerLeft - progress * (geom.composerLeft - geom.lowerLeft + 4)
+                        : geom.composerRight + progress * (geom.lowerRight - geom.composerRight + 4);
+                const minY = geom.composerBottom + 3;
+                const maxY = Math.max(minY, geom.lowerTop - 3);
+                p.y = Math.min(maxY, Math.max(minY, geom.lowerTop - (5 + p.laneOffset * 0.45)));
+                p.vx = side * (1.05 + p.flowSpeed * 0.85);
+                p.vy = 0;
+                return p;
+            }
+
+            p.stage = "flank";
+            const startY = geom.hasLower ? geom.lowerTop : geom.composerBottom;
+            const availMargin = side === -1 ? geom.lowerLeft : geom.width - geom.lowerRight;
+            const spread = Math.min(54, Math.max(10, availMargin - 6));
+            const offset = 5 + Math.random() * Math.max(4, spread - 5);
+            p.x = side === -1 ? geom.lowerLeft - offset : geom.lowerRight + offset;
+            p.x = Math.min(geom.width - 3, Math.max(3, p.x));
+            p.y = startY + Math.random() * Math.max(40, geom.height - startY);
+            p.vx = 0;
+            p.vy = 0.6 + Math.random() * 0.75;
+            return p;
+        };
 
         const spawnFirecrackerBurst = (palette: Palette) => {
-            const bx = width * (0.1 + Math.random() * 0.8);
-            const by = Math.max(18, Math.min(height * 0.56, 20 + Math.random() * (height * 0.34)));
+            const bx = geom.pileLeft + geom.pileWidth * (0.1 + Math.random() * 0.8);
+            const by = Math.max(18, Math.min(geom.pileBaseY * 0.62, 20 + Math.random() * (geom.pileBaseY * 0.34)));
             bursts.push({
                 x: bx,
                 y: by,
@@ -709,64 +845,177 @@ export function ComposerEffectCanvas({ theme, density, pileHeight, className }: 
                     life: 0,
                     maxLife: isScrap ? 70 + Math.random() * 45 : 22 + Math.random() * 18,
                     kind: isScrap ? "scrap" : "spark",
+                    stage: "top",
+                    side: Math.random() < 0.5 ? -1 : 1,
+                    laneOffset: 8,
+                    flowSpeed: 0.5,
                 });
             }
             if (transients.length > 180) transients.splice(0, transients.length - 180);
         };
 
-        const resize = () => {
-            const rect = host.getBoundingClientRect();
+        const measureGeometry = (): FlowGeometry => {
+            if (!cascade) {
+                const rect = host.getBoundingClientRect();
+                const width = Math.max(1, Math.floor(rect.width));
+                const height = Math.max(1, Math.floor(rect.height));
+                return {
+                    canvasTop: 0,
+                    width,
+                    height,
+                    pileLeft: 0,
+                    pileWidth: width,
+                    pileBaseY: height,
+                    composerLeft: 0,
+                    composerRight: width,
+                    composerTop: height,
+                    composerBottom: height,
+                    lowerLeft: 0,
+                    lowerRight: width,
+                    lowerTop: height,
+                    hasLower: false,
+                    flowMode: false,
+                };
+            }
+
+            const stageRect = cascade.stageEl.getBoundingClientRect();
+            const topSlotRect = cascade.topSlotEl.getBoundingClientRect();
+            const trayRect = cascade.trayEl.getBoundingClientRect();
+            const lowerRect = cascade.lowerEl?.getBoundingClientRect() ?? null;
+
+            const canvasTop = Math.max(0, Math.round(topSlotRect.top - stageRect.top));
+            const originY = stageRect.top + canvasTop;
+            const width = Math.max(1, Math.floor(stageRect.width));
+
+            const composerLeft = Math.max(0, Math.min(width - 1, trayRect.left - stageRect.left));
+            const composerRight = Math.max(composerLeft + 1, Math.min(width, trayRect.right - stageRect.left));
+            const composerTop = Math.max(48, Math.round(trayRect.top - originY));
+            const composerBottom = Math.max(composerTop + 1, Math.round(trayRect.bottom - originY));
+
+            const hasLower = Boolean(lowerRect && lowerRect.width > 0);
+            const lowerLeft = hasLower ? Math.max(0, Math.min(width - 1, lowerRect!.left - stageRect.left)) : composerLeft;
+            const lowerRight = hasLower
+                ? Math.max(lowerLeft + 1, Math.min(width, lowerRect!.right - stageRect.left))
+                : composerRight;
+            const lowerTop = hasLower
+                ? Math.max(composerBottom + 6, Math.round(lowerRect!.top - originY))
+                : composerBottom + 48;
+
+            const desiredDepth = hasLower
+                ? lowerTop + Math.max(560, Math.round(window.innerHeight * 0.78))
+                : composerBottom + 360;
+            const minCascadeHeight = hasLower ? lowerTop + 40 : composerBottom + 40;
+            const stageRemain = Math.max(minCascadeHeight, Math.floor(cascade.stageEl.scrollHeight - canvasTop));
+            const height = Math.max(minCascadeHeight, Math.min(1400, Math.min(desiredDepth, stageRemain)));
+
+            return {
+                canvasTop,
+                width,
+                height,
+                pileLeft: composerLeft,
+                pileWidth: Math.max(1, Math.floor(composerRight - composerLeft)),
+                pileBaseY: composerTop,
+                composerLeft,
+                composerRight,
+                composerTop,
+                composerBottom,
+                lowerLeft,
+                lowerRight,
+                lowerTop,
+                hasLower,
+                flowMode: true,
+            };
+        };
+
+        const syncLayout = () => {
+            const nextGeom = measureGeometry();
+            const prevPileWidth = pile.length;
             const dpr = Math.min(window.devicePixelRatio || 1, 2);
-            width = Math.max(1, Math.floor(rect.width));
-            height = Math.max(1, Math.floor(rect.height));
-            canvas.width = Math.floor(width * dpr);
-            canvas.height = Math.floor(height * dpr);
+
+            if (nextGeom.flowMode) {
+                host.style.top = `${nextGeom.canvasTop}px`;
+                host.style.height = `${nextGeom.height}px`;
+            }
+
+            const pixelW = Math.floor(nextGeom.width * dpr);
+            const pixelH = Math.floor(nextGeom.height * dpr);
+            if (canvas.width !== pixelW || canvas.height !== pixelH) {
+                canvas.width = pixelW;
+                canvas.height = pixelH;
+            }
             context.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-            const next = new Float32Array(width);
-            for (let x = 0; x < width; x++) next[x] = basePileHeight(x, width, clampedPile);
-            pile = next;
-
+            geom = nextGeom;
             const palette = readPalette(theme);
-            specks = buildPileSpecks(theme, palette, width, clampedPile);
 
-            const densityScale = clampedDensity / 60;
-            const divisor = theme === "snow" ? 46 : theme === "firecracker" ? 68 : 54;
-            const count = Math.max(8, Math.round((width / divisor) * densityScale));
-            particles.length = 0;
-            for (let i = 0; i < count; i++) {
-                particles.push(makeAmbientParticle(theme, palette, width, height, false));
+            // 仅在首次初始化或积雪宽度发生明显变化时重算堆积与颗粒，避免输入换行或异步内容加载导致闪烁。
+            const pileWidthChanged = !initialized || Math.abs(geom.pileWidth - prevPileWidth) > 1;
+            if (pileWidthChanged) {
+                const nextPile = new Float32Array(geom.pileWidth);
+                for (let x = 0; x < geom.pileWidth; x++) nextPile[x] = basePileHeight(x, geom.pileWidth, clampedPile);
+                pile = nextPile;
+                specks = buildPileSpecks(theme, palette, geom.pileWidth, clampedPile);
+
+                const densityScale = clampedDensity / 60;
+                const divisor = theme === "snow" ? 46 : theme === "firecracker" ? 68 : 54;
+                const baseCount = Math.max(8, Math.round((geom.pileWidth / divisor) * densityScale));
+                const count = geom.flowMode ? Math.min(220, Math.max(28, Math.round(baseCount * 3.2))) : baseCount;
+
+                particles.length = 0;
+                for (let i = 0; i < count; i++) {
+                    particles.push(
+                        geom.flowMode
+                            ? seedCascadeParticle(palette, i / Math.max(1, count))
+                            : spawnTopParticle(palette, false),
+                    );
+                }
+                if (!initialized) {
+                    transients.length = 0;
+                    bursts.length = 0;
+                    lastBurstAt = 0;
+                }
+                initialized = true;
             }
-            transients.length = 0;
-            bursts.length = 0;
-            lastBurstAt = 0;
+        };
+
+        const localPileAt = (x: number) => {
+            if (pile.length === 0) return 0;
+            const column = Math.max(0, Math.min(pile.length - 1, Math.floor(x - geom.pileLeft)));
+            return pile[column];
         };
 
         const drawPile = (palette: Palette) => {
-            if (clampedPile <= 0 || width <= 1) return;
-            const smooth = new Float32Array(width);
+            const pWidth = pile.length;
+            if (clampedPile <= 0 || pWidth <= 1) return;
+            const smooth = new Float32Array(pWidth);
             const radius = 7;
-            for (let x = 0; x < width; x++) {
+            for (let x = 0; x < pWidth; x++) {
                 let sum = 0;
                 let count = 0;
                 const start = Math.max(0, x - radius);
-                const end = Math.min(width - 1, x + radius);
+                const end = Math.min(pWidth - 1, x + radius);
                 for (let i = start; i <= end; i++) {
                     sum += pile[i];
                     count += 1;
                 }
-                smooth[x] = (sum / count) * cornerTaper(x, width);
+                smooth[x] = (sum / count) * cornerTaper(x, pWidth);
             }
 
+            context.save();
+            // 严格裁剪在输入框上边界以内，避免堆积模糊与描边渗入输入框内部。
             context.beginPath();
-            context.moveTo(0, height + 4);
-            context.lineTo(0, height - smooth[0]);
-            for (let x = 1; x < width; x += 2) context.lineTo(x, height - smooth[x]);
-            context.lineTo(width, height - smooth[width - 1]);
-            context.lineTo(width, height + 4);
+            context.rect(geom.pileLeft - 2, 0, pWidth + 4, geom.pileBaseY + 1);
+            context.clip();
+
+            context.beginPath();
+            context.moveTo(geom.pileLeft, geom.pileBaseY + 4);
+            context.lineTo(geom.pileLeft, geom.pileBaseY - smooth[0]);
+            for (let x = 1; x < pWidth; x += 2) context.lineTo(geom.pileLeft + x, geom.pileBaseY - smooth[x]);
+            context.lineTo(geom.pileLeft + pWidth, geom.pileBaseY - smooth[pWidth - 1]);
+            context.lineTo(geom.pileLeft + pWidth, geom.pileBaseY + 4);
             context.closePath();
 
-            const gradient = context.createLinearGradient(0, height - clampedPile - 4, 0, height);
+            const gradient = context.createLinearGradient(0, geom.pileBaseY - clampedPile - 4, 0, geom.pileBaseY);
             gradient.addColorStop(0, palette.pileTop);
             gradient.addColorStop(1, palette.pileBottom);
             context.save();
@@ -776,21 +1025,21 @@ export function ComposerEffectCanvas({ theme, density, pileHeight, className }: 
             context.restore();
 
             context.beginPath();
-            context.moveTo(0, height - smooth[0]);
-            for (let x = 1; x < width; x += 2) context.lineTo(x, height - smooth[x]);
-            context.lineTo(width - 1, height - smooth[width - 1]);
+            context.moveTo(geom.pileLeft, geom.pileBaseY - smooth[0]);
+            for (let x = 1; x < pWidth; x += 2) context.lineTo(geom.pileLeft + x, geom.pileBaseY - smooth[x]);
+            context.lineTo(geom.pileLeft + pWidth - 1, geom.pileBaseY - smooth[pWidth - 1]);
             context.strokeStyle = palette.edge;
             context.lineWidth = theme === "snow" ? 1.3 : 1;
             context.stroke();
 
             if (specks.length > 0) {
                 for (const s of specks) {
-                    const sx = Math.max(0, Math.min(width - 1, Math.floor(s.xRatio * width)));
+                    const sx = Math.max(0, Math.min(pWidth - 1, Math.floor(s.xRatio * pWidth)));
                     const localH = smooth[sx];
                     if (localH < 2.2) continue;
-                    const sy = height - localH * (0.2 + s.yOffset * 0.78);
+                    const sy = geom.pileBaseY - localH * (0.2 + s.yOffset * 0.78);
                     context.save();
-                    context.translate(sx, sy);
+                    context.translate(geom.pileLeft + sx, sy);
                     context.rotate(s.angle);
                     context.fillStyle = s.color;
                     context.globalAlpha = 0.88;
@@ -825,23 +1074,153 @@ export function ComposerEffectCanvas({ theme, density, pileHeight, className }: 
                     context.restore();
                 }
             }
+
+            context.restore();
         };
 
         const addToPile = (x: number, amount: number) => {
-            if (clampedPile <= 0 || amount <= 0) return;
-            const column = Math.max(0, Math.min(width - 1, Math.floor(x)));
+            if (clampedPile <= 0 || amount <= 0 || pile.length === 0) return;
+            const column = Math.max(0, Math.min(pile.length - 1, Math.floor(x - geom.pileLeft)));
             const reach = 6;
             for (let offset = -reach; offset <= reach; offset++) {
                 const index = column + offset;
-                if (index < 0 || index >= width) continue;
+                if (index < 0 || index >= pile.length) continue;
                 const falloff = 1 - Math.abs(offset) / (reach + 1);
                 pile[index] = Math.min(clampedPile, pile[index] + amount * falloff);
             }
         };
 
+        const updateCascadeParticle = (p: Particle, palette: Palette, time: number) => {
+            const sway = Math.sin(time * 0.001 + p.phase) * (theme === "snow" ? 0.16 : 0.34);
+            const midX = (geom.composerLeft + geom.composerRight) * 0.5;
+
+            if (p.stage === "top") {
+                p.y += p.vy;
+                p.x += p.vx + sway;
+                p.angle += p.spin;
+                const minSpawnX = geom.composerLeft - 24;
+                const maxSpawnX = geom.composerRight + 24;
+                if (p.x < minSpawnX) p.x = maxSpawnX - 2;
+                if (p.x > maxSpawnX) p.x = minSpawnX + 2;
+
+                const outsideLeft = p.x < geom.composerLeft + 3;
+                const outsideRight = p.x > geom.composerRight - 3;
+                if ((outsideLeft || outsideRight) && p.y >= geom.composerTop - 4) {
+                    p.stage = "composer-side";
+                    p.side = outsideLeft ? -1 : 1;
+                    p.vy = 0.75 + Math.random() * 0.7;
+                    p.vx = 0;
+                    return;
+                }
+
+                const floorY = clampedPile > 0 ? geom.pileBaseY - localPileAt(p.x) : geom.pileBaseY + 10;
+                if (p.y >= floorY) {
+                    addToPile(p.x, theme === "snow" ? p.size * 0.16 : 0.12);
+                    const edgeRatio = (p.x - geom.composerLeft) / Math.max(1, geom.pileWidth);
+                    const inEdgeZone = edgeRatio <= 0.32 || edgeRatio >= 0.68;
+                    if (inEdgeZone || Math.random() < 0.25) {
+                        p.stage = "top-slide";
+                        p.side = p.x < midX ? -1 : 1;
+                        p.y = geom.composerTop - localPileAt(p.x) - p.size * 0.45;
+                        p.vx = 0;
+                        p.vy = 0;
+                    } else {
+                        Object.assign(p, spawnTopParticle(palette, true));
+                    }
+                }
+                return;
+            }
+
+            if (p.stage === "top-slide") {
+                p.x += p.side * (0.95 + p.flowSpeed * 0.55);
+                const targetY = geom.composerTop - localPileAt(p.x) - p.size * 0.45;
+                p.y += (targetY - p.y) * 0.32;
+                p.angle += p.spin * 1.4;
+                if ((p.side === -1 && p.x <= geom.composerLeft - 3) || (p.side === 1 && p.x >= geom.composerRight + 3)) {
+                    p.stage = "composer-side";
+                    p.vx = p.side * (0.3 + Math.random() * 0.35);
+                    p.vy = 0.5 + Math.random() * 0.4;
+                }
+                return;
+            }
+
+            if (p.stage === "composer-side") {
+                const targetX =
+                    p.side === -1
+                        ? geom.composerLeft - (5 + p.laneOffset * 0.7)
+                        : geom.composerRight + (5 + p.laneOffset * 0.7);
+                p.vx *= 0.92;
+                p.x += p.vx + (targetX - p.x) * 0.08 + sway * 0.65;
+                if (p.side === -1) p.x = Math.min(geom.composerLeft - 3, Math.max(3, p.x));
+                else p.x = Math.max(geom.composerRight + 3, Math.min(geom.width - 3, p.x));
+
+                p.vy = Math.min(1.45, Math.max(0.75, p.vy + 0.018));
+                p.y += p.vy;
+                p.angle += p.spin;
+
+                if (p.y >= geom.composerBottom + 5) {
+                    const shelfGap =
+                        p.side === -1 ? geom.composerLeft - geom.lowerLeft : geom.lowerRight - geom.composerRight;
+                    if (geom.hasLower && shelfGap > 16) {
+                        p.stage = "shelf";
+                        p.vx = p.side * (1.05 + p.flowSpeed * 0.85);
+                        p.vy = 0;
+                    } else {
+                        p.stage = "flank";
+                        p.vx = 0;
+                        p.vy = 0.6 + Math.random() * 0.75;
+                    }
+                }
+                return;
+            }
+
+            if (p.stage === "shelf") {
+                const speed = 1.05 + p.flowSpeed * 0.85;
+                p.x += p.side * speed;
+                const minY = geom.composerBottom + 3;
+                const maxY = Math.max(minY, geom.lowerTop - 3);
+                const targetY = Math.min(maxY, Math.max(minY, geom.lowerTop - (5 + p.laneOffset * 0.45)));
+                p.y += (targetY - p.y) * 0.14 + Math.sin(time * 0.002 + p.phase) * 0.22;
+                p.y = Math.min(maxY, Math.max(minY, p.y));
+                p.angle += p.spin * 1.5;
+
+                if ((p.side === -1 && p.x <= geom.lowerLeft - 4) || (p.side === 1 && p.x >= geom.lowerRight + 4)) {
+                    p.stage = "flank";
+                    p.vx = p.side * (0.25 + Math.random() * 0.3);
+                    p.vy = 0.6 + Math.random() * 0.75;
+                }
+                return;
+            }
+
+            // flank：沿功能卡片与下方作品区外侧通道向下轻盈飘落并淡出。
+            const availMargin = p.side === -1 ? geom.lowerLeft : geom.width - geom.lowerRight;
+            const spread = Math.min(54, Math.max(10, availMargin - 6));
+            const startY = geom.hasLower ? geom.lowerTop : geom.composerBottom;
+            const fallProgress = Math.min(1, Math.max(0, (p.y - startY) / 360));
+            const laneDist = 5 + Math.min(spread - 5, p.laneOffset * (0.55 + fallProgress * 1.45));
+            const targetX = p.side === -1 ? geom.lowerLeft - laneDist : geom.lowerRight + laneDist;
+
+            p.vx *= 0.94;
+            p.x += p.vx + (targetX - p.x) * 0.05 + sway * 1.1;
+            if (availMargin >= 10) {
+                if (p.side === -1) p.x = Math.min(geom.lowerLeft - 4, Math.max(3, p.x));
+                else p.x = Math.max(geom.lowerRight + 4, Math.min(geom.width - 3, p.x));
+            } else {
+                p.x = Math.min(geom.width - 3, Math.max(3, p.x));
+            }
+
+            p.vy = Math.min(1.35, Math.max(0.6, p.vy + 0.004));
+            p.y += p.vy;
+            p.angle += p.spin;
+
+            if (p.y > geom.height + 12) {
+                Object.assign(p, spawnTopParticle(palette, true));
+            }
+        };
+
         const draw = (time: number) => {
             const palette = readPalette(theme);
-            context.clearRect(0, 0, width, height);
+            context.clearRect(0, 0, geom.width, geom.height);
 
             if (!reduced && !document.hidden) {
                 if (theme === "firecracker") {
@@ -853,16 +1232,19 @@ export function ComposerEffectCanvas({ theme, density, pileHeight, className }: 
                 }
 
                 for (const p of particles) {
+                    if (geom.flowMode) {
+                        updateCascadeParticle(p, palette, time);
+                        continue;
+                    }
                     p.y += p.vy;
                     p.x += p.vx + Math.sin(time * 0.001 + p.phase) * (theme === "snow" ? 0.16 : 0.34);
                     p.angle += p.spin;
-                    if (p.x < -12) p.x = width + 6;
-                    if (p.x > width + 12) p.x = -6;
-                    const column = Math.max(0, Math.min(width - 1, Math.floor(p.x)));
-                    const floorY = clampedPile > 0 ? height - pile[column] : height + 10;
+                    if (p.x < -12) p.x = geom.width + 6;
+                    if (p.x > geom.width + 12) p.x = -6;
+                    const floorY = clampedPile > 0 ? geom.pileBaseY - localPileAt(p.x) : geom.height + 10;
                     if (p.y >= floorY) {
                         addToPile(p.x, theme === "snow" ? p.size * 0.16 : 0.12);
-                        Object.assign(p, makeAmbientParticle(theme, palette, width, height, true));
+                        Object.assign(p, spawnTopParticle(palette, true));
                     }
                 }
 
@@ -876,14 +1258,14 @@ export function ComposerEffectCanvas({ theme, density, pileHeight, className }: 
                     t.angle += t.spin;
                     const progress = t.life / t.maxLife;
                     t.alpha = Math.max(0, 1 - progress * progress);
-                    const column = Math.max(0, Math.min(width - 1, Math.floor(t.x)));
-                    const floorY = clampedPile > 0 ? height - pile[column] : height + 10;
-                    if (t.kind === "scrap" && t.y >= floorY) {
+                    const inPileSpan = t.x >= geom.pileLeft && t.x <= geom.pileLeft + pile.length;
+                    const floorY = clampedPile > 0 && inPileSpan ? geom.pileBaseY - localPileAt(t.x) : geom.pileBaseY + 10;
+                    if (t.kind === "scrap" && inPileSpan && t.y >= floorY) {
                         addToPile(t.x, 0.16);
                         transients.splice(i, 1);
                         continue;
                     }
-                    if (t.life >= t.maxLife || t.y > height + 14) {
+                    if (t.life >= t.maxLife || t.y > geom.pileBaseY + 14) {
                         transients.splice(i, 1);
                     }
                 }
@@ -910,10 +1292,21 @@ export function ComposerEffectCanvas({ theme, density, pileHeight, className }: 
             }
 
             for (const p of particles) {
-                const fadeIn = Math.min(1, Math.max(0, p.y / 14));
+                const fadeIn = p.stage === "top" ? Math.min(1, Math.max(0, p.y / 14)) : 1;
+                let fadeOut = 1;
+                if (geom.flowMode && p.stage === "flank") {
+                    const startY = geom.hasLower ? geom.lowerTop : geom.composerBottom;
+                    const fadeBand = Math.min(180, Math.max(40, (geom.height - startY) * 0.45));
+                    const fadeStart = geom.height - fadeBand;
+                    if (p.y > fadeStart) fadeOut = Math.max(0, 1 - (p.y - fadeStart) / fadeBand);
+                    const availMargin = p.side === -1 ? geom.lowerLeft : geom.width - geom.lowerRight;
+                    if (availMargin < 10) {
+                        fadeOut *= Math.max(0, 1 - (p.y - startY) / 120);
+                    }
+                }
                 const savedAlpha = p.alpha;
-                p.alpha = savedAlpha * fadeIn;
-                drawParticle(context, p);
+                p.alpha = savedAlpha * fadeIn * fadeOut;
+                if (p.alpha > 0.01) drawParticle(context, p);
                 p.alpha = savedAlpha;
             }
 
@@ -924,23 +1317,33 @@ export function ComposerEffectCanvas({ theme, density, pileHeight, className }: 
             if (!reduced) frame = requestAnimationFrame(draw);
         };
 
-        resize();
-        const observer = new ResizeObserver(resize);
-        observer.observe(host);
+        syncLayout();
+        const observer = new ResizeObserver(syncLayout);
+        if (cascade) {
+            // 级联模式只监听外层舞台和目标容器，避免修改 host.style.height 引发回调循环。
+            observer.observe(cascade.stageEl);
+            observer.observe(cascade.trayEl);
+            if (cascade.lowerEl) observer.observe(cascade.lowerEl);
+        } else {
+            observer.observe(host);
+        }
+        window.addEventListener("resize", syncLayout);
         if (reduced) draw(0);
         else frame = requestAnimationFrame(draw);
 
         return () => {
             cancelAnimationFrame(frame);
             observer.disconnect();
+            window.removeEventListener("resize", syncLayout);
         };
-    }, [theme, density, pileHeight]);
+    }, [theme, density, pileHeight, cascade]);
 
     return <canvas ref={canvasRef} className={className ?? "absolute inset-0 size-full"} aria-hidden="true" />;
 }
 
 /**
  * 创作对话框上方的氛围动效：受后台「界面管理 · 对话框上方动效」控制，
+ * 在首页自动扩展为沿输入框外沿滑落并顺着下方卡片两侧飘落的级联效果，
  * 开启时保留用户侧全局隐藏/显示按钮。
  */
 export function ComposerEffect() {
@@ -949,13 +1352,33 @@ export function ComposerEffect() {
     const theme = useSiteSettingsStore((state) => state.settings.composerEffectTheme);
     const density = useSiteSettingsStore((state) => state.settings.composerEffectDensity);
     const pileHeight = useSiteSettingsStore((state) => state.settings.composerEffectPileHeight);
+    const cascadeEnabled = useSiteSettingsStore((state) => state.settings.composerEffectCascadeEnabled);
     const [hidden, setHidden] = useState(false);
     const [ready, setReady] = useState(false);
+    const slotRef = useRef<HTMLDivElement>(null);
+    const [cascadeTargets, setCascadeTargets] = useState<ComposerEffectCascadeTargets | null>(null);
 
     useEffect(() => {
         setHidden(window.localStorage.getItem(STORAGE_KEY) === "1");
         setReady(true);
     }, []);
+
+    useEffect(() => {
+        if (!enabled || !ready || hidden || !cascadeEnabled) {
+            setCascadeTargets(null);
+            return;
+        }
+        const topSlotEl = slotRef.current;
+        if (!topSlotEl) return;
+        const stageEl = topSlotEl.closest<HTMLElement>("[data-composer-effect-stage='true']");
+        const trayEl = topSlotEl.parentElement?.querySelector<HTMLElement>("[data-composer-effect-tray='true']");
+        if (!stageEl || !trayEl) {
+            setCascadeTargets(null);
+            return;
+        }
+        const lowerEl = stageEl.querySelector<HTMLElement>("[data-composer-effect-lower='true']");
+        setCascadeTargets({ stageEl, topSlotEl, trayEl, lowerEl });
+    }, [enabled, ready, hidden, cascadeEnabled]);
 
     if (!enabled || !ready) return null;
 
@@ -983,22 +1406,47 @@ export function ComposerEffect() {
     }
 
     return (
-        <div
-            className="pointer-events-none relative z-10 h-[96px] w-full transition-transform duration-[220ms] ease-out group-focus-within:-translate-y-0.5 motion-reduce:transition-none"
-            aria-hidden={false}
-        >
-            <ComposerEffectCanvas theme={theme} density={density} pileHeight={pileHeight} />
-            <button
-                type="button"
-                className={`absolute top-1.5 right-1.5 z-10 ${toggleClass}`}
-                onClick={() => {
-                    window.localStorage.setItem(STORAGE_KEY, "1");
-                    setHidden(true);
-                }}
+        <>
+            <div
+                ref={slotRef}
+                className={
+                    cascadeTargets
+                        ? "pointer-events-none relative z-20 h-[96px] w-full"
+                        : "pointer-events-none relative z-10 h-[96px] w-full transition-transform duration-[220ms] ease-out group-focus-within:-translate-y-0.5 motion-reduce:transition-none"
+                }
+                aria-hidden={false}
             >
-                {translate(meta.hideKey)}
-                <X className="size-3" strokeWidth={2} aria-hidden="true" />
-            </button>
-        </div>
+                {cascadeTargets ? null : <ComposerEffectCanvas theme={theme} density={density} pileHeight={pileHeight} />}
+                <button
+                    type="button"
+                    className={`absolute top-1.5 right-1.5 z-20 ${toggleClass}`}
+                    onClick={() => {
+                        window.localStorage.setItem(STORAGE_KEY, "1");
+                        setHidden(true);
+                    }}
+                >
+                    {translate(meta.hideKey)}
+                    <X className="size-3" strokeWidth={2} aria-hidden="true" />
+                </button>
+            </div>
+            {cascadeTargets
+                ? createPortal(
+                      <div
+                          className="pointer-events-none absolute inset-x-0 z-[15] overflow-hidden"
+                          style={{ top: 0, height: 96 }}
+                          aria-hidden="true"
+                      >
+                          <ComposerEffectCanvas
+                              theme={theme}
+                              density={density}
+                              pileHeight={pileHeight}
+                              cascade={cascadeTargets}
+                              className="block size-full"
+                          />
+                      </div>,
+                      cascadeTargets.stageEl,
+                  )
+                : null}
+        </>
     );
 }

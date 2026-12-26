@@ -1,6 +1,6 @@
 "use client";
 
-import type { AgentTimelineItem } from "@/features/canvas/api/agent";
+import type { AgentTimelineItem } from "@/services/api/canvas-agent";
 import { useTranslation } from "@/features/locale/use-translation";
 import {
     AgentQuestionEchoView,

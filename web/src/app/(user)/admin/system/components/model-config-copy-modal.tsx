@@ -8,7 +8,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 import { groupModelOptionsByChannel } from "@/features/settings/lib/model-picker-groups";
 import { compareModelOptions, createModelCapabilityOptions, modelOptionLabelWithRealName } from "@/features/settings/stores/use-config-store";
 import type { AiConfig } from "@/features/settings/stores/use-config-store";
-import type { ServerModelConfig } from "@/services/api/server";
+import type { ServerModelConfig } from "@/services/api/server-channels";
 
 import { canCopyModelConfig, copyableCustomSourceModels, planCustomConfigCopy } from "./model-config-copy";
 import type { CustomGroupField, CustomModelMode } from "./model-config-copy";

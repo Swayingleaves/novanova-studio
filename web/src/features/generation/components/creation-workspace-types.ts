@@ -1,9 +1,9 @@
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import type { ReactNode } from "react";
 
-import type { AgentAction, AgentTimelineItem } from "@/features/canvas/api/agent";
+import type { AgentAction, AgentTimelineItem } from "@/services/api/canvas-agent";
 import type { AgentActivityState, ThinkingBlockState } from "@/features/chat/types";
-import type { GenerationStyleOption, SkillOption, SkillType } from "@/services/api/server";
+import type { GenerationStyleOption, SkillOption, SkillType } from "@/services/api/server-content";
 import type { PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
 import type { CreationMode } from "@/features/generation/lib/creation-mode-preference";
 import type { CreationComposerModuleKey } from "@/services/api/creation-composer-config";

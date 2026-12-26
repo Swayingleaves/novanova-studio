@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 import { Button, Tag } from "antd";
 import { Copy } from "lucide-react";
 
-import { formatPromptDate, type Prompt } from "../api/prompts";
+import { formatPromptDate, type Prompt } from "../../../services/api/prompts";
 import { PromptCover } from "./prompt-cover";
 import { createPromptExcerpt } from "../lib/prompt-query";
 

@@ -1,19 +1,33 @@
 export const viralCloneModes = [
-    { key: "singleShot", name: "短视频一镜复刻", group: "core", badge: "推荐", summary: "15 秒内单镜高效复刻动作与运镜" },
-    { key: "multiShot", name: "多镜头全片复刻", group: "core", badge: "长片", summary: "自动分镜切点→逐镜生成→自动合片" },
+    { key: "singleShot", name: "短视频一键复刻", group: "core", badge: "推荐", summary: "自动识别单/多镜头切点，智能匹配直出或首帧精控" },
     { key: "characterSwap", name: "人物换角复刻", group: "core", badge: "换角", summary: "保持场景姿态，精准替换出镜人物" },
     { key: "productPromo", name: "商品带货复刻", group: "scenario", badge: "带货", summary: "联动商品库，复刻爆款种草演示" },
     { key: "talkingHead", name: "口播数字人复刻", group: "scenario", badge: "口播", summary: "复刻口播神态手势并支持改写台词" },
 ] as const;
 
-export type ViralCloneKey = (typeof viralCloneModes)[number]["key"];
+export type ViralCloneKey = (typeof viralCloneModes)[number]["key"] | "multiShot";
 
 export const viralCloneGroups = [
-    { name: "核心复刻", keys: ["singleShot", "multiShot", "characterSwap"] as ViralCloneKey[] },
+    { name: "核心复刻", keys: ["singleShot", "characterSwap"] as ViralCloneKey[] },
     { name: "专项场景", keys: ["productPromo", "talkingHead"] as ViralCloneKey[] },
 ] as const;
 
 export type AudioStrategy = "native" | "keepSource" | "mute";
+
+/** 统一主工作台业务场景预设（取消人工单/多镜入口，交由智能路由自动判定）。 */
+export const viralCloneScenarioPresets = [
+    { key: "singleShot", label: "通用复刻", badge: "通用", summary: "智能识别单/多镜头，自动匹配直出或精控" },
+    { key: "characterSwap", label: "人物换角", badge: "换角", summary: "保持场景姿态，精准替换出镜人物" },
+    { key: "productPromo", label: "商品带货", badge: "带货", summary: "联动商品库，复刻爆款种草演示" },
+    { key: "talkingHead", label: "口播复刻", badge: "口播", summary: "复刻口播神态手势并支持改写台词" },
+] as const;
+
+export function normalizeScenarioToolKey(mode?: string | null): ViralCloneKey {
+    if (mode === "characterSwap" || mode === "productPromo" || mode === "talkingHead") {
+        return mode;
+    }
+    return "singleShot";
+}
 
 export type CloneMode = "direct" | "storyboard";
 
@@ -22,13 +36,25 @@ export const CLONE_MODE_OPTIONS: Array<{ value: CloneMode; label: string; hint: 
     { value: "storyboard", label: "首帧精控", hint: "先拆解脚本并生成替换首帧图，再逐镜生成视频并合片" },
 ];
 
+export type RoutePreference = "auto" | CloneMode;
+
+export const ROUTE_PREFERENCE_OPTIONS: Array<{ value: RoutePreference; label: string; hint: string }> = [
+    { value: "auto", label: "智能路由（推荐）", hint: "单镜且支持全能参考时走直出，多镜或超上限自动走首帧精控" },
+    ...CLONE_MODE_OPTIONS,
+];
+
 export function defaultCloneModeForTool(toolKey: ViralCloneKey): CloneMode {
     return toolKey === "singleShot" ? "direct" : "storyboard";
 }
 
 export const DEFAULT_MAX_SHOT_DURATION_SECONDS = 15;
-export const MAX_SHOT_DURATION_OPTIONS = [5, 10, 15, 30, 45] as const;
-export type MaxShotDurationSeconds = (typeof MAX_SHOT_DURATION_OPTIONS)[number];
+
+export type SegmentStrategy = "auto" | "cut";
+
+export const SEGMENT_STRATEGY_OPTIONS: Array<{ value: SegmentStrategy; label: string; hint: string }> = [
+    { value: "auto", label: "智能防膨胀合并（推荐）", hint: "按条计费合并为最少段数；按秒/Token 计费自动合并低于模型最小时长的短镜，防止总时长膨胀和重复扣费" },
+    { value: "cut", label: "按转场精细逐镜（画质优先）", hint: "保留原视频真实转场切点逐镜独立生成；若短镜低于模型最小时长，总生成时长会高于原片" },
+];
 
 export const AUDIO_STRATEGY_OPTIONS: Array<{ value: AudioStrategy; label: string; hint: string }> = [
     { value: "native", label: "模型原生配音", hint: "由视频模型按台词与氛围生成声音" },
@@ -66,11 +92,16 @@ const BUILTIN_TEMPLATE_KEYS: Record<ViralCloneKey, readonly string[]> = {
     talkingHead: ["knowledgeShare", "emotionalHook"],
 };
 
+const MERGED_MULTI_SHOT_TEMPLATES = new Set(["storyline", "fastCut", "vlog"]);
+
 /**
  * 若内置模板尚未配置自定义封面，则返回站内预设示意图地址。
  */
 export function resolveBuiltinTemplateCover(toolKey: ViralCloneKey, templateKey: string, coverUrl?: string): string {
     if (coverUrl && coverUrl.trim()) return coverUrl;
+    if (toolKey === "singleShot" && MERGED_MULTI_SHOT_TEMPLATES.has(templateKey)) {
+        return `/viral-clone/templates/multiShot-${templateKey}.webp`;
+    }
     if (BUILTIN_TEMPLATE_KEYS[toolKey]?.includes(templateKey)) {
         return `/viral-clone/templates/${toolKey}-${templateKey}.webp`;
     }

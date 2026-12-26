@@ -1,5 +1,6 @@
 package com.novanovastudio.agent;
 
+import com.novanovastudio.service.ProjectAssetService;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -54,6 +55,9 @@ class AbstractTaskProfileTest {
     @Mock
     private PersistenceService persistenceService;
 
+    @Mock
+    private ProjectAssetService projectAssetService;
+
     /** 执行注册表 */
     @Mock
     private AgentExecutionRegistry executionRegistry;
@@ -87,7 +91,7 @@ class AbstractTaskProfileTest {
         executionOrder = new ArrayList<>();
         properties = new NovanovaProperties();
         properties.replaceTimeoutSettings(properties.timeoutSettings().withAiTaskPollingIntervalSeconds(1));
-        profile = new TestTaskProfile(aiTaskService, persistenceService, executionRegistry, properties);
+        profile = new TestTaskProfile(aiTaskService, persistenceService, projectAssetService, executionRegistry, properties);
         org.mockito.Mockito.lenient().when(executionRegistry.registerTaskAndPersist(anyString(), any(AgentExecutionRegistry.AgentTaskRegistration.class)))
                 .thenReturn(Mono.just(false));
         // 默认没有外部任务事件，等待链路回退到轮询
@@ -101,7 +105,7 @@ class AbstractTaskProfileTest {
     @SuppressWarnings("unchecked")
     void shouldSavePendingAndForwardImageResolutionBeforeFirstPoll() {
         AtomicReference<AiTaskDtos.CreateAiTaskRequest> taskRequestRef = new AtomicReference<>();
-        when(persistenceService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
+        when(projectAssetService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
                 .thenAnswer(invocation -> Mono.defer(() -> {
                     JSONObject round = invocation.getArgument(4);
                     savedTitles.add(invocation.getArgument(3));
@@ -157,7 +161,7 @@ class AbstractTaskProfileTest {
     @Test
     @SuppressWarnings("unchecked")
     void shouldFinishImmediatelyWhenTaskEventReportsTerminalStatus() {
-        when(persistenceService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
+        when(projectAssetService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
                 .thenReturn(Mono.empty());
         AiTaskDtos.AiGenerationTaskResponse created = response("pending", 0, new JSONObject());
         when(aiTaskService.createTaskForUser(anyLong(), any(AiTaskDtos.CreateAiTaskRequest.class), any(Function.class)))
@@ -189,7 +193,7 @@ class AbstractTaskProfileTest {
     @Test
     @SuppressWarnings("unchecked")
     void shouldPersistStyleSnapshotsWithoutForwardingThemToProvider() {
-        when(persistenceService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
+        when(projectAssetService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
                 .thenAnswer(invocation -> {
                     savedRounds.add(JSON.parseObject(JSON.toJSONString(invocation.getArgument(4))));
                     return Mono.empty();
@@ -242,7 +246,7 @@ class AbstractTaskProfileTest {
                 .thenReturn(Mono.just(new PersistenceDtos.UploadedMediaResponse(
                         "image:cat-dog", "https://storage.example.com/cat-dog.png", 1024L,
                         "image/png", 100, 100, null, null)));
-        when(persistenceService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
+        when(projectAssetService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
                 .thenAnswer(invocation -> {
                     savedRounds.add(JSON.parseObject(JSON.toJSONString(invocation.getArgument(4))));
                     return Mono.empty();
@@ -279,8 +283,8 @@ class AbstractTaskProfileTest {
     @Test
     @SuppressWarnings("unchecked")
     void shouldUsePublicAttachmentUrlWithoutStorageKeyAsTaskReference() {
-        TestVideoProfile videoProfile = new TestVideoProfile(aiTaskService, persistenceService, executionRegistry, properties);
-        when(persistenceService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
+        TestVideoProfile videoProfile = new TestVideoProfile(aiTaskService, persistenceService, projectAssetService, executionRegistry, properties);
+        when(projectAssetService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
                 .thenAnswer(invocation -> Mono.defer(() -> {
                     JSONObject round = invocation.getArgument(4);
                     savedRounds.add(JSON.parseObject(JSON.toJSONString(round)));
@@ -321,7 +325,7 @@ class AbstractTaskProfileTest {
      */
     @Test
     void shouldRejectUploadedImageWhenVideoModelLacksImageToVideoCapability() {
-        TestVideoProfile videoProfile = new TestVideoProfile(aiTaskService, persistenceService, executionRegistry, properties);
+        TestVideoProfile videoProfile = new TestVideoProfile(aiTaskService, persistenceService, projectAssetService, executionRegistry, properties);
         when(persistenceService.getMediaInfoForUser(7L, "image:cat-dog"))
                 .thenReturn(Mono.just(new PersistenceDtos.UploadedMediaResponse(
                         "image:cat-dog", "https://storage.example.com/cat-dog.png", 1024L,
@@ -352,7 +356,7 @@ class AbstractTaskProfileTest {
     @SuppressWarnings("unchecked")
     void shouldClassifyLegacyVideoReferencesByMimeType() {
         AtomicReference<AiTaskDtos.CreateAiTaskRequest> taskRequestRef = new AtomicReference<>();
-        when(persistenceService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
+        when(projectAssetService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
                 .thenReturn(Mono.empty());
         AiTaskDtos.AiGenerationTaskResponse created = response("success", 100, successfulResultData());
         when(aiTaskService.createTaskForUser(anyLong(), any(AiTaskDtos.CreateAiTaskRequest.class), any(Function.class)))
@@ -364,7 +368,7 @@ class AbstractTaskProfileTest {
         when(aiTaskService.getTaskForUser(7L, "task-1"))
                 .thenReturn(Mono.just(response("success", 100, successfulResultData())));
 
-        ToolResult result = new TestVideoProfile(aiTaskService, persistenceService, executionRegistry, properties)
+        ToolResult result = new TestVideoProfile(aiTaskService, persistenceService, projectAssetService, executionRegistry, properties)
                 .executeTool(7L, "edit_video",
                         Map.of("prompt", "参考图片和视频生成新视频", "model", "video-model",
                                 "videoGenerationMode", "reference-to-video",
@@ -387,7 +391,7 @@ class AbstractTaskProfileTest {
      */
     @Test
     void shouldRejectLegacyReferenceWithUnknownMimeType() {
-        ToolResult result = new TestVideoProfile(aiTaskService, persistenceService, executionRegistry, properties)
+        ToolResult result = new TestVideoProfile(aiTaskService, persistenceService, projectAssetService, executionRegistry, properties)
                 .executeTool(7L, "edit_video",
                         Map.of("prompt", "使用历史参考生成视频", "model", "video-model",
                                 "videoGenerationMode", "reference-to-video",
@@ -407,7 +411,7 @@ class AbstractTaskProfileTest {
     @Test
     void shouldKeepOriginalAndGenerationPromptsWhenCanceledBeforeTaskCreation() {
         when(executionRegistry.isCancelRequested("session-1")).thenReturn(true);
-        when(persistenceService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
+        when(projectAssetService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
                 .thenAnswer(invocation -> {
                     savedTitles.add(invocation.getArgument(3));
                     savedRounds.add(JSON.parseObject(JSON.toJSONString(invocation.getArgument(4))));
@@ -455,7 +459,7 @@ class AbstractTaskProfileTest {
         properties.replaceTimeoutSettings(properties.timeoutSettings().withAiTaskPollingIntervalSeconds(1));
         properties.replaceTimeoutSettings(new NovanovaProperties.RuntimeTimeouts(
                 60, 600, 600, 600, 1, 1, 1800, 120_000, 1, 5));
-        when(persistenceService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
+        when(projectAssetService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
                 .thenAnswer(invocation -> Mono.defer(() -> {
                     JSONObject round = invocation.getArgument(4);
                     savedRounds.add(JSON.parseObject(JSON.toJSONString(round)));
@@ -552,8 +556,9 @@ class AbstractTaskProfileTest {
          * @param properties NovanovaProperties 服务配置
          */
         private TestTaskProfile(AiTaskService aiTaskService, PersistenceService persistenceService,
+                                ProjectAssetService projectAssetService,
                                 AgentExecutionRegistry executionRegistry, NovanovaProperties properties) {
-            super(aiTaskService, persistenceService, executionRegistry, properties);
+            super(aiTaskService, persistenceService, projectAssetService, executionRegistry, properties);
         }
 
         /**
@@ -621,8 +626,9 @@ class AbstractTaskProfileTest {
          * @param properties NovanovaProperties 服务配置
          */
         private TestVideoProfile(AiTaskService aiTaskService, PersistenceService persistenceService,
+                                 ProjectAssetService projectAssetService,
                                  AgentExecutionRegistry executionRegistry, NovanovaProperties properties) {
-            super(aiTaskService, persistenceService, executionRegistry, properties);
+            super(aiTaskService, persistenceService, projectAssetService, executionRegistry, properties);
         }
 
         /**

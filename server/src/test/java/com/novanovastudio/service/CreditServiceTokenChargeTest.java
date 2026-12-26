@@ -41,7 +41,8 @@ class CreditServiceTokenChargeTest {
         creditRepository = mock(CreditRepository.class);
         creditGrantService = mock(CreditGrantService.class);
         PersistenceService persistenceService = mock(PersistenceService.class);
-        when(persistenceService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of()));
+        ChannelModelConfigService channelModelConfigService = mock(ChannelModelConfigService.class);
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of()));
         CurrentUserProvider currentUserProvider = mock(CurrentUserProvider.class);
         MediaAccessService mediaAccessService = mock(MediaAccessService.class);
         TransactionalOperator txOp = mock(TransactionalOperator.class);
@@ -51,6 +52,7 @@ class CreditServiceTokenChargeTest {
                 creditRepository,
                 creditGrantService,
                 persistenceService,
+                channelModelConfigService,
                 currentUserProvider,
                 txOp,
                 TeamTestSupport.taskScope(),

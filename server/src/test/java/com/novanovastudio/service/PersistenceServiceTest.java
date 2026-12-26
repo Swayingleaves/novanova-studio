@@ -86,6 +86,15 @@ class PersistenceServiceTest {
     /** 待测试服务 */
     private PersistenceService service;
 
+    /** 渠道与模型配置服务 */
+    private ChannelModelConfigService channelModelConfigService;
+
+    /** 对象存储配置服务 */
+    private ObjectStorageConfigService objectStorageConfigService;
+
+    /** 项目资产与生成记录服务 */
+    private ProjectAssetService projectAssetService;
+
     /** 团队资源偏好仓储 */
     private TeamRepository teamRepository;
 
@@ -103,8 +112,8 @@ class PersistenceServiceTest {
     /** 创建不访问数据库的测试签名服务。 */
     private com.novanovastudio.storage.MediaAccessService mediaAccess() {
         @SuppressWarnings("unchecked")
-        org.springframework.beans.factory.ObjectProvider<PersistenceService> provider = org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
-        org.mockito.Mockito.lenient().when(provider.getObject()).thenAnswer(call -> service);
+        org.springframework.beans.factory.ObjectProvider<ObjectStorageConfigService> provider = org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
+        org.mockito.Mockito.lenient().when(provider.getObject()).thenAnswer(call -> objectStorageConfigService);
         return new com.novanovastudio.storage.MediaAccessService(provider, objectStorageService, new NovanovaProperties());
     }
 
@@ -119,7 +128,12 @@ class PersistenceServiceTest {
         org.mockito.Mockito.lenient().when(repository.findProjectData(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
                 .thenReturn(Mono.empty());
         teamRepository = com.novanovastudio.TeamTestSupport.teamRepository();
-        service = new PersistenceService(repository, sharedMediaAccess(), teamRepository, com.novanovastudio.TeamTestSupport.storageBilling(), aiTaskRepository, agentActivityService, aiHttpClient, mediaAccess(), currentUserProvider, properties, objectStorageService, modelTaskExecutionDispatcher);
+        var sharedMedia = sharedMediaAccess();
+        var mediaAccessService = mediaAccess();
+        objectStorageConfigService = new ObjectStorageConfigService(repository, teamRepository, mediaAccessService, properties, objectStorageService);
+        channelModelConfigService = new ChannelModelConfigService(repository, teamRepository, aiTaskRepository, aiHttpClient, properties, modelTaskExecutionDispatcher);
+        service = new PersistenceService(repository, sharedMedia, com.novanovastudio.TeamTestSupport.storageBilling(), aiHttpClient, mediaAccessService, currentUserProvider, properties, objectStorageService, objectStorageConfigService);
+        projectAssetService = new ProjectAssetService(repository, sharedMedia, agentActivityService, mediaAccessService, currentUserProvider, service);
         org.mockito.Mockito.lenient().when(modelTaskExecutionDispatcher.refresh(org.mockito.ArgumentMatchers.anyString())).thenReturn(Mono.empty());
     }
 
@@ -158,13 +172,13 @@ class PersistenceServiceTest {
         when(teamRepository.listPreferences(101L)).thenAnswer(invocation -> savedPreference.get() == null ? Flux.empty()
                 : Flux.just(JSONObject.of("resourceType", "model", "resourceId", "model-1", "enabled", true, "isDefault", true)));
 
-        Assertions.assertFalse(service.listModelConfigs()
+        Assertions.assertFalse(channelModelConfigService.listModelConfigs()
                 .contextWrite(context -> new TeamScope(101, "administrator").apply(context)).block().getFirst().defaultModel());
-        service.setDefaultModel(new PersistenceDtos.SetDefaultModelRequest("model-1", modelType))
+        channelModelConfigService.setDefaultModel(new PersistenceDtos.SetDefaultModelRequest("model-1", modelType))
                 .contextWrite(context -> new TeamScope(101, "administrator").apply(context)).block();
 
         for (int reload = 0; reload < 2; reload++) {
-            List<PersistenceDtos.ModelConfig> configurations = service.listModelConfigs()
+            List<PersistenceDtos.ModelConfig> configurations = channelModelConfigService.listModelConfigs()
                     .contextWrite(context -> new TeamScope(101, "administrator").apply(context)).block();
             Assertions.assertEquals(1, configurations.size());
             Assertions.assertTrue(configurations.getFirst().defaultModel());
@@ -186,7 +200,7 @@ class PersistenceServiceTest {
                 JSONObject.of("resourceType", "model", "resourceId", "selected-model", "enabled", true, "isDefault", true),
                 JSONObject.of("resourceType", "objectStorage", "resourceId", "previous-model", "enabled", true, "isDefault", true)));
 
-        List<PersistenceDtos.ModelConfig> configurations = service.listModelConfigs()
+        List<PersistenceDtos.ModelConfig> configurations = channelModelConfigService.listModelConfigs()
                 .contextWrite(context -> new TeamScope(101, "administrator").apply(context)).block();
 
         Assertions.assertEquals(List.of("selected-model", "previous-model"), configurations.stream().map(PersistenceDtos.ModelConfig::id).toList());
@@ -199,7 +213,7 @@ class PersistenceServiceTest {
     void shouldLeaveTeamDefaultEmptyWithoutPreference() {
         when(repository.listPlatformAiModelConfigs()).thenReturn(Flux.just(modelConfiguration("model-1", "text", 101L, true)));
 
-        List<PersistenceDtos.ModelConfig> configurations = service.listModelConfigs()
+        List<PersistenceDtos.ModelConfig> configurations = channelModelConfigService.listModelConfigs()
                 .contextWrite(context -> new TeamScope(101, "administrator").apply(context)).block();
 
         Assertions.assertFalse(configurations.getFirst().defaultModel());
@@ -215,7 +229,7 @@ class PersistenceServiceTest {
             when(teamRepository.listPreferences(teamId)).thenReturn(Flux.just(JSONObject.of(
                     "resourceType", "model", "resourceId", "team-" + teamId + "-model", "enabled", true, "isDefault", true)));
 
-            List<PersistenceDtos.ModelConfig> configurations = service.listModelConfigs()
+            List<PersistenceDtos.ModelConfig> configurations = channelModelConfigService.listModelConfigs()
                     .contextWrite(context -> new TeamScope(teamId, "administrator").apply(context)).block();
 
             Assertions.assertEquals(List.of("team-" + teamId + "-model"), configurations.stream().map(PersistenceDtos.ModelConfig::id).toList());
@@ -231,7 +245,7 @@ class PersistenceServiceTest {
                 modelConfiguration("default-model", "text", 0L, true),
                 modelConfiguration("other-model", "text", 0L, false)));
 
-        List<PersistenceDtos.ModelConfig> configurations = service.listModelConfigs().block();
+        List<PersistenceDtos.ModelConfig> configurations = channelModelConfigService.listModelConfigs().block();
 
         Assertions.assertTrue(configurations.getFirst().defaultModel());
         Assertions.assertFalse(configurations.getLast().defaultModel());
@@ -261,7 +275,7 @@ class PersistenceServiceTest {
     @Test
     void shouldRejectUpdatingGrantedPlatformChannelBeforeReadingSecrets() {
         var request = new PersistenceDtos.ChannelMutationRequest("platform-channel", "平台渠道", "https://example.com", "", "openai", List.of("model"), 0);
-        reactor.test.StepVerifier.create(service.updateChannel(request)
+        reactor.test.StepVerifier.create(channelModelConfigService.updateChannel(request)
                 .contextWrite(context -> new com.novanovastudio.security.TeamScope(101, "administrator").apply(context)))
                 .expectErrorMatches(error -> error instanceof BusinessException && error.getMessage().contains("只读"))
                 .verify();
@@ -280,7 +294,7 @@ class PersistenceServiceTest {
         when(aiHttpClient.fetchChannelModelList(request.baseUrl(), request.apiKey(), request.apiFormat()))
                 .thenReturn(Mono.just(expected));
 
-        AiHttpClient.ChannelModelsResult result = service.refreshChannelModels(request).block();
+        AiHttpClient.ChannelModelsResult result = channelModelConfigService.refreshChannelModels(request).block();
 
         Assertions.assertEquals(expected, result);
         verify(aiHttpClient).fetchChannelModelList(request.baseUrl(), request.apiKey(), request.apiFormat());
@@ -300,7 +314,7 @@ class PersistenceServiceTest {
         when(currentUserProvider.currentUserId()).thenReturn(Mono.just(9L));
         when(repository.insertProjectIfAbsent(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.just(1L));
 
-        Long revision = service.saveProjectWithRevision(project).block();
+        Long revision = projectAssetService.saveProjectWithRevision(project).block();
 
         Assertions.assertEquals(1L, revision);
         ArgumentCaptor<PersistenceRecords.SnapshotRecord> captor = ArgumentCaptor.forClass(PersistenceRecords.SnapshotRecord.class);
@@ -326,7 +340,7 @@ class PersistenceServiceTest {
         when(repository.updateProjectWithRevision(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(2L)))
                 .thenReturn(Mono.just(3L));
 
-        Long updatedRevision = service.saveProjectWithRevision(project).block();
+        Long updatedRevision = projectAssetService.saveProjectWithRevision(project).block();
         Assertions.assertEquals(3L, updatedRevision);
 
         identity.put("revision", 1L);
@@ -336,7 +350,7 @@ class PersistenceServiceTest {
                 .thenReturn(Mono.just(new PersistenceRepository.ProjectState(1, 3L)));
 
         BusinessException exception = Assertions.assertThrows(BusinessException.class,
-                () -> service.saveProjectWithRevision(project).block());
+                () -> projectAssetService.saveProjectWithRevision(project).block());
         Assertions.assertEquals(com.novanovastudio.common.ErrorCode.DATA_CONFLICT, exception.getCode());
     }
 
@@ -358,7 +372,7 @@ class PersistenceServiceTest {
                 .thenReturn(Mono.just(new PersistenceRepository.ProjectState(0, 1L)));
 
         BusinessException exception = Assertions.assertThrows(BusinessException.class,
-                () -> service.saveProjectWithRevision(project).block());
+                () -> projectAssetService.saveProjectWithRevision(project).block());
         Assertions.assertEquals(com.novanovastudio.common.ErrorCode.RESOURCE_NOT_FOUND, exception.getCode());
     }
 
@@ -367,7 +381,7 @@ class PersistenceServiceTest {
      */
     @Test
     void shouldRejectBlankGenerationLogTitle() {
-        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> service.renameGenerationLogTitle("conversation-1", "   ").block());
+        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> projectAssetService.renameGenerationLogTitle("conversation-1", "   ").block());
 
         Assertions.assertTrue(exception.getMessage().contains("标题不能为空"));
     }
@@ -377,7 +391,7 @@ class PersistenceServiceTest {
      */
     @Test
     void shouldRejectTooLongGenerationLogTitle() {
-        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> service.renameGenerationLogTitle("conversation-1", "a".repeat(101)).block());
+        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> projectAssetService.renameGenerationLogTitle("conversation-1", "a".repeat(101)).block());
 
         Assertions.assertTrue(exception.getMessage().contains("标题不能超过100个字符"));
     }
@@ -390,7 +404,7 @@ class PersistenceServiceTest {
         when(currentUserProvider.currentUserId()).thenReturn(Mono.just(9L));
         when(repository.renameGenerationLogTitle(9L, "conversation-1", "新的标题")).thenReturn(Mono.just(1L));
 
-        service.renameGenerationLogTitle("conversation-1", "  新的标题  ").block();
+        projectAssetService.renameGenerationLogTitle("conversation-1", "  新的标题  ").block();
 
         verify(repository).renameGenerationLogTitle(9L, "conversation-1", "新的标题");
     }
@@ -411,7 +425,7 @@ class PersistenceServiceTest {
                 org.mockito.ArgumentMatchers.eq("text/plain;charset=utf-8")))
                 .thenReturn("https://cos.example.com/object-storage-test.txt");
 
-        PersistenceDtos.ObjectStorageFile result = service.testObjectStorage(config).block();
+        PersistenceDtos.ObjectStorageFile result = objectStorageConfigService.testObjectStorage(config).block();
 
         Assertions.assertNotNull(result);
         Assertions.assertEquals("https://cos.example.com/object-storage-test.txt", result.url());
@@ -446,7 +460,7 @@ class PersistenceServiceTest {
                 org.mockito.ArgumentMatchers.any()))
                 .thenReturn("https://demo-bucket.oss-cn-hangzhou.aliyuncs.com/novanova-studio/files/test.txt?x-oss-signature=sig");
 
-        PersistenceService spyService = org.mockito.Mockito.spy(service);
+        ObjectStorageConfigService spyService = org.mockito.Mockito.spy(objectStorageConfigService);
         org.mockito.Mockito.doReturn(200).when(spyService).httpStatus(
                 org.mockito.ArgumentMatchers.contains("x-oss-signature=sig"), org.mockito.ArgumentMatchers.eq("GET"));
         org.mockito.Mockito.doReturn(403).when(spyService).httpStatus(
@@ -487,7 +501,7 @@ class PersistenceServiceTest {
                 org.mockito.ArgumentMatchers.any()))
                 .thenReturn("https://demo-bucket.oss-cn-hangzhou.aliyuncs.com/novanova-studio/files/test.txt?x-oss-signature=sig");
 
-        PersistenceService spyService = org.mockito.Mockito.spy(service);
+        ObjectStorageConfigService spyService = org.mockito.Mockito.spy(objectStorageConfigService);
         org.mockito.Mockito.doReturn(403).when(spyService).httpStatus(
                 org.mockito.ArgumentMatchers.contains("x-oss-signature=sig"), org.mockito.ArgumentMatchers.eq("GET"));
 
@@ -505,7 +519,7 @@ class PersistenceServiceTest {
         when(currentUserProvider.currentUserId()).thenReturn(Mono.just(9L));
         when(repository.renameGenerationLogTitle(9L, "conversation-1", "新的标题")).thenReturn(Mono.just(0L));
 
-        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> service.renameGenerationLogTitle("conversation-1", "新的标题").block());
+        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> projectAssetService.renameGenerationLogTitle("conversation-1", "新的标题").block());
 
         Assertions.assertTrue(exception.getMessage().contains("生成记录不存在"));
     }
@@ -519,7 +533,7 @@ class PersistenceServiceTest {
         when(repository.findGenerationLogById(9L, "conversation-1")).thenReturn(Mono.just(generationLogRecord(existingLog)));
         when(repository.saveGenerationLog(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
 
-        service.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", round("round-2", "pending")).block();
+        projectAssetService.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", round("round-2", "pending")).block();
 
         JSONObject savedLog = capturedGenerationLog();
         JSONArray rounds = savedLog.getJSONArray("rounds");
@@ -543,9 +557,9 @@ class PersistenceServiceTest {
             return Mono.empty();
         });
 
-        service.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片",
+        projectAssetService.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片",
                 roundWithResults("server-round-2", "pending")).block();
-        service.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片",
+        projectAssetService.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片",
                 roundWithResults("server-round-2", "success")).block();
 
         JSONArray rounds = persistedLog.get().getJSONArray("rounds");
@@ -574,7 +588,7 @@ class PersistenceServiceTest {
         when(repository.findGenerationLogById(9L, "conversation-1")).thenReturn(Mono.empty());
         when(repository.saveGenerationLog(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
 
-        service.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", round("round-1", "pending")).block();
+        projectAssetService.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", round("round-1", "pending")).block();
 
         JSONObject savedRound = capturedGenerationLog().getJSONArray("rounds").getJSONObject(0);
         Assertions.assertEquals("tool-round-1", savedRound.getJSONArray("activities").getJSONObject(0).getString("id"));
@@ -589,7 +603,7 @@ class PersistenceServiceTest {
         when(repository.findGenerationLogById(9L, "conversation-1")).thenReturn(Mono.just(generationLogRecord(existingLog)));
         when(repository.saveGenerationLog(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
 
-        service.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", round("round-1", "success")).block();
+        projectAssetService.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", round("round-1", "success")).block();
 
         JSONArray rounds = capturedGenerationLog().getJSONArray("rounds");
         Assertions.assertEquals(2, rounds.size());
@@ -612,8 +626,8 @@ class PersistenceServiceTest {
         });
 
         JSONObject terminalRound = round("round-1", "success");
-        service.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", terminalRound).block();
-        service.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", terminalRound).block();
+        projectAssetService.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", terminalRound).block();
+        projectAssetService.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", terminalRound).block();
 
         JSONArray rounds = persistedLog.get().getJSONArray("rounds");
         Assertions.assertEquals(1, rounds.size());
@@ -637,7 +651,7 @@ class PersistenceServiceTest {
         JSONObject completedRound = round("call-1", "success");
         completedRound.put("createdAt", 300L);
         completedRound.put("results", JSONArray.of(round("call-1", "success"), round("call-2", "success")));
-        service.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", completedRound).block();
+        projectAssetService.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", completedRound).block();
 
         JSONArray rounds = capturedGenerationLog().getJSONArray("rounds");
         Assertions.assertEquals(1, rounds.size());
@@ -657,7 +671,7 @@ class PersistenceServiceTest {
                 .thenReturn(Mono.just(generationLogRecord(generationLog(completedRound, pendingRound))));
         when(repository.saveGenerationLog(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
 
-        service.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", roundWithResults("round-1", "success")).block();
+        projectAssetService.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", roundWithResults("round-1", "success")).block();
 
         PersistenceRecords.GenerationLogRecord record = capturedGenerationLogRecord();
         Assertions.assertEquals("running", record.getGenerationStatus());
@@ -676,7 +690,7 @@ class PersistenceServiceTest {
                 .thenReturn(Mono.just(generationLogRecord(generationLog(roundWithResults("round-1", "failed")))));
         when(repository.saveGenerationLog(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
 
-        service.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", latestRound).block();
+        projectAssetService.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", latestRound).block();
 
         PersistenceRecords.GenerationLogRecord record = capturedGenerationLogRecord();
         Assertions.assertEquals("success", record.getGenerationStatus());
@@ -692,7 +706,7 @@ class PersistenceServiceTest {
                 .thenReturn(Mono.just(generationLogRecord(generationLog(roundWithResults("round-1", "success")))));
         when(repository.saveGenerationLog(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
 
-        service.saveOrUpdateGenerationRound(9L, "conversation-1", "video", "生成视频", roundWithSingleResult("round-2", "failed")).block();
+        projectAssetService.saveOrUpdateGenerationRound(9L, "conversation-1", "video", "生成视频", roundWithSingleResult("round-2", "failed")).block();
 
         PersistenceRecords.GenerationLogRecord record = capturedGenerationLogRecord();
         Assertions.assertEquals("failed", record.getGenerationStatus());
@@ -711,7 +725,7 @@ class PersistenceServiceTest {
         when(repository.findGenerationLogById(9L, "conversation-1")).thenReturn(Mono.just(existingRecord));
         when(repository.saveGenerationLog(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
 
-        service.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", roundWithResults("round-1", "success")).block();
+        projectAssetService.saveOrUpdateGenerationRound(9L, "conversation-1", "image", "生成图片", roundWithResults("round-1", "success")).block();
 
         Assertions.assertEquals(completedAt, capturedGenerationLogRecord().getGenerationCompletedAt());
     }
@@ -724,7 +738,7 @@ class PersistenceServiceTest {
         when(currentUserProvider.currentUserId()).thenReturn(Mono.just(9L));
         when(repository.markGenerationLogViewed(9L, "conversation-1")).thenReturn(Mono.just(1L));
 
-        service.markGenerationLogViewed("conversation-1").block();
+        projectAssetService.markGenerationLogViewed("conversation-1").block();
 
         verify(repository).markGenerationLogViewed(9L, "conversation-1");
     }
@@ -738,7 +752,7 @@ class PersistenceServiceTest {
         when(repository.markGenerationLogViewed(9L, "conversation-1")).thenReturn(Mono.just(0L));
 
         BusinessException exception = Assertions.assertThrows(BusinessException.class,
-                () -> service.markGenerationLogViewed("conversation-1").block());
+                () -> projectAssetService.markGenerationLogViewed("conversation-1").block());
 
         Assertions.assertTrue(exception.getMessage().contains("生成记录不存在"));
     }
@@ -757,7 +771,7 @@ class PersistenceServiceTest {
         when(currentUserProvider.currentUserId()).thenReturn(Mono.just(9L));
         when(repository.listGenerationLogs(9L, "image", 0L, 16)).thenReturn(Flux.just(record));
 
-        JSONObject generationLog = service.listGenerationLogs("image", 1).block().logs().getFirst();
+        JSONObject generationLog = projectAssetService.listGenerationLogs("image", 1).block().logs().getFirst();
 
         Assertions.assertEquals("success", generationLog.getString("generationStatus"));
         Assertions.assertEquals("2026-07-11T10:00:00Z", generationLog.getString("generationCompletedAt"));
@@ -778,7 +792,7 @@ class PersistenceServiceTest {
         when(currentUserProvider.currentUserId()).thenReturn(Mono.just(9L));
         when(repository.listGenerationLogs(9L, "image", 0L, 16)).thenReturn(Flux.fromIterable(records));
 
-        PersistenceDtos.GenerationLogListResponse response = service.listGenerationLogs("image", 1).block();
+        PersistenceDtos.GenerationLogListResponse response = projectAssetService.listGenerationLogs("image", 1).block();
 
         Assertions.assertNotNull(response);
         Assertions.assertEquals(Math.min(recordCount, 15), response.logs().size());
@@ -796,7 +810,7 @@ class PersistenceServiceTest {
         when(repository.listGenerationLogs(9L, "video", 15L, 16))
                 .thenReturn(Flux.just(generationLogRecord(JSONObject.of("id", "conversation-16"))));
 
-        PersistenceDtos.GenerationLogListResponse response = service.listGenerationLogs("video", 2).block();
+        PersistenceDtos.GenerationLogListResponse response = projectAssetService.listGenerationLogs("video", 2).block();
 
         Assertions.assertNotNull(response);
         Assertions.assertEquals("conversation-16", response.logs().getFirst().getString("id"));
@@ -812,7 +826,7 @@ class PersistenceServiceTest {
     @ParameterizedTest
     @ValueSource(ints = {0, -1})
     void shouldRejectInvalidGenerationLogPage(int page) {
-        Assertions.assertThrows(BusinessException.class, () -> service.listGenerationLogs("image", page).block());
+        Assertions.assertThrows(BusinessException.class, () -> projectAssetService.listGenerationLogs("image", page).block());
         verifyNoInteractions(currentUserProvider, repository);
     }
 
@@ -871,7 +885,7 @@ class PersistenceServiceTest {
     void shouldRejectDeletingReferencedChannel() {
         when(repository.existsPlatformModelConfigByChannel("channel-1")).thenReturn(Mono.just(true));
 
-        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> service.deleteChannel("channel-1").block());
+        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.deleteChannel("channel-1").block());
 
         Assertions.assertTrue(exception.getMessage().contains("仍被全站模型引用"));
     }
@@ -883,7 +897,7 @@ class PersistenceServiceTest {
         channel.setModels("[\"known-model\"]");
         when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
 
-        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(
+        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(
                 new com.novanovastudio.dto.PersistenceDtos.CreateModelConfigRequest("channel-1", "unknown-model", "image", java.util.List.of(), 0, java.math.BigDecimal.valueOf(0), true, "high")).block());
 
         Assertions.assertTrue(exception.getMessage().contains("不在所属渠道"));
@@ -899,7 +913,7 @@ class PersistenceServiceTest {
         when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
         when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any(PersistenceRecords.UserAiModelConfigRecord.class))).thenReturn(Mono.empty());
 
-        PersistenceDtos.ModelConfig created = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "deepseek-reasoner", "text", java.util.List.of(), 0, java.math.BigDecimal.valueOf(0), false, "max")).block();
 
         Assertions.assertNotNull(created);
@@ -913,14 +927,14 @@ class PersistenceServiceTest {
 
         when(repository.getPlatformAiModelConfig(created.id())).thenReturn(Mono.just(record));
         when(repository.updatePlatformAiModelConfig(record)).thenReturn(Mono.just(1L));
-        PersistenceDtos.ModelConfig updated = service.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
+        PersistenceDtos.ModelConfig updated = channelModelConfigService.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
                 created.id(), "text", java.util.List.of(), 0, java.math.BigDecimal.valueOf(0), true, "high")).block();
 
         Assertions.assertNotNull(updated);
         Assertions.assertTrue(updated.thinkingEnabled());
         Assertions.assertEquals("high", updated.reasoningEffort());
         when(repository.listPlatformAiModelConfigs()).thenReturn(Flux.just(record));
-        PersistenceDtos.ModelConfig listed = service.listModelConfigs().block().getFirst();
+        PersistenceDtos.ModelConfig listed = channelModelConfigService.listModelConfigs().block().getFirst();
         Assertions.assertTrue(listed.thinkingEnabled());
         Assertions.assertEquals("high", listed.reasoningEffort());
     }
@@ -937,7 +951,7 @@ class PersistenceServiceTest {
         when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any()))
                 .thenReturn(Mono.error(new DuplicateKeyException("duplicate key: uk_platform_ai_model_configs_model")));
 
-        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(
+        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(
                 new PersistenceDtos.CreateModelConfigRequest("channel-1", "known-model", "text", List.of(), 0, java.math.BigDecimal.valueOf(0), true, "high")).block());
 
         Assertions.assertTrue(exception.getMessage().contains("测试渠道"));
@@ -956,7 +970,7 @@ class PersistenceServiceTest {
         DuplicateKeyException failure = new DuplicateKeyException("duplicate key: platform_ai_model_configs_model_config_id_key");
         when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.error(failure));
 
-        DuplicateKeyException exception = Assertions.assertThrows(DuplicateKeyException.class, () -> service.createModelConfig(
+        DuplicateKeyException exception = Assertions.assertThrows(DuplicateKeyException.class, () -> channelModelConfigService.createModelConfig(
                 new PersistenceDtos.CreateModelConfigRequest("channel-1", "known-model", "text", List.of(), 0, java.math.BigDecimal.valueOf(0), true, "high")).block());
 
         Assertions.assertSame(failure, exception);
@@ -972,7 +986,7 @@ class PersistenceServiceTest {
         when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
         when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any(PersistenceRecords.UserAiModelConfigRecord.class))).thenReturn(Mono.empty());
 
-        PersistenceDtos.ModelConfig created = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "deepseek-chat", "text", java.util.List.of(), 0, java.math.BigDecimal.valueOf(0), null, null)).block();
 
         Assertions.assertNotNull(created);
@@ -980,13 +994,13 @@ class PersistenceServiceTest {
         Assertions.assertEquals("default", created.reasoningEffort());
 
         for (String effort : List.of("default", "low", "medium", "high", "max")) {
-            PersistenceDtos.ModelConfig accepted = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+            PersistenceDtos.ModelConfig accepted = channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                     "channel-1", "deepseek-chat", "text", java.util.List.of(), 0, java.math.BigDecimal.valueOf(0), true, effort)).block();
             Assertions.assertNotNull(accepted);
             Assertions.assertEquals(effort, accepted.reasoningEffort());
         }
 
-        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "deepseek-chat", "text", java.util.List.of(), 0, java.math.BigDecimal.valueOf(0), true, "ultra")).block());
     }
 
@@ -998,7 +1012,7 @@ class PersistenceServiceTest {
         when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
         when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any(PersistenceRecords.UserAiModelConfigRecord.class))).thenReturn(Mono.empty());
 
-        PersistenceDtos.ModelConfig created = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "video-model", "video", List.of(), 0, java.math.BigDecimal.valueOf(3), true, "high", "second")).block();
 
         Assertions.assertNotNull(created);
@@ -1009,7 +1023,7 @@ class PersistenceServiceTest {
 
         when(repository.getPlatformAiModelConfig(created.id())).thenReturn(Mono.just(captor.getValue()));
         when(repository.updatePlatformAiModelConfig(captor.getValue())).thenReturn(Mono.just(1L));
-        PersistenceDtos.ModelConfig updated = service.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
+        PersistenceDtos.ModelConfig updated = channelModelConfigService.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
                 created.id(), "video", List.of(), 0, java.math.BigDecimal.valueOf(4), true, "high", "second")).block();
 
         Assertions.assertNotNull(updated);
@@ -1039,7 +1053,7 @@ class PersistenceServiceTest {
         JSONObject data = JSONObject.of("channelId", "channel-1", "modelName", "video-model", "modelType", "video",
                 "capabilities", List.copyOf(groups.keySet()), "isCustomModel", true, "customModelConfig", groups,
                 "creditCost", 0, "videoBillingConfiguration", new VideoBillingConfiguration("generation", 3, null, prices));
-        var created = service.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block();
+        var created = channelModelConfigService.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block();
         Assertions.assertNotNull(created);
         Assertions.assertEquals(groups, created.customModelConfig());
         var captor = ArgumentCaptor.forClass(PersistenceRecords.UserAiModelConfigRecord.class);
@@ -1050,10 +1064,10 @@ class PersistenceServiceTest {
         JSONObject updateData = JSON.parseObject(JSON.toJSONString(data));
         updateData.put("id", created.id());
         updateData.getJSONObject("customModelConfig").getJSONObject("image-to-video").getJSONObject("videoGenerationConstraints").put("maximumDurationSeconds", 35);
-        var updated = service.updateModelConfig(updateData.to(PersistenceDtos.UpdateModelConfigRequest.class)).block();
+        var updated = channelModelConfigService.updateModelConfig(updateData.to(PersistenceDtos.UpdateModelConfigRequest.class)).block();
         Assertions.assertEquals(35, updated.customModelConfig().get("image-to-video").videoGenerationConstraints().maximumDurationSeconds());
         when(repository.listPlatformAiModelConfigs()).thenReturn(Flux.just(stored));
-        Assertions.assertEquals(updated.customModelConfig(), service.listModelConfigs().block().getFirst().customModelConfig());
+        Assertions.assertEquals(updated.customModelConfig(), channelModelConfigService.listModelConfigs().block().getFirst().customModelConfig());
     }
 
     /** 验证专用模型可单独启用并保存独立计价，拒绝缺失计价方式的配置。 */
@@ -1074,7 +1088,7 @@ class PersistenceServiceTest {
                 "capabilities", List.of("deep-motion-capture"), "isCustomModel", true, "customModelConfig", groups,
                 "creditCost", 0, "videoBillingConfiguration", new VideoBillingConfiguration("token", 2, 15, prices, null, null, null, null, null, null, "second"));
 
-        var created = service.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block();
+        var created = channelModelConfigService.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block();
         Assertions.assertNotNull(created);
         Assertions.assertEquals(captureConstraints, created.customModelConfig().get("deep-motion-capture").videoGenerationConstraints());
 
@@ -1087,7 +1101,7 @@ class PersistenceServiceTest {
                 prompt, null, "task_id", "/api/v1/depth/tasks/{{task_id}}", "GET", null, null, null,
                 "download_url", captureConstraints, true);
         data.put("customModelConfig", java.util.Map.of("deep-motion-capture", group));
-        var stored = service.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block()
+        var stored = channelModelConfigService.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block()
                 .customModelConfig().get("deep-motion-capture");
         Assertions.assertEquals(prompt, stored.aiRequestPrompt());
         Assertions.assertTrue(stored.asyncQuery());
@@ -1097,11 +1111,11 @@ class PersistenceServiceTest {
         invalid.put("aiRequestPrompt", "  ");
         invalid.put("requestTemplate", "{}");
         data.put("customModelConfig", java.util.Map.of("deep-motion-capture", invalid));
-        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
+        Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
 
         data.put("customModelConfig", groups);
         data.put("videoBillingConfiguration", new VideoBillingConfiguration("second", 2, 15, prices));
-        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
+        Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
     }
 
     /** 超分模式仅需配置最短和最长时长，不校验图片/视频/音频数量、宽高比和生成音频。 */
@@ -1121,7 +1135,7 @@ class PersistenceServiceTest {
                 "capabilities", List.of("video-upscale"), "isCustomModel", true, "customModelConfig", groups,
                 "creditCost", 0, "videoBillingConfiguration", new VideoBillingConfiguration("second", 2, 15, prices));
 
-        var created = service.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block();
+        var created = channelModelConfigService.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block();
         Assertions.assertNotNull(created);
         Assertions.assertEquals(upscaleConstraints, created.customModelConfig().get("video-upscale").videoGenerationConstraints());
 
@@ -1131,7 +1145,7 @@ class PersistenceServiceTest {
                         null, null, "data.url", null, "POST", null, null, null, null,
                         new VideoGenerationConstraints(10, 5, null, null, null, null, null), null)),
                 "creditCost", 0, "videoBillingConfiguration", new VideoBillingConfiguration("second", 2, 15, prices));
-        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(invalidRange.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
+        Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(invalidRange.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
     }
 
     /** 超分模式支持显式同步/异步切换：同步保留残留查询路径不报错，异步校验查询路径并持久化 asyncQuery=true。 */
@@ -1146,7 +1160,7 @@ class PersistenceServiceTest {
 
         var syncWithResidualQuery = new PersistenceDtos.CustomModelGroupConfig("/video/upscale", "POST", "upscale-model", "{}",
                 null, null, "data.url", "/video/tasks/{{taskId}}", "GET", null, null, null, null, constraints, null);
-        var syncCreated = service.createModelConfig(JSONObject.of("channelId", "channel-1", "modelName", "video-model", "modelType", "video",
+        var syncCreated = channelModelConfigService.createModelConfig(JSONObject.of("channelId", "channel-1", "modelName", "video-model", "modelType", "video",
                 "capabilities", List.of("video-upscale"), "isCustomModel", true,
                 "customModelConfig", java.util.Map.of("video-upscale", syncWithResidualQuery),
                 "creditCost", 0, "videoBillingConfiguration", new VideoBillingConfiguration("second", 2, 15, prices))
@@ -1157,7 +1171,7 @@ class PersistenceServiceTest {
 
         var asyncMissingQuery = new PersistenceDtos.CustomModelGroupConfig("/video/upscale", "POST", "upscale-model", "{}",
                 null, null, "data.task_id", null, "GET", null, null, null, "data.url", constraints, Boolean.TRUE);
-        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(JSONObject.of("channelId", "channel-1", "modelName", "video-model", "modelType", "video",
+        Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(JSONObject.of("channelId", "channel-1", "modelName", "video-model", "modelType", "video",
                 "capabilities", List.of("video-upscale"), "isCustomModel", true,
                 "customModelConfig", java.util.Map.of("video-upscale", asyncMissingQuery),
                 "creditCost", 0, "videoBillingConfiguration", new VideoBillingConfiguration("second", 2, 15, prices))
@@ -1165,7 +1179,7 @@ class PersistenceServiceTest {
 
         var asyncValid = new PersistenceDtos.CustomModelGroupConfig("/video/upscale", "POST", "upscale-model", "{}",
                 null, null, "data.task_id", "/video/tasks/{{taskId}}", "GET", null, null, null, "data.url", constraints, Boolean.TRUE);
-        var asyncCreated = service.createModelConfig(JSONObject.of("channelId", "channel-1", "modelName", "video-model", "modelType", "video",
+        var asyncCreated = channelModelConfigService.createModelConfig(JSONObject.of("channelId", "channel-1", "modelName", "video-model", "modelType", "video",
                 "capabilities", List.of("video-upscale"), "isCustomModel", true,
                 "customModelConfig", java.util.Map.of("video-upscale", asyncValid),
                 "creditCost", 0, "videoBillingConfiguration", new VideoBillingConfiguration("second", 2, 15, prices))
@@ -1183,7 +1197,7 @@ class PersistenceServiceTest {
         JSONObject data = JSONObject.of("channelId", "channel-1", "modelName", "video-model", "modelType", "video",
                 "capabilities", List.of("text-to-video"), "isCustomModel", true, "creditCost", 0,
                 "videoBillingConfiguration", new VideoBillingConfiguration("generation", 3, null, java.util.Map.of("text-to-video", java.util.Map.of("720p", java.math.BigDecimal.ONE))));
-        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
+        Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
         verify(repository, org.mockito.Mockito.never()).createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any());
     }
 
@@ -1195,7 +1209,7 @@ class PersistenceServiceTest {
                 "/images/tasks/{{taskId}}", "GET", null, null, null, null, null, null);
         when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
 
-        PersistenceDtos.ModelConfig created = service.createModelConfig(imageCustomModelRequest(group)
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(imageCustomModelRequest(group)
                 .to(PersistenceDtos.CreateModelConfigRequest.class)).block();
 
         Assertions.assertNotNull(created);
@@ -1209,7 +1223,7 @@ class PersistenceServiceTest {
     void shouldRejectAsyncImageWithoutQueryPath() {
         PersistenceDtos.CustomModelGroupConfig group = asyncImageGroup(null, "data.url");
         JSONObject data = imageCustomModelRequest(group);
-        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
+        Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
         verify(repository, org.mockito.Mockito.never()).createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any());
     }
 
@@ -1218,7 +1232,7 @@ class PersistenceServiceTest {
     void shouldRejectAsyncImageWithoutQueryResultPath() {
         PersistenceDtos.CustomModelGroupConfig group = asyncImageGroup("/images/tasks/{{taskId}}", null);
         JSONObject data = imageCustomModelRequest(group);
-        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
+        Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
         verify(repository, org.mockito.Mockito.never()).createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any());
     }
 
@@ -1228,7 +1242,7 @@ class PersistenceServiceTest {
         when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
         JSONObject data = imageCustomModelRequest(asyncImageGroup("/images/tasks/{{taskId}}", "data.url"));
 
-        PersistenceDtos.ModelConfig created = service.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block();
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block();
 
         Assertions.assertNotNull(created);
         Assertions.assertEquals(Boolean.TRUE, created.customModelConfig().get("text-to-image").asyncQuery());
@@ -1237,7 +1251,7 @@ class PersistenceServiceTest {
         Assertions.assertTrue(JSON.parseObject(captor.getValue().getCustomModelConfig())
                 .getJSONObject("text-to-image").getBooleanValue("asyncQuery"));
         when(repository.listPlatformAiModelConfigs()).thenReturn(Flux.just(captor.getValue()));
-        Assertions.assertEquals(Boolean.TRUE, service.listModelConfigs().block().getFirst().customModelConfig().get("text-to-image").asyncQuery());
+        Assertions.assertEquals(Boolean.TRUE, channelModelConfigService.listModelConfigs().block().getFirst().customModelConfig().get("text-to-image").asyncQuery());
     }
 
     /** 自定义模型请求路径与查询路径支持完整 http(s) URL 与相对路径，非法格式应被拒绝。 */
@@ -1248,7 +1262,7 @@ class PersistenceServiceTest {
         var validHttpGroup = new PersistenceDtos.CustomModelGroupConfig(
                 "https://api.ll2.cn/hd/tasks", "POST", "image-model", "{}", null, null, "data.task_id",
                 "http://api.ll2.cn/hd/tasks/{{taskId}}", "GET", null, null, null, "data.url", null, Boolean.TRUE);
-        PersistenceDtos.ModelConfig created = service.createModelConfig(imageCustomModelRequest(validHttpGroup)
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(imageCustomModelRequest(validHttpGroup)
                 .to(PersistenceDtos.CreateModelConfigRequest.class)).block();
         Assertions.assertNotNull(created);
         PersistenceDtos.CustomModelGroupConfig saved = created.customModelConfig().get("text-to-image");
@@ -1260,13 +1274,13 @@ class PersistenceServiceTest {
                 null, "GET", null, null, null, null, null, null);
         JSONObject badRequestData = imageCustomModelRequest(missingSlashRequest);
         BusinessException badRequestEx = Assertions.assertThrows(BusinessException.class,
-                () -> service.createModelConfig(badRequestData.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
+                () -> channelModelConfigService.createModelConfig(badRequestData.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
         Assertions.assertEquals(com.novanovastudio.common.ErrorCode.PARAM_INVALID, badRequestEx.getCode());
 
         var invalidHostQuery = asyncImageGroup("https:///hd/tasks/{{taskId}}", "data.url");
         JSONObject badQueryData = imageCustomModelRequest(invalidHostQuery);
         BusinessException badQueryEx = Assertions.assertThrows(BusinessException.class,
-                () -> service.createModelConfig(badQueryData.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
+                () -> channelModelConfigService.createModelConfig(badQueryData.to(PersistenceDtos.CreateModelConfigRequest.class)).block());
         Assertions.assertEquals(com.novanovastudio.common.ErrorCode.PARAM_INVALID, badQueryEx.getCode());
         verify(repository, org.mockito.Mockito.times(1)).createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any());
     }
@@ -1279,7 +1293,7 @@ class PersistenceServiceTest {
         var withPrefix = new PersistenceDtos.CustomModelGroupConfig(
                 "/images/generations", "POST", "image-model", "{}", null, null, "url",
                 null, "GET", null, null, null, null, null, null, null, null, "  https://api.ll2.cn  ");
-        PersistenceDtos.ModelConfig created = service.createModelConfig(imageCustomModelRequest(withPrefix)
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(imageCustomModelRequest(withPrefix)
                 .to(PersistenceDtos.CreateModelConfigRequest.class)).block();
         Assertions.assertNotNull(created);
         Assertions.assertEquals("https://api.ll2.cn", created.customModelConfig().get("text-to-image").resultUrlPrefix());
@@ -1287,7 +1301,7 @@ class PersistenceServiceTest {
         var blankPrefix = new PersistenceDtos.CustomModelGroupConfig(
                 "/images/generations", "POST", "image-model", "{}", null, null, "url",
                 null, "GET", null, null, null, null, null, null, null, null, "   ");
-        PersistenceDtos.ModelConfig blankCreated = service.createModelConfig(imageCustomModelRequest(blankPrefix)
+        PersistenceDtos.ModelConfig blankCreated = channelModelConfigService.createModelConfig(imageCustomModelRequest(blankPrefix)
                 .to(PersistenceDtos.CreateModelConfigRequest.class)).block();
         Assertions.assertNotNull(blankCreated);
         Assertions.assertNull(blankCreated.customModelConfig().get("text-to-image").resultUrlPrefix());
@@ -1296,7 +1310,7 @@ class PersistenceServiceTest {
                 "/images/generations", "POST", "image-model", "{}", null, null, "url",
                 null, "GET", null, null, null, null, null, null, null, null, "api.ll2.cn");
         BusinessException ex = Assertions.assertThrows(BusinessException.class,
-                () -> service.createModelConfig(imageCustomModelRequest(invalidPrefix)
+                () -> channelModelConfigService.createModelConfig(imageCustomModelRequest(invalidPrefix)
                         .to(PersistenceDtos.CreateModelConfigRequest.class)).block());
         Assertions.assertEquals(com.novanovastudio.common.ErrorCode.PARAM_INVALID, ex.getCode());
     }
@@ -1331,7 +1345,7 @@ class PersistenceServiceTest {
                         "1088p", java.math.BigDecimal.valueOf(20),
                         "1440p", java.math.BigDecimal.valueOf(30))));
 
-        PersistenceDtos.ModelConfig created = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "video-model", "video", List.of(VideoGenerationMode.REFERENCE_TO_VIDEO, AudioInputSupport.CAPABILITY), 0, java.math.BigDecimal.valueOf(0),
                 true, "high", "generation", 1, new JSONObject(), configuration, null, null, false, null, false, null)).block();
 
@@ -1359,7 +1373,7 @@ class PersistenceServiceTest {
         channel.setApiFormat("openai");
         when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
 
-        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "video-model", "video", List.of(AudioInputSupport.CAPABILITY), 0, java.math.BigDecimal.valueOf(0),
                 true, "high", "generation", 1, new JSONObject(), null, null, null, false, null, false, null)).block());
         verify(repository, times(0)).createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any());
@@ -1373,7 +1387,7 @@ class PersistenceServiceTest {
         when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
         when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any(PersistenceRecords.UserAiModelConfigRecord.class))).thenReturn(Mono.empty());
 
-        PersistenceDtos.ModelConfig created = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "video-model", "video", List.of(VideoGenerationMode.TEXT_TO_VIDEO), 0, java.math.BigDecimal.valueOf(0), true, "high",
                 "generation", 1, new JSONObject(), new VideoBillingConfiguration("generation", 3, null,
                 java.util.Map.of(VideoGenerationMode.TEXT_TO_VIDEO, java.util.Map.of("720p", java.math.BigDecimal.valueOf(6)))), null, null, false, null, false, null)).block();
@@ -1385,7 +1399,7 @@ class PersistenceServiceTest {
         when(repository.getPlatformAiModelConfig(created.id())).thenReturn(Mono.just(record));
         when(repository.updatePlatformAiModelConfig(record)).thenReturn(Mono.just(1L));
 
-        PersistenceDtos.ModelConfig updated = service.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
+        PersistenceDtos.ModelConfig updated = channelModelConfigService.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
                 created.id(), "image", List.of(), 0, java.math.BigDecimal.valueOf(4), true, "high", "generation", 1, new JSONObject(), null, null, null, null, null, false, null)).block();
 
         Assertions.assertNotNull(updated);
@@ -1405,7 +1419,7 @@ class PersistenceServiceTest {
         VideoBillingConfiguration configuration = new VideoBillingConfiguration("generation", 3, null,
                 java.util.Map.of(VideoGenerationMode.TEXT_TO_VIDEO, java.util.Map.of("720p", java.math.BigDecimal.valueOf(6))));
 
-        Assertions.assertThrows(BusinessException.class, () -> service.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
+        Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
                 "model-1", "image", List.of(), 0, java.math.BigDecimal.valueOf(0), true, "high", "generation", 1,
                 new JSONObject(), configuration, null, null, null, null, false, null)).block());
         verify(repository, times(0)).updatePlatformAiModelConfig(record);
@@ -1421,7 +1435,7 @@ class PersistenceServiceTest {
         VideoBillingConfiguration configuration = new VideoBillingConfiguration("invalid", 3, null,
                 java.util.Map.of(VideoGenerationMode.TEXT_TO_VIDEO, java.util.Map.of("720p", java.math.BigDecimal.valueOf(6))));
 
-        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "video-model", "video", List.of(VideoGenerationMode.TEXT_TO_VIDEO), 0, java.math.BigDecimal.valueOf(0),
                 true, "high", "generation", 1, new JSONObject(), configuration, null, null, false, null, false, null)).block());
         verify(repository, times(0)).createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any());
@@ -1436,13 +1450,13 @@ class PersistenceServiceTest {
 
         var lessThanMin = new VideoBillingConfiguration("second", 5, 3,
                 java.util.Map.of(VideoGenerationMode.TEXT_TO_VIDEO, java.util.Map.of("720p", java.math.BigDecimal.valueOf(6))));
-        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "video-model", "video", List.of(VideoGenerationMode.TEXT_TO_VIDEO), 0, java.math.BigDecimal.valueOf(0),
                 true, "high", "second", 1, new JSONObject(), lessThanMin, null, null, false, null, false, null)).block());
 
         var zeroMax = new VideoBillingConfiguration("second", 3, 0,
                 java.util.Map.of(VideoGenerationMode.TEXT_TO_VIDEO, java.util.Map.of("720p", java.math.BigDecimal.valueOf(6))));
-        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "video-model", "video", List.of(VideoGenerationMode.TEXT_TO_VIDEO), 0, java.math.BigDecimal.valueOf(0),
                 true, "high", "second", 1, new JSONObject(), zeroMax, null, null, false, null, false, null)).block());
         verify(repository, times(0)).createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any());
@@ -1459,7 +1473,7 @@ class PersistenceServiceTest {
         when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
         when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
 
-        PersistenceDtos.ModelConfig created = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "gpt-image", "image", List.of("text-to-image"), 0, java.math.BigDecimal.ONE,
                 false, "high", "generation", 1, new JSONObject(), null, null, null, false, null, false, null, null, Boolean.TRUE,
                 "  适合快速出图  ")).block();
@@ -1467,7 +1481,7 @@ class PersistenceServiceTest {
         Assertions.assertEquals("适合快速出图", created.description());
 
         String tooLong = "a".repeat(501);
-        Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "gpt-image", "image", List.of("text-to-image"), 0, java.math.BigDecimal.ONE,
                 false, "high", "generation", 1, new JSONObject(), null, null, null, false, null, false, null, null, Boolean.TRUE,
                 tooLong)).block());
@@ -1481,7 +1495,7 @@ class PersistenceServiceTest {
         when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
         when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any(PersistenceRecords.UserAiModelConfigRecord.class))).thenReturn(Mono.empty());
 
-        PersistenceDtos.ModelConfig created = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "image-model", "image", List.of(), 0, java.math.BigDecimal.valueOf(0), true, "high", "generation", 1,
                 JSON.parseObject("{\"like\":true}"))).block();
 
@@ -1494,7 +1508,7 @@ class PersistenceServiceTest {
 
         when(repository.getPlatformAiModelConfig(created.id())).thenReturn(Mono.just(record));
         when(repository.updatePlatformAiModelConfig(record)).thenReturn(Mono.just(1L));
-        PersistenceDtos.ModelConfig updated = service.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
+        PersistenceDtos.ModelConfig updated = channelModelConfigService.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
                 created.id(), "image", List.of(), 0, java.math.BigDecimal.valueOf(0), true, "high", "generation", 1,
                 JSON.parseObject("{\"like\":false,\"seed\":1}"))).block();
 
@@ -1510,7 +1524,7 @@ class PersistenceServiceTest {
         channel.setModels("[\"image-model\"]");
         when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
         when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
-        PersistenceDtos.ModelConfig defaultCreated = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        PersistenceDtos.ModelConfig defaultCreated = channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "image-model", "image", List.of(), 0, java.math.BigDecimal.ZERO, false, "high")).block();
         Assertions.assertFalse(defaultCreated.convertImageSizeToPixels());
         Assertions.assertEquals("2880x2880", defaultCreated.imageSizeMappings().get("1:1").get("4K"));
@@ -1520,7 +1534,7 @@ class PersistenceServiceTest {
         PersistenceDtos.CreateModelConfigRequest request = new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "image-model", "image", List.of(), 0, java.math.BigDecimal.ZERO, false, "high", "generation", 1,
                 new JSONObject(), null, null, null, false, null, true, mappings);
-        PersistenceDtos.ModelConfig created = service.createModelConfig(JSON.parseObject(JSON.toJSONString(request), PersistenceDtos.CreateModelConfigRequest.class)).block();
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(JSON.parseObject(JSON.toJSONString(request), PersistenceDtos.CreateModelConfigRequest.class)).block();
         Assertions.assertTrue(created.convertImageSizeToPixels());
         Assertions.assertEquals(mappings, created.imageSizeMappings());
         Assertions.assertTrue(JSON.parseObject(JSON.toJSONString(created)).getBooleanValue("convertImageSizeToPixels"));
@@ -1531,18 +1545,18 @@ class PersistenceServiceTest {
         Assertions.assertEquals("4096x4096", JSON.parseObject(enabled.getImageSizeMappings()).getJSONObject("1:1").getString("4K"));
         Assertions.assertFalse(records.getAllValues().getFirst().getConvertImageSizeToPixels());
         when(repository.listPlatformAiModelConfigs()).thenReturn(Flux.just(enabled));
-        Assertions.assertTrue(service.listModelConfigs().block().getFirst().convertImageSizeToPixels());
-        Assertions.assertEquals(mappings, service.listModelConfigs().block().getFirst().imageSizeMappings());
+        Assertions.assertTrue(channelModelConfigService.listModelConfigs().block().getFirst().convertImageSizeToPixels());
+        Assertions.assertEquals(mappings, channelModelConfigService.listModelConfigs().block().getFirst().imageSizeMappings());
 
         when(repository.getPlatformAiModelConfig(created.id())).thenReturn(Mono.just(enabled));
         when(repository.updatePlatformAiModelConfig(enabled)).thenReturn(Mono.just(1L));
-        PersistenceDtos.ModelConfig updated = service.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
+        PersistenceDtos.ModelConfig updated = channelModelConfigService.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
                 created.id(), "image", List.of(), 0, java.math.BigDecimal.ZERO, false, "high", "generation", 1,
                 new JSONObject(), null, null, null, false, null, false, mappings)).block();
         Assertions.assertFalse(updated.convertImageSizeToPixels());
         Assertions.assertEquals(mappings, updated.imageSizeMappings());
         Assertions.assertFalse(enabled.getConvertImageSizeToPixels());
-        Assertions.assertFalse(service.listModelConfigs().block().getFirst().convertImageSizeToPixels());
+        Assertions.assertFalse(channelModelConfigService.listModelConfigs().block().getFirst().convertImageSizeToPixels());
     }
 
     /** Evolink quality 直接作为分辨率开关默认关闭，可随创建和更新持久化。 */
@@ -1553,14 +1567,14 @@ class PersistenceServiceTest {
         when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
         when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
 
-        PersistenceDtos.ModelConfig defaultCreated = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        PersistenceDtos.ModelConfig defaultCreated = channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "gemini-nano-banana-3", "image", List.of(), 0, java.math.BigDecimal.ZERO, false, "high")).block();
         Assertions.assertFalse(defaultCreated.evolinkQualityAsResolution());
 
         PersistenceDtos.CreateModelConfigRequest request = new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "gemini-nano-banana-3", "image", List.of(), 0, java.math.BigDecimal.ZERO, false, "high",
                 "generation", 1, new JSONObject(), null, null, null, false, null, false, null, null, true, null, null, null, true);
-        PersistenceDtos.ModelConfig created = service.createModelConfig(
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(
                 JSON.parseObject(JSON.toJSONString(request), PersistenceDtos.CreateModelConfigRequest.class)).block();
         Assertions.assertTrue(created.evolinkQualityAsResolution());
         ArgumentCaptor<PersistenceRecords.UserAiModelConfigRecord> records = ArgumentCaptor.forClass(PersistenceRecords.UserAiModelConfigRecord.class);
@@ -1570,7 +1584,7 @@ class PersistenceServiceTest {
 
         when(repository.getPlatformAiModelConfig(created.id())).thenReturn(Mono.just(enabled));
         when(repository.updatePlatformAiModelConfig(enabled)).thenReturn(Mono.just(1L));
-        PersistenceDtos.ModelConfig updated = service.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
+        PersistenceDtos.ModelConfig updated = channelModelConfigService.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
                 created.id(), "image", List.of(), 0, java.math.BigDecimal.ZERO, false, "high", "generation", 1,
                 new JSONObject(), null, null, null, false, null, false, null, null, true, null, null, null, false)).block();
         Assertions.assertFalse(updated.evolinkQualityAsResolution());
@@ -1585,11 +1599,11 @@ class PersistenceServiceTest {
         when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
         when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any(PersistenceRecords.UserAiModelConfigRecord.class))).thenReturn(Mono.empty());
 
-        PersistenceDtos.ModelConfig created = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "text-model", "text", List.of(), 0, java.math.BigDecimal.ZERO, false, "high")).block();
         Assertions.assertTrue(created.enabled());
 
-        PersistenceDtos.ModelConfig disabled = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        PersistenceDtos.ModelConfig disabled = channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "text-model", "text", List.of(), 0, java.math.BigDecimal.ZERO, false, "high", "generation", 1,
                 new JSONObject(), null, null, null, false, null, false, null, null, false)).block();
         Assertions.assertFalse(disabled.enabled());
@@ -1602,7 +1616,7 @@ class PersistenceServiceTest {
         when(repository.getPlatformAiModelConfig("model-config-1")).thenReturn(Mono.just(record));
         when(repository.updatePlatformAiModelConfig(record)).thenReturn(Mono.just(1L));
 
-        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> service.updateModelConfig(
+        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.updateModelConfig(
                 new PersistenceDtos.UpdateModelConfigRequest("model-config-1", "text", List.of(), 0, java.math.BigDecimal.ZERO, true, "high", "generation", 1,
                         new JSONObject(), null, null, null, false, null, false, null, null, false)).block());
         Assertions.assertTrue(exception.getMessage().contains("默认模型不能关闭"));
@@ -1610,7 +1624,7 @@ class PersistenceServiceTest {
 
         // 切走默认标记后即可关闭，开关随更新保存。
         record.setDefaultModel(false);
-        PersistenceDtos.ModelConfig updated = service.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
+        PersistenceDtos.ModelConfig updated = channelModelConfigService.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
                 "model-config-1", "text", List.of(), 0, java.math.BigDecimal.ZERO, true, "high", "generation", 1,
                 new JSONObject(), null, null, null, false, null, false, null, null, false)).block();
         Assertions.assertFalse(updated.enabled());
@@ -1630,7 +1644,7 @@ class PersistenceServiceTest {
         when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
         when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
 
-        PersistenceDtos.ModelConfig created = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "model", modelType, List.of(), 0, java.math.BigDecimal.ZERO, false, "high", "generation", 1,
                 new JSONObject(), null, null, null, false, null, true, null)).block();
 
@@ -1645,13 +1659,13 @@ class PersistenceServiceTest {
         when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
         when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any(PersistenceRecords.UserAiModelConfigRecord.class))).thenReturn(Mono.empty());
 
-        PersistenceDtos.ModelConfig defaultCreated = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        PersistenceDtos.ModelConfig defaultCreated = channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "image-model", "image", List.of(), 0, java.math.BigDecimal.valueOf(0), true, "high", "generation", null)).block();
 
         Assertions.assertNotNull(defaultCreated);
         Assertions.assertEquals(1, defaultCreated.requestConcurrency());
 
-        PersistenceDtos.ModelConfig created = service.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
+        PersistenceDtos.ModelConfig created = channelModelConfigService.createModelConfig(new PersistenceDtos.CreateModelConfigRequest(
                 "channel-1", "image-model", "image", List.of(), 0, java.math.BigDecimal.valueOf(0), true, "high", "generation", 3)).block();
 
         Assertions.assertNotNull(created);
@@ -1663,14 +1677,14 @@ class PersistenceServiceTest {
 
         when(repository.getPlatformAiModelConfig(created.id())).thenReturn(Mono.just(record));
         when(repository.updatePlatformAiModelConfig(record)).thenReturn(Mono.just(1L));
-        PersistenceDtos.ModelConfig updated = service.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
+        PersistenceDtos.ModelConfig updated = channelModelConfigService.updateModelConfig(new PersistenceDtos.UpdateModelConfigRequest(
                 created.id(), "image", List.of(), 0, java.math.BigDecimal.valueOf(0), true, "high", "generation", 2)).block();
 
         Assertions.assertNotNull(updated);
         Assertions.assertEquals(2, updated.requestConcurrency());
         verify(modelTaskExecutionDispatcher).refresh(created.id());
         when(repository.listPlatformAiModelConfigs()).thenReturn(Flux.just(record));
-        PersistenceDtos.ModelConfig listed = service.listModelConfigs().block().getFirst();
+        PersistenceDtos.ModelConfig listed = channelModelConfigService.listModelConfigs().block().getFirst();
         Assertions.assertEquals(2, listed.requestConcurrency());
     }
 
@@ -1681,7 +1695,7 @@ class PersistenceServiceTest {
         channel.setModels("[\"image-model\"]");
         when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
 
-        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(
+        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(
                 new PersistenceDtos.CreateModelConfigRequest("channel-1", "image-model", "image", List.of(), 0, java.math.BigDecimal.valueOf(0),
                         true, "high", "generation", 0)).block());
 
@@ -1694,7 +1708,7 @@ class PersistenceServiceTest {
         when(aiTaskRepository.existsExecutableTasksByModelConfig("model-config-1")).thenReturn(Mono.just(true));
 
         BusinessException exception = Assertions.assertThrows(BusinessException.class,
-                () -> service.deleteModelConfig("model-config-1").block());
+                () -> channelModelConfigService.deleteModelConfig("model-config-1").block());
 
         Assertions.assertTrue(exception.getMessage().contains("等待或运行任务"));
         verifyNoInteractions(repository);
@@ -1707,7 +1721,7 @@ class PersistenceServiceTest {
         channel.setModels("[\"image-model\"]");
         when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
 
-        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> service.createModelConfig(
+        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> channelModelConfigService.createModelConfig(
                 new PersistenceDtos.CreateModelConfigRequest("channel-1", "image-model", "image", List.of(), 0, java.math.BigDecimal.valueOf(3), true, "high", "second")).block());
 
         Assertions.assertTrue(exception.getMessage().contains("只有视频模型"));

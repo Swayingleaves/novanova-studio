@@ -1,13 +1,9 @@
 package com.novanovastudio.controller;
 
+import com.novanovastudio.logging.HeaderLogSanitizer;
 import com.novanovastudio.common.ApiResponse;
 import com.novanovastudio.dto.StoryBibleDtos;
 import com.novanovastudio.service.StoryBibleService;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.server.reactive.ServerHttpRequest;
@@ -28,14 +24,6 @@ import reactor.core.publisher.Mono;
 @RequestMapping("/api/v1/script/storyBible")
 @RequiredArgsConstructor
 public class StoryBibleController {
-
-    /** 请求日志中必须脱敏的敏感请求头。 */
-    private static final Set<String> SENSITIVE_HEADER_NAMES = Set.of(
-            "authorization", "proxy-authorization", "cookie", "set-cookie",
-            "x-api-key", "api-key", "x-auth-token", "x-access-token", "x-refresh-token");
-
-    /** 日志脱敏占位文本。 */
-    private static final String MASKED_VALUE = "[已脱敏]";
 
     /** 故事知识库服务。 */
     private final StoryBibleService storyBibleService;
@@ -237,21 +225,8 @@ public class StoryBibleController {
     private <T> Mono<ApiResponse<T>> execute(String operationName, ServerHttpRequest httpRequest,
                                              Object request, Mono<T> operation) {
         log.debug("{}请求: url={}, headers={}, request={}", operationName, httpRequest.getURI(),
-                sanitizedHeaders(httpRequest), request);
+                HeaderLogSanitizer.sanitize(httpRequest), request);
         return operation.map(ApiResponse::ok).doOnNext(response -> log.debug("{}响应: response={}", operationName, response));
     }
 
-    /**
-     * 复制请求头并隐藏鉴权令牌、Cookie和外部服务密钥。
-     *
-     * @param httpRequest ServerHttpRequest 当前HTTP请求
-     * @return Map&lt;String, List&lt;String&gt;&gt; 可安全写入日志的请求头副本
-     */
-    private Map<String, List<String>> sanitizedHeaders(ServerHttpRequest httpRequest) {
-        Map<String, List<String>> headers = new LinkedHashMap<>();
-        httpRequest.getHeaders().forEach((name, values) -> headers.put(name,
-                SENSITIVE_HEADER_NAMES.contains(name.toLowerCase(Locale.ROOT))
-                        ? List.of(MASKED_VALUE) : List.copyOf(values)));
-        return headers;
-    }
 }

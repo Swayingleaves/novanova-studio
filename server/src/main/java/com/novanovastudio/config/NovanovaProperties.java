@@ -1077,12 +1077,6 @@ public class NovanovaProperties {
             /** 单次合成允许的源视频总时长秒数 */
             private int maximumTotalDurationSeconds = 600;
 
-            /** Redis活动任务租约秒数 */
-            private int activeLeaseSeconds = 180;
-
-            /** Redis活动任务租约续期间隔秒数 */
-            private int leaseRenewSeconds = 60;
-
             /**
              * 获取全站同时执行的合成任务数量。
              *
@@ -1136,42 +1130,6 @@ public class NovanovaProperties {
             public void setMaximumTotalDurationSeconds(int maximumTotalDurationSeconds) {
                 this.maximumTotalDurationSeconds = maximumTotalDurationSeconds;
             }
-
-            /**
-             * 获取Redis活动任务租约秒数。
-             *
-             * @return int 租约秒数
-             */
-            public int getActiveLeaseSeconds() {
-                return activeLeaseSeconds;
-            }
-
-            /**
-             * 设置Redis活动任务租约秒数。
-             *
-             * @param activeLeaseSeconds int 租约秒数
-             */
-            public void setActiveLeaseSeconds(int activeLeaseSeconds) {
-                this.activeLeaseSeconds = activeLeaseSeconds;
-            }
-
-            /**
-             * 获取Redis活动任务租约续期间隔秒数。
-             *
-             * @return int 续期间隔秒数
-             */
-            public int getLeaseRenewSeconds() {
-                return leaseRenewSeconds;
-            }
-
-            /**
-             * 设置Redis活动任务租约续期间隔秒数。
-             *
-             * @param leaseRenewSeconds int 续期间隔秒数
-             */
-            public void setLeaseRenewSeconds(int leaseRenewSeconds) {
-                this.leaseRenewSeconds = leaseRenewSeconds;
-            }
         }
 
         /**
@@ -1194,9 +1152,6 @@ public class NovanovaProperties {
             /** 读取阻塞秒数 */
             private int readBlockSeconds = 5;
 
-            /** 异步AI任务状态轮询间隔秒数，包括供应商、内部等待和视频合成恢复 */
-            private int pollingIntervalSeconds = 3;
-
             /** 任务锁TTL秒数 */
             private int lockTtlSeconds = 60;
 
@@ -1205,9 +1160,6 @@ public class NovanovaProperties {
 
             /** 未确认消息重新认领空闲秒数 */
             private int pendingClaimIdleSeconds = 300;
-
-            /** 运行中任务恢复阈值秒数 */
-            private int runningRecoverSeconds = 900;
 
             /** 图片和视频入口同一用户可同时执行的主Agent请求数 */
             private int pageRequestConcurrency = 16;
@@ -1303,24 +1255,6 @@ public class NovanovaProperties {
             }
 
             /**
-             * 获取异步AI任务状态轮询间隔秒数。
-             *
-             * @return int 轮询间隔秒数
-             */
-            public int getPollingIntervalSeconds() {
-                return pollingIntervalSeconds;
-            }
-
-            /**
-             * 设置异步AI任务状态轮询间隔秒数。
-             *
-             * @param pollingIntervalSeconds int 轮询间隔秒数
-             */
-            public void setPollingIntervalSeconds(int pollingIntervalSeconds) {
-                this.pollingIntervalSeconds = pollingIntervalSeconds;
-            }
-
-            /**
              * 获取任务锁TTL秒数。
              *
              * @return int 任务锁TTL秒数
@@ -1372,24 +1306,6 @@ public class NovanovaProperties {
              */
             public void setPendingClaimIdleSeconds(int pendingClaimIdleSeconds) {
                 this.pendingClaimIdleSeconds = pendingClaimIdleSeconds;
-            }
-
-            /**
-             * 获取运行中任务恢复阈值秒数。
-             *
-             * @return int 运行中任务恢复阈值秒数
-             */
-            public int getRunningRecoverSeconds() {
-                return runningRecoverSeconds;
-            }
-
-            /**
-             * 设置运行中任务恢复阈值秒数。
-             *
-             * @param runningRecoverSeconds int 运行中任务恢复阈值秒数
-             */
-            public void setRunningRecoverSeconds(int runningRecoverSeconds) {
-                this.runningRecoverSeconds = runningRecoverSeconds;
             }
 
             /**

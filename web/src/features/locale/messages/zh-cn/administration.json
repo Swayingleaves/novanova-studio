@@ -647,6 +647,8 @@
   "composerEffectStatusDisabled": "当前已关闭 · 仅预览",
   "composerEffectEnableLabel": "开启对话框上方动效",
   "composerEffectEnableHint": "关闭后，前台创作对话框上方将完全不渲染动效及隐藏/显示按钮。",
+  "composerEffectCascadeLabel": "首页向下流淌效果",
+  "composerEffectCascadeHint": "开启后，首页动效会沿 AI 输入框两侧滑落，并顺着下方功能卡片与作品区外沿继续向下飘落；关闭则仅在对话框上方展示。",
   "composerEffectThemeLabel": "选择动效主题",
   "composerEffectDescSnow": "柔和雪花飘落，底部平滑积雪层",
   "composerEffectDescFirecracker": "爆竹轻炸火花与红金纸屑，底部炮纸堆",

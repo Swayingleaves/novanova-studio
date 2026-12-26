@@ -108,17 +108,16 @@ public final class AiTaskParameterReader {
     }
 
     /**
-     * 取第一个非空字符串
+     * 读取可选布尔参数，仅识别布尔值与 true/false 文本，其余返回 null。
      *
-     * @param values String[] 候选字符串
-     * @return String 第一个非空字符串
+     * @param parameters Map 任务参数
+     * @param key String 参数名
+     * @return Boolean 参数值，未设置或无法识别时为 null
      */
-    public static String firstNonEmpty(String... values) {
-        for (String value : values) {
-            if (StringUtils.hasText(value)) {
-                return value.trim();
-            }
-        }
-        return "";
+    public static Boolean booleanParameter(Map<String, Object> parameters, String key) {
+        Object value = parameters == null ? null : parameters.get(key);
+        if (value instanceof Boolean booleanValue) return booleanValue;
+        if (value instanceof String text && ("true".equalsIgnoreCase(text) || "false".equalsIgnoreCase(text))) return Boolean.parseBoolean(text);
+        return null;
     }
 }

@@ -8,7 +8,8 @@ import { App, Button, Checkbox, Form, Input, Spin } from "antd";
 import type { InputRef } from "antd";
 import { useRouter } from "@/shared/lib/team-navigation";
 
-import { listOAuth2Providers, loginByAccount, registerByEmail, sendEmailCode, ServerApiError } from "@/services/api/server";
+import { listOAuth2Providers, loginByAccount, registerByEmail, sendEmailCode } from "@/services/api/server-auth";
+import { ServerApiError } from "@/services/api/server-request";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { OAuth2LoginOptions, WeChatLogin } from "@/features/auth/components/oauth2-login-options";
 import { TermsDialog } from "@/features/auth/components/terms-dialog";

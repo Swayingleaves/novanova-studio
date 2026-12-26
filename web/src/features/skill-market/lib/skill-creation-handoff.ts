@@ -1,4 +1,4 @@
-import type { SkillOption } from "@/services/api/server";
+import type { SkillOption } from "@/services/api/server-content";
 
 export type SkillCreationTarget = "image" | "video";
 

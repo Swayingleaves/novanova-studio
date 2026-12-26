@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.novanovastudio.security.AdminGuard;
 import com.alibaba.fastjson2.JSON;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -10,7 +11,6 @@ import com.novanovastudio.dto.SiteSettingsDtos;
 import com.novanovastudio.entity.PlatformSiteSettingsRecords;
 import com.novanovastudio.repository.SiteSettingsRepository;
 import com.novanovastudio.security.CurrentUserProvider;
-import com.novanovastudio.security.TeamScope;
 import com.novanovastudio.storage.MediaAccessService;
 import java.net.URI;
 import java.util.ArrayList;
@@ -344,13 +344,15 @@ public class SiteSettingsService {
             String theme = normalizeComposerEffectTheme(request == null ? null : request.theme());
             int density = normalizeComposerEffectDensity(request == null ? null : request.density());
             int pileHeight = normalizeComposerEffectPileHeight(request == null ? null : request.pileHeight());
-            return repository.upsertComposerEffectSettings(enabled, theme, density, pileHeight)
+            boolean cascadeEnabled = request != null && Boolean.TRUE.equals(request.cascadeEnabled());
+            return repository.upsertComposerEffectSettings(enabled, theme, density, pileHeight, cascadeEnabled)
                     .doOnNext(record -> log.info(
-                            "保存对话框上方动效配置成功: enabled={}, theme={}, density={}, pileHeight={}",
+                            "保存对话框上方动效配置成功: enabled={}, theme={}, density={}, pileHeight={}, cascadeEnabled={}",
                             enabled,
                             theme,
                             density,
-                            pileHeight))
+                            pileHeight,
+                            cascadeEnabled))
                     .map(SiteSettingsService::toDto)
                     .flatMap(settings -> signSettings(settings, MediaAccessService.Purpose.PREVIEW));
         }));
@@ -773,6 +775,7 @@ public class SiteSettingsService {
         int effectPileHeight = rawPileHeight == null
                 ? DEFAULT_COMPOSER_EFFECT_PILE_HEIGHT
                 : Math.max(MIN_COMPOSER_EFFECT_PILE_HEIGHT, Math.min(MAX_COMPOSER_EFFECT_PILE_HEIGHT, rawPileHeight));
+        boolean effectCascadeEnabled = Boolean.TRUE.equals(record.getComposerEffectCascadeEnabled());
         return new SiteSettingsDtos.SiteSettings(
                 record.getCreditStoreUrl(),
                 brandName,
@@ -789,7 +792,8 @@ public class SiteSettingsService {
                 effectEnabled,
                 effectTheme,
                 effectDensity,
-                effectPileHeight);
+                effectPileHeight,
+                effectCascadeEnabled);
     }
 
     /**
@@ -952,7 +956,8 @@ public class SiteSettingsService {
                             settings.composerEffectEnabled(),
                             settings.composerEffectTheme(),
                             settings.composerEffectDensity(),
-                            settings.composerEffectPileHeight());
+                            settings.composerEffectPileHeight(),
+                            settings.composerEffectCascadeEnabled());
                 });
     }
 
@@ -986,11 +991,6 @@ public class SiteSettingsService {
      * @return Mono<Void> 权限校验通过信号
      */
     private Mono<Void> requirePlatformAdministrator() {
-        return currentUserProvider.currentUser().flatMap(user -> TeamScope.current()
-                .filter(scope -> scope.teamId() == 0 && "admin".equals(user.role()))
-                .switchIfEmpty(Mono.error(new BusinessException(
-                        ErrorCode.PERMISSION_DENIED,
-                        SystemMessage.of("business.onlyPlatformAdministratorCanManageSiteSettings"))))
-                .then());
+        return AdminGuard.requirePlatformAdministrator(currentUserProvider, SystemMessage.of("business.onlyPlatformAdministratorCanManageSiteSettings")).then();
     }
 }

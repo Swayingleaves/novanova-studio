@@ -2,9 +2,12 @@ import localforage from "localforage";
 import { teamStorageKey } from "@/features/team/stores/use-team-store";
 import type { ProductDetails } from "@/services/api/ecommerce";
 import type { PersonaProfile, ViralCloneInput } from "@/services/api/viral-clone";
-import { DEFAULT_MAX_SHOT_DURATION_SECONDS, defaultCloneModeForTool, type AudioStrategy, type CloneMode, type ViralCloneKey } from "./modes";
+import { DEFAULT_MAX_SHOT_DURATION_SECONDS, defaultCloneModeForTool, type AudioStrategy, type CloneMode, type RoutePreference, type SegmentStrategy, type ViralCloneKey } from "./modes";
 
 export type ViralCloneDraft = {
+    presetKey?: ViralCloneKey;
+    routePreference?: RoutePreference;
+    segmentStrategy?: SegmentStrategy;
     sourceVideoKey?: string;
     trimRange?: { startSec: number; endSec: number };
     characterKeys: string[];
@@ -74,6 +77,11 @@ export async function loadViralCloneDraft(
             videoModel: stored?.videoModel || "",
             notes: stored?.notes || "",
             audioStrategy: stored?.audioStrategy || "native",
+            routePreference:
+                stored?.routePreference === "direct" || stored?.routePreference === "storyboard" || stored?.routePreference === "auto"
+                    ? stored.routePreference
+                    : "auto",
+            segmentStrategy: stored?.segmentStrategy === "cut" || stored?.segmentStrategy === "auto" ? stored.segmentStrategy : "auto",
             pauseAtCheckpoints: Boolean(stored?.pauseAtCheckpoints),
             imageQuality: stored?.imageQuality || "medium",
             imageResolution: stored?.imageResolution || "2K",
@@ -120,6 +128,83 @@ export async function clearViralCloneDraft(
     }
 }
 
+function unifiedStorageKey(userId: string | number | null | undefined): string {
+    return teamStorageKey(`viralClone:${userId ?? "guest"}:unified`);
+}
+
+/** 从 localforage 读取统一主工作台草稿（切换场景预设不丢失素材）。 */
+export async function loadUnifiedViralCloneDraft(
+    userId: string | number | null | undefined,
+): Promise<ViralCloneDraft | null> {
+    try {
+        const stored = await draftStorage.getItem<ViralCloneDraft>(unifiedStorageKey(userId));
+        if (!hasViralCloneDraftContent(stored)) return null;
+        return {
+            presetKey: stored?.presetKey || "singleShot",
+            routePreference:
+                stored?.routePreference === "direct" || stored?.routePreference === "storyboard" || stored?.routePreference === "auto"
+                    ? stored.routePreference
+                    : "auto",
+            segmentStrategy: stored?.segmentStrategy === "cut" || stored?.segmentStrategy === "auto" ? stored.segmentStrategy : "auto",
+            sourceVideoKey: stored?.sourceVideoKey?.trim() || undefined,
+            trimRange: stored?.trimRange,
+            characterKeys: Array.isArray(stored?.characterKeys) ? stored.characterKeys.filter(Boolean) : [],
+            personaId: stored?.personaId,
+            personaSnapshot: stored?.personaSnapshot,
+            productKeys: Array.isArray(stored?.productKeys) ? stored.productKeys.filter(Boolean) : [],
+            productId: stored?.productId,
+            productDetails: stored?.productDetails,
+            templateKey: stored?.templateKey,
+            aspectRatio: stored?.aspectRatio || "auto",
+            resolution: stored?.resolution || "720p",
+            imageModel: stored?.imageModel || "",
+            videoModel: stored?.videoModel || "",
+            notes: stored?.notes || "",
+            audioStrategy: stored?.audioStrategy || "native",
+            pauseAtCheckpoints: Boolean(stored?.pauseAtCheckpoints),
+            imageQuality: stored?.imageQuality || "medium",
+            imageResolution: stored?.imageResolution || "2K",
+            maxShotDurationSeconds: stored?.maxShotDurationSeconds ?? DEFAULT_MAX_SHOT_DURATION_SECONDS,
+            cloneMode: stored?.cloneMode === "direct" || stored?.cloneMode === "storyboard" ? stored.cloneMode : "storyboard",
+            updatedAt: stored?.updatedAt || Date.now(),
+        };
+    } catch {
+        return null;
+    }
+}
+
+/** 保存统一主工作台草稿。 */
+export async function saveUnifiedViralCloneDraft(
+    userId: string | number | null | undefined,
+    draft: ViralCloneDraft,
+): Promise<void> {
+    const key = unifiedStorageKey(userId);
+    if (!hasViralCloneDraftContent(draft)) {
+        try {
+            await draftStorage.removeItem(key);
+        } catch {
+            // 忽略本地存储异常
+        }
+        return;
+    }
+    try {
+        await draftStorage.setItem(key, { ...draft, updatedAt: Date.now() });
+    } catch {
+        // 忽略本地存储异常
+    }
+}
+
+/** 清空统一主工作台草稿。 */
+export async function clearUnifiedViralCloneDraft(
+    userId: string | number | null | undefined,
+): Promise<void> {
+    try {
+        await draftStorage.removeItem(unifiedStorageKey(userId));
+    } catch {
+        // 忽略本地存储异常
+    }
+}
+
 /** 构造切换到多镜头复刻时的目标草稿，保留目标模式既有模板与独立参数。 */
 export function buildMultiShotTransferDraft(
     current: ViralCloneDraft,
@@ -143,6 +228,7 @@ export function buildMultiShotTransferDraft(
         videoModel: existingTarget?.videoModel || current.videoModel,
         notes: current.notes.trim() ? current.notes : (existingTarget?.notes || ""),
         audioStrategy: current.audioStrategy,
+        segmentStrategy: current.segmentStrategy === "cut" || current.segmentStrategy === "auto" ? current.segmentStrategy : "auto",
         pauseAtCheckpoints: current.pauseAtCheckpoints,
         imageQuality: current.imageQuality,
         imageResolution: current.imageResolution,

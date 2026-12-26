@@ -18,6 +18,7 @@ import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.common.SystemMessage;
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos.AiChannelConfig;
 import com.novanovastudio.dto.AiTaskDtos.AiTaskMediaReference;
@@ -141,11 +142,11 @@ public class MartLLMProviderAdapter implements AiProviderAdapter {
             Long user = context.task().getUserId();
             return Flux.fromIterable(data).concatMap(entry -> {
                 JSONObject item = entry instanceof JSONObject json ? json : new JSONObject();
-                String url = AiTaskParameterReader.firstNonEmpty(item.getString("url")).trim();
+                String url = TextUtils.firstNonEmpty(item.getString("url")).trim();
                 // 没有链接或是 data: 地址时按 b64_json / data URL 转存，只有 http(s) 链接才下载。
                 if (!media.isHttpUrl(url)) return media.storeGeneratedImageItem(user, item, null, null, 0);
                 return media.storeGeneratedMediaUrl(user, AiTaskTypes.IMAGE, url,
-                        AiTaskParameterReader.firstNonEmpty(item.getString("mime_type"), item.getString("mimeType"), "image/png"),
+                        TextUtils.firstNonEmpty(item.getString("mime_type"), item.getString("mimeType"), "image/png"),
                         null, null, null, keyFor(channel, url));
             }).collectList().map(items -> JSONObject.of("items", items));
         });
@@ -247,7 +248,7 @@ public class MartLLMProviderAdapter implements AiProviderAdapter {
                                         context.task().getId(), e.getClass().getSimpleName());
                                 return Mono.empty();
                             }).flatMap(job -> {
-                                String status = AiTaskParameterReader.firstNonEmpty(job.getString("status")).toLowerCase(Locale.ROOT);
+                                String status = TextUtils.firstNonEmpty(job.getString("status")).toLowerCase(Locale.ROOT);
                                 if ("succeeded".equals(status)) return Mono.just(job);
                                 if (FAILED.contains(status)) return Mono.error(AiErrorSupport.providerTaskFailure(job, "MartLLM 视频任务失败"));
                                 if (!RUNNING.contains(status)) return Mono.error(AiErrorSupport.providerTaskFailure(job, "MartLLM 视频任务状态未知"));
@@ -277,7 +278,7 @@ public class MartLLMProviderAdapter implements AiProviderAdapter {
         JSONObject first = results == null || results.isEmpty() ? null : results.getJSONObject(0);
         String url = first == null ? null : first.getString("url");
         if (!StringUtils.hasText(url)) return Mono.error(AiErrorSupport.providerTaskFailure(job, "MartLLM 任务完成但没有视频地址"));
-        String mime = AiTaskParameterReader.firstNonEmpty(first.getString("content_type"), "video/mp4");
+        String mime = TextUtils.firstNonEmpty(first.getString("content_type"), "video/mp4");
         return media.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.VIDEO, url, mime, null, null, null,
                         keyFor(channel, url))
                 .map(item -> JSONObject.of("item", item, "providerTaskId", id));

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { saveAs } from "file-saver";
 import { App, Button, Form, Input, Modal, Select } from "antd";
 import { Download, FileUp, Upload } from "lucide-react";
 
@@ -11,7 +12,7 @@ import { SkillMarkdownImportModal } from "@/features/skill-market/components/ski
 import { formatSkillMarkdown } from "@/features/skill-market/lib/skill-markdown";
 import { SKILL_PROMPT_ACTIONS } from "@/features/skill-market/lib/skill-prompt-actions";
 import { uploadImage } from "@/features/storage/services/image-storage";
-import { createUserSkill, updateUserSkill, type SaveUserSkillInput, type SkillMarketCategory, type SkillMineCard, type SkillMode, type SkillPendingRevision, type SkillType } from "@/services/api/server";
+import { createUserSkill, updateUserSkill, type SaveUserSkillInput, type SkillMarketCategory, type SkillMineCard, type SkillMode, type SkillPendingRevision, type SkillType } from "@/services/api/server-content";
 
 type SkillEditorValues = {
     name: string;
@@ -141,13 +142,7 @@ export function SkillEditorModal({ open, skill, onClose, onSaved }: SkillEditorM
             workflowId: values.workflowId || "",
             systemPrompt: values.systemPrompt || "",
         });
-        const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = `${(values.name || "skill").replace(/[\\/:*?"<>|]/g, "_")}.SKILL.md`;
-        link.click();
-        URL.revokeObjectURL(url);
+        saveAs(new Blob([markdown], { type: "text/markdown;charset=utf-8" }), `${(values.name || "skill").replace(/[\\/:*?"<>|]/g, "_")}.SKILL.md`);
         message.success(translate("skillMarket.exportedSkillMd"));
     };
 

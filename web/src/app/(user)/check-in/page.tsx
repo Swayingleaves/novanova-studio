@@ -17,7 +17,7 @@ import dayjs from "dayjs";
 import Image from "next/image";
 
 import { useUserStore } from "@/features/auth/stores/use-user-store";
-import { getCheckInStatus, submitCheckIn } from "@/services/api/server";
+import { getCheckInStatus, submitCheckIn } from "@/services/api/server-credits";
 
 const CHECK_IN_STATUS_QUERY_KEY = "check-in-status";
 const WEEKDAY_LABELS = () => ([translate("checkIn.mon"), translate("checkIn.tue"), translate("checkIn.wed"), translate("checkIn.thu"), translate("checkIn.fri"), translate("checkIn.sat"), translate("checkIn.sun")]);

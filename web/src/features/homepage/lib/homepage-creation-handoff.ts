@@ -3,7 +3,7 @@ import type { CreationMode } from "@/features/generation/lib/creation-mode-prefe
 import type { ReferenceImage } from "@/features/generation/types/image";
 import type { ReferenceVideo } from "@/features/generation/types/media";
 import type { AiConfig, VideoGenerationMode } from "@/features/settings/stores/use-config-store";
-import type { SkillOption } from "@/services/api/server";
+import type { SkillOption } from "@/services/api/server-content";
 
 export type HomepageCreationTarget = "image" | "video";
 

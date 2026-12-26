@@ -6,13 +6,7 @@ import {
     createDeduplicatedLoader,
     type DeduplicatedLoadOptions,
 } from "@/shared/lib/page-activity-polling";
-import {
-    listMyNotifications,
-    listPublishedBanners,
-    markAllNotificationsRead,
-    markNotificationRead,
-    type SystemNotification,
-} from "@/services/api/server";
+import { listMyNotifications, listPublishedBanners, markAllNotificationsRead, markNotificationRead, type SystemNotification } from "@/services/api/server-content";
 import { listMyInvitations, type TeamInvitation } from "@/services/api/team";
 
 export type NotificationLoadOptions = DeduplicatedLoadOptions;

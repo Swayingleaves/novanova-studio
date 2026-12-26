@@ -1372,6 +1372,14 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 - `viral_clone_shots` 以 `(job_id, shot_index)` 为复合主键，保存原视频镜头时间区间、抽帧图 `source_frame_key`、原片段 `source_clip_key`、脚本提示词 `script_data`、首帧替换图结果与重试次数、单镜视频结果与生成轨模式，支持断点续跑与单镜重生成后重新合片。
 - 积分流水表 `user_credit_transactions` 的生成来源约束 `ck_user_credit_transactions_generation_source` 新增 `viralClone`。
 - 爆款复刻模板示意图回填（企业版 V161 / 社区版 V162）：为 12 个内置模板补充站内 `.webp` 示意图封面地址，已由管理员自定义上传的封面保留不变。
+- 爆款复刻 V2 Phase A 扩展（企业版 V177 / 社区版 V178）：
+  - `viral_clone_jobs` 新增 `anchor_shot_index`（`integer NOT NULL DEFAULT 1 CHECK (anchor_shot_index > 0)`，主视觉锚点镜头序号）、`analysis_attempt`（`integer NOT NULL DEFAULT 0`，分析修复自动重试次数）、`analysis_task_ids`（`jsonb NOT NULL DEFAULT '[]'::jsonb`，多批及修复重试分析任务 ID 列表）、`composition_version`（`integer NOT NULL DEFAULT 1`，成片包装乐观锁版本号）、`composition_spec`（`jsonb NOT NULL DEFAULT '{}'::jsonb`，合成与视觉包装配置）、`blueprint_id`（`uuid`，预留源蓝图标识）与 `batch_id`（`uuid`，预留批量变体批次标识）。
+  - `viral_clone_shots` 新增 `contact_sheet_key`（`varchar(500)`，2×2 关键帧网格图存储键）与 `overlay_data`（`jsonb NOT NULL DEFAULT '{}'::jsonb`，单镜字幕/高亮词/角标及语音扩展槽位）。
+  - `viral_clone_tools` 将 `singleShot`、`characterSwap`、`productPromo`、`talkingHead` 的 `maxDurationSeconds` 统一放开为 `60`、`maxShots` 统一放开为 `12`。
+- 爆款复刻 V2 Phase C 扩展（企业版 V178 / 社区版 V179）：
+  - 新增 `viral_clone_blueprints` 表（`id` 主键、`team_id`、`user_id`、`storage_id_snapshot`、`version` 乐观锁、`scope` 限定 `personal`/`team`/`official`、`blueprint_spec` 存摘要/槽位/镜头模板/默认包装与物理媒体坐标 `mediaObjects`、`use_count`、`status` 软删状态）。
+  - 新增 `viral_clone_batches` 表（`id` 主键、`(team_id, user_id, request_id)` 唯一幂等、`blueprint_id` 外键、`total_count`、`status` 含 `running`/`success`/`partialSuccess`/`failed`/`canceled`）。
+  - 为 `viral_clone_jobs` 补充 `blueprint_id`、`batch_id` 外键及 `(team_id, user_id, batch_id) WHERE batch_id IS NOT NULL` 部分索引。
 
 ## 平台 AI 对话框组件配置（企业版 V168 / 社区版 V169）
 
@@ -1399,6 +1407,7 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | `platform_site_settings` | `composer_effect_theme` | `VARCHAR(32) NOT NULL DEFAULT 'snow'` | 预设主题：`snow`（雪花）、`firecracker`（爆竹礼炮）、`flower`（鲜花花瓣）、`leaf`（秋日落叶）、`confetti`（彩纸屑庆典）、`apple`（平安果/下苹果）、`christmas`（圣诞欢庆） |
 | `platform_site_settings` | `composer_effect_density` | `INTEGER NOT NULL DEFAULT 60` | 飘落密度（`20`–`100`，默认 `60`） |
 | `platform_site_settings` | `composer_effect_pile_height` | `INTEGER NOT NULL DEFAULT 16` | 底部堆积高度像素（`0`–`28`，`0` 表示不堆积，默认 `16`） |
+| `platform_site_settings` | `composer_effect_cascade_enabled` | `BOOLEAN NOT NULL DEFAULT FALSE` | 首页对话框动效是否开启向下流淌效果：`true` 沿输入框与下方卡片外沿流淌飘落、`false` 仅在对话框上方展示（默认关闭；V176 / 社区版 V177） |
 
 后台入口为「界面管理 · 对话框上方动效」。读取沿用公开接口 `GET /api/v1/platform/getSiteSettings`，平台管理员保存走 `POST /api/v1/admin/platform/saveComposerEffectSettings`（仅平台空间的全局管理员可修改）。
 

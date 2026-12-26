@@ -4,7 +4,7 @@ import { Alert, Button, Input, Modal } from "antd";
 import { useMemo, useState } from "react";
 
 import { useTranslation } from "@/features/locale/use-translation";
-import type { ServerModelConfig } from "@/services/api/server";
+import type { ServerModelConfig } from "@/services/api/server-channels";
 
 import { parseCustomModelTransfer, type CustomModelTransferIssue } from "./model-config-transfer";
 

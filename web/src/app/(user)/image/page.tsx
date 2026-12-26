@@ -1,5 +1,6 @@
 "use client";
 import { ShareResultButton } from "@/features/shared-work/components/share-result-button";
+import { formatConversationTime, formatThreadSectionLabel, renderGenerationStyleSnapshots } from "@/features/generation/components/creation-thread-format";
 import { WatermarkBadge } from "@/features/watermark/components/watermark-badge";
 import { useGenerationShareSources } from "@/features/shared-work/use-generation-share-sources";
 import { useInsufficientCreditsPrompt } from "@/features/credits/use-insufficient-credits-prompt";
@@ -8,13 +9,12 @@ import { isImagePassCoveringRequest } from "@/features/credits/image-pass";
 import { invalidateMyImagePass, useMyImagePass } from "@/features/credits/use-my-image-pass";
 import { useSpaceBrand } from "@/features/team/use-space-brand";
 import { useQueryClient } from "@tanstack/react-query";
-import { currentLanguageTag } from "@/features/locale/translate";
 
 import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { BookOpen, CloudUpload, Download, FolderPlus, PenLine, Cog, LoaderCircle, Palette, RefreshCw, Sparkles, Upload } from "lucide-react";
+import { BookOpen, CloudUpload, Download, FolderPlus, PenLine, Cog, LoaderCircle, RefreshCw, Sparkles, Upload } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Image, Modal, Tag, Tooltip, Typography } from "antd";
 import { nanoid } from "nanoid";
@@ -34,6 +34,7 @@ import { useModelCreditBalance } from "@/features/team/credit-balance";
 import { requestCreditCost } from "@/features/generation/constants/credits";
 import type { CreationComposerAction, CreationConversationItem, CreationReferenceChip, CreationStyleOption, CreationThreadRound, CreationThreadSection } from "@/features/generation/components/creation-workspace-types";
 import { useAgentChatSSE } from "@/features/chat/use-agent-chat-sse";
+import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { useAgentThinking } from "@/features/chat/use-agent-thinking";
 import type { AgentActivityState, ChatAttachment, ChatMessageItem, ToolCallState } from "@/features/chat/types";
 import { buildChatThreadSection } from "@/features/generation/components/chat-thread-section";
@@ -82,12 +83,14 @@ import { clearResumedSkillConversation, skillOptionFromSnapshot, writeResumedSki
 import { clearInitialPromptFromLocation, readInitialPromptFromLocation } from "@/shared/lib/initial-prompt";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
-import { getAgentSessionSkills, getAgentSessionState, updateAgentSessionSkills, type AgentTimelineItem, type SuspendedQuestionPayload } from "@/features/canvas/api/agent";
+import { getAgentSessionSkills, getAgentSessionState, updateAgentSessionSkills, type AgentTimelineItem, type SuspendedQuestionPayload } from "@/services/api/canvas-agent";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { AgentQuestionCard } from "@/shared/components/agent-question-card";
 import { attachAskUserEchoesToRounds, buildAnsweredAskUserTimelineItem, injectAskUserEchoesIntoHistoryMessages, readAskUserCallId } from "@/shared/lib/agent-question-echo";
 import { mergeTimelineItems } from "@/shared/lib/agent-timeline";
-import { deleteGenerationLogs, getAgentSessionHistory, getAiTaskPollingIntervalMilliseconds, listGenerationStyles, listSkills, markGenerationLogViewed, renameGenerationLogTitle, waitAiTask, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server";
+import { getAiTaskPollingIntervalMilliseconds, waitAiTask } from "@/services/api/server-ai-task";
+import { listGenerationStyles, listSkills, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server-content";
+import { deleteGenerationLogs, getAgentSessionHistory, markGenerationLogViewed, renameGenerationLogTitle } from "@/services/api/server-media";
 import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-button";
 
 type GeneratedImage = {
@@ -149,6 +152,7 @@ type Conversation = GenerationLogStatusFields & {
 export default function ImagePage() {
     const translate = useTranslation();
     const { message, modal } = App.useApp();
+    const copyText = useCopyText();
     const fileInputRef = useRef<HTMLInputElement>(null);
     const uploadChoiceInputRef = useRef<HTMLInputElement>(null);
     const config = useConfigStore((state) => state.config);
@@ -1251,12 +1255,7 @@ export default function ImagePage() {
 
     const uploadResultToObjectStorage = async (image: GeneratedImage, index: number) => {
         if (image.objectStorage?.url) {
-            try {
-                await navigator.clipboard.writeText(image.objectStorage.url);
-                message.success(translate("image.cloudStorageURLCopied"));
-            } catch {
-                message.error(translate("image.failedToCopyCloudStorageURL"));
-            }
+            copyText(image.objectStorage.url, translate("image.cloudStorageURLCopied"));
             return;
         }
 
@@ -1856,7 +1855,7 @@ function buildImageThreadSections(
     for (let roundIndex = 0; roundIndex < activeConversation.rounds.length; roundIndex += 1) {
         const round = activeConversation.rounds[roundIndex];
         const nextRound = activeConversation.rounds[roundIndex + 1];
-        const label = formatThreadSectionLabel(round.createdAt);
+        const label = formatThreadSectionLabel(round.createdAt, translate("image.today"), translate("image.yesterday"));
         const rounds = sectionMap.get(label) || [];
         const mentionReferences: PromptImageReference[] = round.references.map((reference, index) => ({
             id: reference.id,
@@ -1945,7 +1944,7 @@ function buildImageThreadSections(
 
     if (trailingQuestionEchoes.length > 0 && activeConversation.rounds.length > 0) {
         const lastTimestamp = trailingQuestionEchoes[trailingQuestionEchoes.length - 1]?.createdAt || activeConversation.updatedAt || Date.now();
-        const label = formatThreadSectionLabel(lastTimestamp);
+        const label = formatThreadSectionLabel(lastTimestamp, translate("image.today"), translate("image.yesterday"));
         const rounds = sectionMap.get(label) || [];
         rounds.push({
             id: `ask-echo-trailing-${activeConversation.id}`,
@@ -1998,24 +1997,6 @@ function renderImageRoundReferences(round: Round) {
     );
 }
 
-function renderGenerationStyleSnapshots(snapshots?: GenerationStyleSnapshot[]) {
-    if (!snapshots?.length) return null;
-    return (
-        <div className="flex flex-wrap gap-2">
-            {snapshots.map((snapshot) => (
-                <span
-                    key={`generation-style-${snapshot.id}`}
-                    title={snapshot.stylePrompt}
-                    className="inline-flex max-w-52 items-center gap-1.5 rounded-full border border-[var(--studio-primary-line)] bg-[var(--studio-primary-soft)] px-2.5 py-1 text-xs font-medium text-[var(--studio-ink)]"
-                >
-                    <Palette className="size-3.5 shrink-0 text-[var(--studio-action)]" />
-                    <span className="truncate">{snapshot.name}</span>
-                </span>
-            ))}
-        </div>
-    );
-}
-
 function buildImageStatusText(round: Round): string {
     const pendingCount = round.results.filter((result) => result.status === "pending").length;
     const successCount = round.results.filter((result) => result.status === "success").length;
@@ -2048,36 +2029,6 @@ function buildImageAssistantText(round: Round): string {
     if (successCount) return canceledCount ? translate("image.completedImagesStopped", { value0: successCount, value1: canceledCount }) : translate("image.completedImages", { value0: successCount });
     if (canceledCount) return translate("image.generationStoppedYouCanGenerateAgain");
     return round.results.length ? translate("image.generationFailed") : "";
-}
-
-function formatConversationTime(value: number): string {
-    return new Date(value).toLocaleString(currentLanguageTag(), {
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-    });
-}
-
-function formatThreadSectionLabel(value: number): string {
-    const date = new Date(value);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
-
-    if (date >= today && date < tomorrow) {
-        return translate("image.today");
-    }
-    if (date >= yesterday && date < today) {
-        return translate("image.yesterday");
-    }
-    return date.toLocaleDateString(currentLanguageTag(), {
-        month: "long",
-        day: "numeric",
-    });
 }
 
 function ResultCard({

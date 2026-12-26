@@ -1,5 +1,6 @@
 package com.novanovastudio.ai.provider;
 
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSON;
@@ -90,7 +91,8 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
      * @return Mono<JSONObject> 文本结果
      */
     private Mono<JSONObject> executeTextTask(AiTaskExecutionContext context) {
-        return resolveReferenceUrls(context.task().getUserId(), AiTaskParameterReader.safeReferences(context.request().references()))
+        List<AiTaskDtos.AiTaskMediaReference> references = AiTaskParameterReader.safeReferences(context.request().references());
+        return resolveReferenceUrls(context.task().getUserId(), references)
                 .flatMap(imageUrls -> {
                     Map<String, Object> payload = new java.util.LinkedHashMap<>();
                     payload.put("model", context.model());
@@ -104,12 +106,18 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
                     } else {
                         List<Map<String, Object>> contentParts = new ArrayList<>();
                         contentParts.add(Map.of("type", "text", "text", context.request().prompt()));
-                        for (String imageUrl : imageUrls) {
-                            contentParts.add(Map.of("type", "image_url", "image_url", Map.of("url", imageUrl)));
+                        for (int i = 0; i < imageUrls.size(); i++) {
+                            if (i < references.size() && StringUtils.hasText(references.get(i).name())) {
+                                contentParts.add(Map.of("type", "text", "text", "[图" + (i + 1) + ": " + references.get(i).name().trim() + "]"));
+                            }
+                            contentParts.add(Map.of("type", "image_url", "image_url", Map.of("url", imageUrls.get(i))));
                         }
                         messages.add(Map.of("role", "user", "content", contentParts));
                     }
                     payload.put("messages", messages);
+                    if ("json_object".equals(AiTaskParameterReader.stringParameter(context.request().parameters(), "responseFormat", ""))) {
+                        payload.put("response_format", Map.of("type", "json_object"));
+                    }
                     applyThinkingConfiguration(payload, context);
                     return aiHttpClient.sendJsonRequest(context.channel(), "POST", "/chat/completions", AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
                             .map(AiJsonUtils::responsePayload)
@@ -202,7 +210,7 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
                     return aiHttpClient.sendJsonRequest(context.channel(), "POST", "/videos", payload);
                 }).flatMap(created -> {
                     JSONObject createdPayload = AiJsonUtils.responsePayload(created);
-                    String providerTaskId = AiTaskParameterReader.firstNonEmpty(createdPayload.getString("id"), createdPayload.getString("task_id"));
+                    String providerTaskId = TextUtils.firstNonEmpty(createdPayload.getString("id"), createdPayload.getString("task_id"));
                     if (!StringUtils.hasText(providerTaskId)) {
                         return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.videoAPIReturnedNoTaskID")));
                     }
@@ -232,14 +240,14 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
     private Mono<JSONObject> finishVideoTask(AiTaskExecutionContext context, String providerTaskId) {
         return pollVideoTask(context, providerTaskId)
                 .flatMap(finished -> {
-                    String resultUrl = AiTaskParameterReader.firstNonEmpty(finished.getString("url"), finished.getString("output_url"), finished.getString("video_url"), finished.getString("content_url"));
+                    String resultUrl = TextUtils.firstNonEmpty(finished.getString("url"), finished.getString("output_url"), finished.getString("video_url"), finished.getString("content_url"));
                     if (mediaSupport.isHttpUrl(resultUrl)) {
-                        return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.VIDEO, resultUrl, AiTaskParameterReader.firstNonEmpty(finished.getString("mime_type"), finished.getString("mimeType"), "video/mp4"), null, null, null)
+                        return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.VIDEO, resultUrl, TextUtils.firstNonEmpty(finished.getString("mime_type"), finished.getString("mimeType"), "video/mp4"), null, null, null)
                                 .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)))
                                 .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, finished));
                     }
                     return aiHttpClient.downloadBinary(context.channel(), "/videos/" + providerTaskId + "/content").flatMap(binary -> {
-                        String mimeType = AiTaskParameterReader.firstNonEmpty(finished.getString("mime_type"), finished.getString("mimeType"), binary.mimeType(), "video/mp4");
+                        String mimeType = TextUtils.firstNonEmpty(finished.getString("mime_type"), finished.getString("mimeType"), binary.mimeType(), "video/mp4");
                         GeneratedBinary video = new GeneratedBinary(binary.data(), mimeType);
                         return mediaSupport.storeGeneratedMedia(context.task().getUserId(), AiTaskTypes.VIDEO, "generated-video.mp4", video, null, null, null)
                                 .map(media -> AiJsonUtils.jsonObject(Map.of("item", media, "providerTaskId", providerTaskId)))
@@ -259,7 +267,7 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
                 .index()
                 .concatMap(tuple -> mediaSupport.resolveReferenceBinary(context.task().getUserId(), tuple.getT2(), "image/png")
                         .map(binary -> {
-                            String fileName = AiTaskParameterReader.firstNonEmpty(tuple.getT2().name(), "reference-" + (tuple.getT1() + 1) + "." + mediaSupport.fileExtension(binary.mimeType(), "png"));
+                            String fileName = TextUtils.firstNonEmpty(tuple.getT2().name(), "reference-" + (tuple.getT1() + 1) + "." + mediaSupport.fileExtension(binary.mimeType(), "png"));
                             return aiHttpClient.filePart("image", fileName, binary.mimeType(), binary.data());
                         }))
                 .collectList()
@@ -330,7 +338,7 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
                                     .retryWhen(AiTaskPollingSupport.statusQueryRetry(properties))
                                     .map(AiJsonUtils::responsePayload)
                                     .flatMap(response -> {
-                                        String status = AiTaskParameterReader.firstNonEmpty(response.getString("status")).toLowerCase();
+                                        String status = TextUtils.firstNonEmpty(response.getString("status")).toLowerCase();
                                         int progress = AiTaskPollingSupport.readProgress(response, Math.min(95, 20 + attempt));
                                         return context.updateRunningProgress(progress).then(Mono.defer(() -> {
                                             if (List.of("completed", "succeeded", "success").contains(status)) {
@@ -391,7 +399,7 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
             return "";
         }
         JSONObject message = choices.getJSONObject(0).getJSONObject("message");
-        return message == null ? "" : AiTaskParameterReader.firstNonEmpty(message.getString("content"));
+        return message == null ? "" : TextUtils.firstNonEmpty(message.getString("content"));
     }
 
     /**

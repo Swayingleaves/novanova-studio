@@ -8,14 +8,7 @@ import { Copy, Globe, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import {
-    createStandardOAuthProvider,
-    deleteStandardOAuthProvider,
-    listStandardOAuthProviders,
-    updateStandardOAuthProvider,
-    type StandardOAuthProviderInfo,
-    type StandardOAuthProviderInput,
-} from "@/services/api/server";
+import { createStandardOAuthProvider, deleteStandardOAuthProvider, listStandardOAuthProviders, updateStandardOAuthProvider, type StandardOAuthProviderInfo, type StandardOAuthProviderInput } from "@/services/api/server-auth";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 /** 标准 OAuth2 渠道 ID 前缀与随机十六进制位数：c + 20 位小写十六进制。 */

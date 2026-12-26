@@ -1,6 +1,6 @@
 import { infiniteQueryOptions } from "@tanstack/react-query";
 
-import type { ServerGenerationLogPage } from "@/services/api/server";
+import type { ServerGenerationLogPage } from "@/services/api/server-media";
 
 /** 两个创作页面共用页码规则，刷新时顺序重读已加载的页面。 */
 export function generationLogQueryOptions<Conversation>(

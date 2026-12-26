@@ -47,6 +47,8 @@ class SharedWorkCopyServiceTest {
         SharedWorkRepository repository = mock(SharedWorkRepository.class);
         PersistenceRepository persistenceRepository = mock(PersistenceRepository.class);
         PersistenceService persistenceService = mock(PersistenceService.class);
+        ProjectAssetService projectAssetService = mock(ProjectAssetService.class);
+        ObjectStorageConfigService objectStorageConfigService = mock(ObjectStorageConfigService.class);
         StorageBillingService billing = mock(StorageBillingService.class);
         SharedWorkMediaService media = mock(SharedWorkMediaService.class);
         ObjectStorageService storage = mock(ObjectStorageService.class);
@@ -114,7 +116,7 @@ class SharedWorkCopyServiceTest {
 
         when(works.published(shareCode)).thenReturn(Mono.just(work));
         when(repository.media(shareCode)).thenReturn(Flux.just(videoAsset, imgAsset));
-        when(persistenceService.getObjectStorageForCleanup(storageId)).thenReturn(Mono.just(config));
+        when(objectStorageConfigService.getObjectStorageForCleanup(storageId)).thenReturn(Mono.just(config));
         when(storage.createReadUrl(any(), anyString(), anyString(), anyString(), anyBoolean(), any(Instant.class)))
                 .thenAnswer(invocation -> "https://signed.example/" + invocation.getArgument(1, String.class) + "?sign=temp");
 
@@ -125,13 +127,13 @@ class SharedWorkCopyServiceTest {
             return Mono.empty();
         });
         AtomicReference<JSONObject> savedProject = new AtomicReference<>();
-        when(persistenceService.saveProject(any())).thenAnswer(invocation -> {
+        when(projectAssetService.saveProject(any())).thenAnswer(invocation -> {
             savedProject.set(invocation.getArgument(0));
             return Mono.empty();
         });
 
         SharedWorkCopyService service = new SharedWorkCopyService(
-                works, repository, persistenceRepository, persistenceService, billing, media, storage, httpClient, properties, currentUser, transactions);
+                works, repository, persistenceRepository, persistenceService, projectAssetService, objectStorageConfigService, billing, media, storage, httpClient, properties, currentUser, transactions);
 
         Mono<SharedWorkDtos.CopyResult> call = service.copy(shareCode)
                 .contextWrite(context -> context.put(CurrentUserProvider.CURRENT_USER_CONTEXT_KEY,

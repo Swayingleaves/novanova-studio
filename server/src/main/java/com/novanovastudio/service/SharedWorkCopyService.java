@@ -52,6 +52,12 @@ public class SharedWorkCopyService {
     private final PersistenceRepository persistenceRepository;
     /** 现有画布保存及存储配置。 */
     private final PersistenceService persistenceService;
+
+    /** 项目、素材与生成记录服务。 */
+    private final ProjectAssetService projectAssetService;
+
+    /** 对象存储配置服务。 */
+    private final ObjectStorageConfigService objectStorageConfigService;
     /** 容量及持久化清理。 */
     private final StorageBillingService billing;
     /** 私有媒体与临时文件。 */
@@ -104,7 +110,7 @@ public class SharedWorkCopyService {
                                 JSONObject document = document(id, work, copied);
                                 return Flux.fromIterable(prepared)
                                         .concatMap(item -> persistenceRepository.saveMedia(item.record()))
-                                        .then(persistenceService.saveProject(document))
+                                        .then(projectAssetService.saveProject(document))
                                         .as(transactions::transactional)
                                         .doOnSuccess(ignored -> log.info("零物理拷贝复刻画布完成: shareCode={}, userId={}, documentId={}, mediaCount={}",
                                                 code, userId, id, prepared.size()))
@@ -126,7 +132,7 @@ public class SharedWorkCopyService {
             return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "原分享媒体缺少存储配置标识"));
         }
         return Flux.fromIterable(storageIds)
-                .flatMap(storageId -> persistenceService.getObjectStorageForCleanup(storageId)
+                .flatMap(storageId -> objectStorageConfigService.getObjectStorageForCleanup(storageId)
                         .contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true))
                         .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "原分享媒体存储配置不存在")))
                         .map(config -> Map.entry(storageId, config)), 4)
@@ -166,7 +172,7 @@ public class SharedWorkCopyService {
     /** @param work 无媒体的已公开画布 @return 新个人画布 */
     private Mono<SharedWorkDtos.CopyResult> saveEmptyCanvas(JSONObject work) {
         String id = UUID.randomUUID().toString();
-        return persistenceService.saveProject(document(id, work, Map.of())).thenReturn(new SharedWorkDtos.CopyResult(id));
+        return projectAssetService.saveProject(document(id, work, Map.of())).thenReturn(new SharedWorkDtos.CopyResult(id));
     }
 
     /**

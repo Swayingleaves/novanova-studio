@@ -1,4 +1,4 @@
-import type { AiTextMessage } from "@/features/generation/api/image";
+import type { AiTextMessage } from "@/services/api/image";
 import { imageReferenceLabel } from "@/features/generation/lib/image-reference-prompt";
 import type { ReferenceImage } from "@/features/generation/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/features/generation/types/media";

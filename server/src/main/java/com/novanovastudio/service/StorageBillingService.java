@@ -42,7 +42,7 @@ public class StorageBillingService {
     /** 复用平台积分到期优先扣减。 */
     private final CreditGrantService creditGrantService;
     /** 对象存储配置按需加载，避免与持久化服务形成循环构造。 */
-    private final ObjectProvider<PersistenceService> persistenceServiceProvider;
+    private final ObjectProvider<ObjectStorageConfigService> objectStorageConfigServiceProvider;
     /** 永久容量服务按需加载，沿用统一上传入口。 */
     private final ObjectProvider<StorageCapacityService> capacityServiceProvider;
     /** 存储提供方适配器。 */
@@ -220,7 +220,7 @@ public class StorageBillingService {
      * @return 完成信号，失败留待重试
      */
     private Mono<Void> deletePendingObject(JSONObject object) {
-        return persistenceServiceProvider.getObject().getObjectStorageForCleanup(object.getString("storageId"))
+        return objectStorageConfigServiceProvider.getObject().getObjectStorageForCleanup(object.getString("storageId"))
                 .flatMap(config -> Mono.fromRunnable(() -> objectStorageService.deletePrivateObject(config, object.getString("objectKey")))
                         .subscribeOn(Schedulers.boundedElastic()))
                 .then(repository.deletionResult(object.getLongValue("id"), ""))

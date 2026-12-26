@@ -38,6 +38,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     composerEffectTheme: "snow",
     composerEffectDensity: 60,
     composerEffectPileHeight: 16,
+    composerEffectCascadeEnabled: false,
 };
 
 /** 规范化页脚自定义链接分组，去除首尾空白、将空白可选字段归一为 null 并过滤无效空项。 */
@@ -88,6 +89,7 @@ export function normalizeSiteSettings(raw: Partial<SiteSettings> | null | undefi
         composerEffectTheme: normalizeComposerEffectTheme(raw?.composerEffectTheme),
         composerEffectDensity: clampNumber(raw?.composerEffectDensity, 20, 100, DEFAULT_SITE_SETTINGS.composerEffectDensity),
         composerEffectPileHeight: clampNumber(raw?.composerEffectPileHeight, 0, 28, DEFAULT_SITE_SETTINGS.composerEffectPileHeight),
+        composerEffectCascadeEnabled: Boolean(raw?.composerEffectCascadeEnabled),
     };
 }
 

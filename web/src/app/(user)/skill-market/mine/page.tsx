@@ -8,7 +8,7 @@ import { SkillMarketCardView } from "@/features/skill-market/components/skill-ma
 import { SkillMarketSectionNav } from "@/features/skill-market/components/skill-market-section-nav";
 import { useTranslation } from "@/features/locale/use-translation";
 import { useRouter } from "@/shared/lib/team-navigation";
-import { deleteUserSkill, getSkillDetail, listMySkills, submitSkillReview, unfavoriteSkill, withdrawSkill, type SkillMarketDetail, type SkillMineCard, type SkillReviewStatus } from "@/services/api/server";
+import { deleteUserSkill, getSkillDetail, listMySkills, submitSkillReview, unfavoriteSkill, withdrawSkill, type SkillMarketDetail, type SkillMineCard, type SkillReviewStatus } from "@/services/api/server-content";
 
 const statusKey: Record<SkillReviewStatus, string> = {
     private: "skillMarket.private",

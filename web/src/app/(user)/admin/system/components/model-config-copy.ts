@@ -1,5 +1,5 @@
 import type { CustomModelGroupConfig, VideoGenerationConstraints, VideoGenerationMode } from "@/features/settings/stores/use-config-store";
-import type { ServerModelConfig } from "@/services/api/server";
+import type { ServerModelConfig } from "@/services/api/server-channels";
 
 import { modelConfigIdentity } from "./model-config-draft";
 

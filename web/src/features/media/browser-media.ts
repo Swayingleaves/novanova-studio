@@ -24,6 +24,30 @@ export function assertWebCodecsSupported(): void {
     }
 }
 
+/** 检测当前浏览器是否具备本地 WebCodecs 编解码能力。 */
+export function isWebCodecsSupported(): boolean {
+    return Boolean(globalThis.isSecureContext && typeof globalThis.VideoEncoder !== "undefined");
+}
+
+/**
+ * 让出主线程且避开后台标签页 setTimeout(0) 1000ms 节流。
+ * 优先使用 scheduler.yield()，回退 MessageChannel 宏任务。
+ */
+export function yieldToMain(): Promise<void> {
+    const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+    if (scheduler && typeof scheduler.yield === "function") {
+        return scheduler.yield();
+    }
+    if (typeof MessageChannel !== "undefined") {
+        return new Promise<void>((resolve) => {
+            const channel = new MessageChannel();
+            channel.port1.onmessage = () => resolve();
+            channel.port2.postMessage(null);
+        });
+    }
+    return new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
 /** 将视频宽高规整为 H.264 要求的偶数像素。 */
 export function evenDimension(value: number, fallback: number): number {
     const safe = Number.isFinite(value) && value > 0 ? Math.round(value) : fallback;
@@ -143,6 +167,45 @@ export async function decodeAudioBlob(blob: Blob): Promise<AudioBuffer | null> {
     } finally {
         await audioCtx.close().catch(() => undefined);
     }
+}
+
+/**
+ * 使用 mediabunny AudioBufferSink 流式解码音轨并重采样对齐为 48kHz 双声道，
+ * 避免 new AudioContext() 实例限制、Autoplay Policy 挂起与整文件 arrayBuffer() 内存峰值。
+ */
+export async function decodeAudioTrackWithMediabunny(
+    audioTrack: unknown,
+    targetDurationSeconds: number,
+    startSec = 0,
+    endSec?: number,
+    sampleRate = DEFAULT_AUDIO_SAMPLE_RATE,
+    channels = DEFAULT_AUDIO_CHANNELS,
+): Promise<AudioBuffer> {
+    const { AudioBufferSink } = await import("mediabunny");
+    const safeTarget = Math.max(0.05, targetDurationSeconds);
+    const frameCount = Math.max(1, Math.round(safeTarget * sampleRate));
+    const offline = new OfflineAudioContext(channels, frameCount, sampleRate);
+    if (audioTrack) {
+        const sink = new AudioBufferSink(audioTrack as ConstructorParameters<typeof AudioBufferSink>[0]);
+        const rangeEnd = endSec !== undefined ? endSec : startSec + safeTarget;
+        for await (const wrapped of sink.buffers(startSec, rangeEnd)) {
+            if (!wrapped?.buffer) continue;
+            const offsetSec = wrapped.timestamp - startSec;
+            if (offsetSec >= safeTarget) break;
+            if (offsetSec + wrapped.buffer.duration <= 0) continue;
+            const node = offline.createBufferSource();
+            node.buffer = wrapped.buffer;
+            if (offsetSec >= 0) {
+                node.connect(offline.destination);
+                node.start(offsetSec);
+            } else {
+                const skipSec = -offsetSec;
+                node.connect(offline.destination);
+                node.start(0, skipSec);
+            }
+        }
+    }
+    return offline.startRendering();
 }
 
 /**
@@ -308,6 +371,7 @@ export async function clipVideoBlobInBrowser(
     options: {
         fps?: number;
         videoBitrate?: number;
+        maxEdge?: number;
         onProgress?: (progress: VideoClipProgress) => void;
         signal?: AbortSignal;
     } = {},
@@ -351,8 +415,12 @@ export async function clipVideoBlobInBrowser(
             throw new Error("视频裁剪时长至少需要 0.1 秒");
         }
 
-        const outWidth = evenDimension(videoTrack.displayWidth, 1280);
-        const outHeight = evenDimension(videoTrack.displayHeight, 720);
+        const rawW = videoTrack.displayWidth || 1280;
+        const rawH = videoTrack.displayHeight || 720;
+        const maxEdge = options.maxEdge ?? 0;
+        const scaleDown = maxEdge > 0 && Math.max(rawW, rawH) > maxEdge ? maxEdge / Math.max(rawW, rawH) : 1;
+        const outWidth = evenDimension(rawW * scaleDown, 1280);
+        const outHeight = evenDimension(rawH * scaleDown, 720);
         const fps = options.fps ?? 30;
         const clipDurationSec = clipDurationMs / 1000;
         const frameCount = Math.max(1, Math.round(clipDurationSec * fps));
@@ -375,7 +443,7 @@ export async function clipVideoBlobInBrowser(
         const canvas = document.createElement("canvas");
         canvas.width = outWidth;
         canvas.height = outHeight;
-        const ctx = canvas.getContext("2d");
+        const ctx = canvas.getContext("2d", { colorSpace: "srgb" });
         if (!ctx) throw new Error("无法创建浏览器渲染画布");
 
         const output = new Output({
@@ -410,43 +478,39 @@ export async function clipVideoBlobInBrowser(
             let frameIdx = 0;
             for await (const sample of sink.samplesAtTimestamps(timestamps)) {
                 assertNotAborted();
-                ctx.fillStyle = "#000000";
-                ctx.fillRect(0, 0, outWidth, outHeight);
                 if (sample) {
-                    const scale = Math.min(outWidth / sample.displayWidth, outHeight / sample.displayHeight);
-                    const drawW = sample.displayWidth * scale;
-                    const drawH = sample.displayHeight * scale;
-                    sample.draw(ctx, (outWidth - drawW) / 2, (outHeight - drawH) / 2, drawW, drawH);
-                    sample.close();
+                    try {
+                        ctx.fillStyle = "#000000";
+                        ctx.fillRect(0, 0, outWidth, outHeight);
+                        const scale = Math.min(outWidth / sample.displayWidth, outHeight / sample.displayHeight);
+                        const drawW = sample.displayWidth * scale;
+                        const drawH = sample.displayHeight * scale;
+                        sample.draw(ctx, (outWidth - drawW) / 2, (outHeight - drawH) / 2, drawW, drawH);
+                    } finally {
+                        sample.close();
+                    }
                 }
                 await videoSource.add(frameIdx / fps, 1 / fps);
                 frameIdx += 1;
-                if (frameIdx % 6 === 0 || frameIdx === frameCount) {
+                if (frameIdx % 12 === 0 || frameIdx === frameCount) {
                     options.onProgress?.({
                         percent: Math.round((frameIdx / frameCount) * 85),
                         message: `正在裁剪视频（${Math.round((frameIdx / frameCount) * 100)}%）…`,
                     });
-                    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+                    await yieldToMain();
                 }
             }
 
-            if (audioSource) {
+            if (audioSource && audioTrack) {
                 assertNotAborted();
                 options.onProgress?.({ percent: 90, message: "正在处理裁剪音轨…" });
-                const decoded = await decodeAudioBlob(blob);
-                if (decoded && decoded.duration > 0) {
-                    const targetFrames = Math.max(1, Math.round(clipDurationSec * DEFAULT_AUDIO_SAMPLE_RATE));
-                    const offline = new OfflineAudioContext(DEFAULT_AUDIO_CHANNELS, targetFrames, DEFAULT_AUDIO_SAMPLE_RATE);
-                    const srcNode = offline.createBufferSource();
-                    srcNode.buffer = decoded;
-                    srcNode.connect(offline.destination);
-                    srcNode.start(0, startSec, clipDurationSec);
-                    const rendered = await offline.startRendering();
-                    await pushAudioBufferInChunks(audioSource, rendered);
-                } else {
-                    const silent = await normalizeAudioToLength(null, clipDurationSec);
-                    await pushAudioBufferInChunks(audioSource, silent);
-                }
+                const rendered = await decodeAudioTrackWithMediabunny(
+                    audioTrack,
+                    clipDurationSec,
+                    startSec,
+                    startSec + clipDurationSec,
+                );
+                await pushAudioBufferInChunks(audioSource, rendered);
             }
 
             videoSource.close();
@@ -469,43 +533,192 @@ export async function clipVideoBlobInBrowser(
                 await output.cancel().catch(() => undefined);
             }
             throw error;
+        } finally {
+            canvas.width = 0;
+            canvas.height = 0;
         }
     } finally {
         input.dispose();
     }
 }
 
+function computeMedian(values: number[]): number {
+    if (values.length === 0) return 0;
+    const sorted = [...values].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
+
+function computeFrameFeatures(data: Uint8ClampedArray): { hist: Float32Array; luma: Uint8Array; meanLuma: number } {
+    const pixelCount = data.length / 4;
+    // 8-bin 归一化 RGB 颜色直方图（24 维），对相机微晃/人物小动作鲁棒，对切镜敏感。
+    const hist = new Float32Array(24);
+    const luma = new Uint8Array(pixelCount);
+    let lumaSum = 0;
+    for (let i = 0, p = 0; i < data.length; i += 4, p += 1) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        hist[r >> 5] += 1;
+        hist[8 + (g >> 5)] += 1;
+        hist[16 + (b >> 5)] += 1;
+        const y = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+        luma[p] = y;
+        lumaSum += y;
+    }
+    const norm = Math.max(1, pixelCount);
+    for (let k = 0; k < 24; k += 1) {
+        hist[k] /= norm;
+    }
+    return { hist, luma, meanLuma: lumaSum / norm };
+}
+
+function detectCutsFromFeatureSeries(
+    samples: Array<{ tMs: number; hist: Float32Array; luma: Uint8Array; meanLuma: number }>,
+    minGapMs: number,
+): number[] {
+    if (samples.length < 3) return [];
+    const scores: Array<{ tMs: number; score: number }> = [];
+    for (let i = 1; i < samples.length; i += 1) {
+        const prev = samples[i - 1];
+        const cur = samples[i];
+        // RGB 直方图交集距离（0~1）
+        let intersection = 0;
+        for (let k = 0; k < 24; k += 1) {
+            intersection += Math.min(prev.hist[k], cur.hist[k]);
+        }
+        const histDist = Math.max(0, 1 - intersection / 3);
+        // 归一化亮度平均绝对差（0~1）
+        let lumaDiff = 0;
+        for (let p = 0; p < cur.luma.length; p += 1) {
+            lumaDiff += Math.abs(cur.luma[p] - prev.luma[p]);
+        }
+        const lumaMae = lumaDiff / (Math.max(1, cur.luma.length) * 255);
+        scores.push({ tMs: cur.tMs, score: 0.65 * histDist + 0.35 * lumaMae });
+    }
+
+    const scoreValues = scores.map((s) => s.score);
+    const med = computeMedian(scoreValues);
+    const absDevs = scoreValues.map((v) => Math.abs(v - med));
+    const mad = Math.max(0.02, computeMedian(absDevs));
+    const adaptiveThreshold = Math.max(0.24, Math.min(0.65, med + 4.0 * mad));
+
+    const candidates: Array<{ tMs: number; strength: number }> = [];
+    for (let i = 0; i < scores.length; i += 1) {
+        const s = scores[i];
+        if (s.score >= adaptiveThreshold) {
+            candidates.push({ tMs: s.tMs, strength: s.score });
+        }
+    }
+
+    // 黑场/淡入淡出检测：连续 2 帧平均亮度 < 12 时在黑场中点落一个切点。
+    let darkStartIdx = -1;
+    for (let i = 0; i < samples.length; i += 1) {
+        if (samples[i].meanLuma < 12) {
+            if (darkStartIdx < 0) darkStartIdx = i;
+        } else if (darkStartIdx >= 0) {
+            if (i - darkStartIdx >= 2) {
+                const midMs = Math.round((samples[darkStartIdx].tMs + samples[i - 1].tMs) / 2);
+                candidates.push({ tMs: midMs, strength: 1 });
+            }
+            darkStartIdx = -1;
+        }
+    }
+
+    candidates.sort((a, b) => a.tMs - b.tMs);
+    const cuts: number[] = [];
+    let lastCutMs = 0;
+    for (const c of candidates) {
+        if (c.tMs < minGapMs) continue;
+        if (c.tMs - lastCutMs >= minGapMs) {
+            cuts.push(c.tMs);
+            lastCutMs = c.tMs;
+        }
+    }
+    return cuts;
+}
+
 /**
- * 浏览器端简易帧差转场检测：低分辨率采样比较相邻帧 RGB 平均绝对差，返回候选切点毫秒数组。
+ * 浏览器端双特征自适应转场检测：
+ * - 支持 WebCodecs VideoDecoder 时优先使用 mediabunny CanvasSink 单遍顺序解码（快 10~30 倍，自动应用旋转/翻转）；
+ * - 仅在无 VideoDecoder 环境下回退 `<video>` 500ms 步长抽帧；解码失败显式抛错，禁止静默吞错。
  */
 export async function detectSceneCutsInBrowser(
     blob: Blob,
     durationMs: number,
-    options: { sampleStepMs?: number; threshold?: number; minGapMs?: number } = {},
+    options: { sampleStepMs?: number; minGapMs?: number } = {},
 ): Promise<number[]> {
-    const sampleStepMs = options.sampleStepMs ?? 500;
-    const threshold = options.threshold ?? 32;
-    const minGapMs = options.minGapMs ?? 2000;
+    const minGapMs = options.minGapMs ?? 1500;
     if (durationMs < minGapMs * 2) return [];
+    const sampleStepMs = options.sampleStepMs ?? (durationMs > 30_000 ? 350 : 250);
 
+    if (typeof globalThis.VideoDecoder !== "undefined") {
+        const { ALL_FORMATS, BlobSource, CanvasSink, Input } = await import("mediabunny");
+        const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+        try {
+            const videoTrack = await input.getPrimaryVideoTrack();
+            if (!videoTrack) {
+                throw new Error("原视频缺少有效画面轨，无法检测转场切点");
+            }
+            const sink = new CanvasSink(videoTrack, {
+                width: 96,
+                height: 54,
+                fit: "fill",
+                poolSize: 2,
+            });
+            const maxTsSec = Math.max(0, durationMs / 1000 - 0.05);
+            const tMsList: number[] = [];
+            for (let t = 0; t < durationMs; t += sampleStepMs) {
+                tMsList.push(t);
+            }
+            const timestamps = tMsList.map((t) => Math.min(maxTsSec, t / 1000));
+            const features: Array<{ tMs: number; hist: Float32Array; luma: Uint8Array; meanLuma: number }> = [];
+            let idx = 0;
+            const scratch = document.createElement("canvas");
+            scratch.width = 96;
+            scratch.height = 54;
+            const scratchCtx = scratch.getContext("2d", { willReadFrequently: true, colorSpace: "srgb" });
+            if (!scratchCtx) {
+                throw new Error("无法初始化转场检测画布");
+            }
+            try {
+                for await (const wrapped of sink.canvasesAtTimestamps(timestamps)) {
+                    const tMs = tMsList[idx] ?? Math.round((wrapped?.timestamp ?? 0) * 1000);
+                    idx += 1;
+                    if (!wrapped?.canvas) continue;
+                    scratchCtx.drawImage(wrapped.canvas, 0, 0, 96, 54);
+                    const data = scratchCtx.getImageData(0, 0, 96, 54).data;
+                    features.push({ tMs, ...computeFrameFeatures(data) });
+                    if (idx % 20 === 0) {
+                        await yieldToMain();
+                    }
+                }
+            } finally {
+                scratch.width = 0;
+                scratch.height = 0;
+            }
+            return detectCutsFromFeatureSeries(features, minGapMs);
+        } finally {
+            input.dispose();
+        }
+    }
+
+    // 降级路径：仅在不支持 WebCodecs VideoDecoder 的旧浏览器使用，放宽步长到 500ms。
+    const fallbackStep = Math.max(500, sampleStepMs);
     const objectUrl = URL.createObjectURL(blob);
     const video = document.createElement("video");
     video.muted = true;
     video.playsInline = true;
     video.preload = "auto";
     const canvas = document.createElement("canvas");
-    canvas.width = 64;
-    canvas.height = 36;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    canvas.width = 96;
+    canvas.height = 54;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true, colorSpace: "srgb" });
     if (!ctx) {
         URL.revokeObjectURL(objectUrl);
-        return [];
+        throw new Error("无法初始化降级转场检测画布");
     }
-
-    const cuts: number[] = [];
-    let prevPixels: Uint8ClampedArray | null = null;
-    let lastCutMs = 0;
-
+    const features: Array<{ tMs: number; hist: Float32Array; luma: Uint8Array; meanLuma: number }> = [];
     try {
         await new Promise<void>((resolve, reject) => {
             const cleanup = () => {
@@ -526,8 +739,7 @@ export async function detectSceneCutsInBrowser(
             video.addEventListener("error", onError);
             video.src = objectUrl;
         });
-
-        for (let t = 0; t < durationMs; t += sampleStepMs) {
+        for (let t = 0; t < durationMs; t += fallbackStep) {
             video.currentTime = Math.min(Math.max(0, durationMs / 1000 - 0.05), t / 1000);
             await new Promise<void>((resolve) => {
                 const done = () => {
@@ -537,32 +749,241 @@ export async function detectSceneCutsInBrowser(
                 video.addEventListener("seeked", done);
                 setTimeout(done, 1_500);
             });
-            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-            const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-            if (prevPixels) {
-                let diff = 0;
-                const pixelCount = canvas.width * canvas.height;
-                for (let i = 0; i < data.length; i += 4) {
-                    diff += Math.abs(data[i] - prevPixels[i]);
-                    diff += Math.abs(data[i + 1] - prevPixels[i + 1]);
-                    diff += Math.abs(data[i + 2] - prevPixels[i + 2]);
-                }
-                const meanDiff = diff / (pixelCount * 3);
-                if (meanDiff >= threshold && t - lastCutMs >= minGapMs) {
-                    cuts.push(t);
-                    lastCutMs = t;
-                }
-            }
-            prevPixels = new Uint8ClampedArray(data);
+            ctx.drawImage(video, 0, 0, 96, 54);
+            features.push({ tMs: t, ...computeFrameFeatures(ctx.getImageData(0, 0, 96, 54).data) });
         }
-        return cuts;
-    } catch {
-        return [];
+        return detectCutsFromFeatureSeries(features, minGapMs);
     } finally {
+        canvas.width = 0;
+        canvas.height = 0;
         video.removeAttribute("src");
         video.load();
         URL.revokeObjectURL(objectUrl);
     }
+}
+
+export type ShotFrameAndSheetResult = {
+    shotIndex: number;
+    frame: { blob: Blob; width: number; height: number };
+    contactSheet: { blob: Blob; width: number; height: number };
+};
+
+function renderContactSheetCanvas(
+    shotIndex: number,
+    startMs: number,
+    endMs: number,
+    cells: Array<{ canvas: HTMLCanvasElement; tMs: number }>,
+): Promise<{ blob: Blob; width: number; height: number }> {
+    const useTwoByOne = cells.length <= 2;
+    const cols = 2;
+    const rows = useTwoByOne ? 1 : 2;
+    const sheetW = 1024;
+    const headerH = 40;
+    const cellW = Math.floor(sheetW / cols);
+    const refCanvas = cells[0]?.canvas;
+    const aspect = refCanvas && refCanvas.width > 0 && refCanvas.height > 0 ? refCanvas.height / refCanvas.width : 16 / 9;
+    const clampedAspect = Math.max(0.5, Math.min(1.85, aspect));
+    const cellH = Math.round(cellW * clampedAspect);
+    const sheetH = headerH + cellH * rows;
+
+    const sheet = document.createElement("canvas");
+    sheet.width = sheetW;
+    sheet.height = sheetH;
+    const ctx = sheet.getContext("2d", { colorSpace: "srgb" });
+    if (!ctx) {
+        return Promise.reject(new Error("无法创建关键帧网格画布"));
+    }
+    ctx.fillStyle = "#111111";
+    ctx.fillRect(0, 0, sheetW, sheetH);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 20px sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+        `SHOT s${shotIndex} | ${(startMs / 1000).toFixed(1)}s - ${(endMs / 1000).toFixed(1)}s`,
+        16,
+        headerH / 2,
+    );
+
+    cells.forEach((cell, idx) => {
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        const x = col * cellW;
+        const y = headerH + row * cellH;
+        const scale = Math.min(cellW / Math.max(1, cell.canvas.width), cellH / Math.max(1, cell.canvas.height));
+        const dw = cell.canvas.width * scale;
+        const dh = cell.canvas.height * scale;
+        ctx.drawImage(cell.canvas, x + (cellW - dw) / 2, y + (cellH - dh) / 2, dw, dh);
+        ctx.strokeStyle = "rgba(255,255,255,0.22)";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x + 1, y + 1, cellW - 2, cellH - 2);
+        const label = `s${shotIndex}-${idx + 1} ${(cell.tMs / 1000).toFixed(1)}s`;
+        ctx.font = "bold 16px sans-serif";
+        const tw = ctx.measureText(label).width;
+        ctx.fillStyle = "rgba(0,0,0,0.68)";
+        ctx.fillRect(x + 8, y + 8, tw + 14, 26);
+        ctx.fillStyle = "#ffffff";
+        ctx.textBaseline = "middle";
+        ctx.fillText(label, x + 15, y + 21);
+    });
+
+    return new Promise((resolve, reject) => {
+        sheet.toBlob(
+            (blob) => {
+                sheet.width = 0;
+                sheet.height = 0;
+                if (!blob || blob.size === 0) {
+                    reject(new Error(`镜头 ${shotIndex} 关键帧网格图导出失败`));
+                    return;
+                }
+                resolve({ blob, width: sheetW, height: sheetH });
+            },
+            "image/jpeg",
+            0.82,
+        );
+    });
+}
+
+/**
+ * 单遍遍历抽取全部分镜的干净首帧（最大边 1280）与 2×2（短镜 1×2）带时间戳关键帧网格图（最大边 1024），
+ * 消除逐帧重建 <video> 与随机 seek 开销。
+ */
+export async function extractShotsFramesAndSheetsInBrowser(
+    blob: Blob,
+    segments: Array<{ shotIndex: number; startMs: number; endMs: number }>,
+    onProgress?: (message: string) => void,
+): Promise<ShotFrameAndSheetResult[]> {
+    if (segments.length === 0) return [];
+    const requests: Array<{ shotIndex: number; role: "frame" | "cell"; tMs: number }> = [];
+    for (const seg of segments) {
+        const span = Math.max(100, seg.endMs - seg.startMs);
+        const frameMs = Math.min(Math.max(seg.startMs, seg.endMs - 80), seg.startMs + 200);
+        requests.push({ shotIndex: seg.shotIndex, role: "frame", tMs: frameMs });
+        const percents = span < 2000 ? [0.1, 0.9] : [0.05, 0.35, 0.65, 0.9];
+        for (const p of percents) {
+            requests.push({ shotIndex: seg.shotIndex, role: "cell", tMs: Math.round(seg.startMs + span * p) });
+        }
+    }
+    requests.sort((a, b) => a.tMs - b.tMs);
+
+    const frameMap = new Map<number, { blob: Blob; width: number; height: number }>();
+    const cellsMap = new Map<number, Array<{ canvas: HTMLCanvasElement; tMs: number }>>();
+
+    const snapshotCanvas = (draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void, srcW: number, srcH: number, maxEdge: number) => {
+        const largest = Math.max(srcW, srcH, 1);
+        const scale = largest > maxEdge ? maxEdge / largest : 1;
+        const w = Math.max(2, Math.round(srcW * scale));
+        const h = Math.max(2, Math.round(srcH * scale));
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext("2d", { colorSpace: "srgb" });
+        if (ctx) draw(ctx, w, h);
+        return c;
+    };
+
+    const canvasToJpeg = (c: HTMLCanvasElement, quality: number) =>
+        new Promise<{ blob: Blob; width: number; height: number }>((resolve, reject) => {
+            const w = c.width;
+            const h = c.height;
+            c.toBlob(
+                (result) => {
+                    c.width = 0;
+                    c.height = 0;
+                    if (!result || result.size === 0) {
+                        reject(new Error("抽帧 JPEG 导出失败"));
+                        return;
+                    }
+                    resolve({ blob: result, width: w, height: h });
+                },
+                "image/jpeg",
+                quality,
+            );
+        });
+
+    if (typeof globalThis.VideoDecoder !== "undefined") {
+        const { ALL_FORMATS, BlobSource, Input, VideoSampleSink } = await import("mediabunny");
+        const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+        try {
+            const videoTrack = await input.getPrimaryVideoTrack();
+            if (!videoTrack) throw new Error("原视频缺少有效画面轨");
+            const totalDurationSec = await videoTrack.computeDuration();
+            const maxTsSec = Math.max(0, (totalDurationSec || segments[segments.length - 1].endMs / 1000) - 0.01);
+            const sink = new VideoSampleSink(videoTrack);
+            const timestamps = requests.map((r) => Math.min(maxTsSec, Math.max(0, r.tMs / 1000)));
+            let idx = 0;
+            onProgress?.(`正在单遍抽取 ${segments.length} 个镜头首帧与关键帧网格图…`);
+            for await (const sample of sink.samplesAtTimestamps(timestamps)) {
+                const req = requests[idx++];
+                if (!req || !sample) continue;
+                try {
+                    if (req.role === "frame") {
+                        const c = snapshotCanvas(
+                            (ctx, w, h) => sample.draw(ctx, 0, 0, w, h),
+                            sample.displayWidth,
+                            sample.displayHeight,
+                            1280,
+                        );
+                        frameMap.set(req.shotIndex, await canvasToJpeg(c, 0.9));
+                    } else {
+                        const c = snapshotCanvas(
+                            (ctx, w, h) => sample.draw(ctx, 0, 0, w, h),
+                            sample.displayWidth,
+                            sample.displayHeight,
+                            512,
+                        );
+                        const list = cellsMap.get(req.shotIndex) ?? [];
+                        list.push({ canvas: c, tMs: req.tMs });
+                        cellsMap.set(req.shotIndex, list);
+                    }
+                } finally {
+                    sample.close();
+                }
+                if (idx % 8 === 0) {
+                    await yieldToMain();
+                }
+            }
+        } finally {
+            input.dispose();
+        }
+    } else {
+        // 降级路径：仅在不支持 VideoDecoder 的旧浏览器使用。
+        for (const req of requests) {
+            const extracted = await extractVideoFrameAtMsJpeg(blob, req.tMs, req.role === "frame" ? 1280 : 512, 0.88);
+            if (!extracted) continue;
+            if (req.role === "frame") {
+                frameMap.set(req.shotIndex, extracted);
+            } else {
+                const bitmap = await createImageBitmap(extracted.blob);
+                try {
+                    const c = snapshotCanvas((ctx, w, h) => ctx.drawImage(bitmap, 0, 0, w, h), bitmap.width, bitmap.height, 512);
+                    const list = cellsMap.get(req.shotIndex) ?? [];
+                    list.push({ canvas: c, tMs: req.tMs });
+                    cellsMap.set(req.shotIndex, list);
+                } finally {
+                    bitmap.close();
+                }
+            }
+        }
+    }
+
+    const results: ShotFrameAndSheetResult[] = [];
+    for (const seg of segments) {
+        const frame = frameMap.get(seg.shotIndex);
+        if (!frame) {
+            throw new Error(`镜头 ${seg.shotIndex} 首帧抽取失败`);
+        }
+        const cells = cellsMap.get(seg.shotIndex) ?? [];
+        const contactSheet =
+            cells.length > 0
+                ? await renderContactSheetCanvas(seg.shotIndex, seg.startMs, seg.endMs, cells)
+                : frame;
+        for (const cell of cells) {
+            cell.canvas.width = 0;
+            cell.canvas.height = 0;
+        }
+        results.push({ shotIndex: seg.shotIndex, frame, contactSheet });
+    }
+    return results;
 }
 
 /**

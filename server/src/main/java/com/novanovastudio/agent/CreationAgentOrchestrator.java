@@ -1,5 +1,6 @@
 package com.novanovastudio.agent;
 
+import com.novanovastudio.service.ProjectAssetService;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSON;
@@ -83,6 +84,9 @@ public class CreationAgentOrchestrator {
     private final SkillService skillService;
     /** 持久化服务（对话生成记录） */
     private final PersistenceService persistenceService;
+
+    /** 项目、素材与生成记录服务。 */
+    private final ProjectAssetService projectAssetService;
     /** Java固定注册的画布工具 */
     private final AgentToolRegistry toolRegistry;
     /** 画布快照裁剪器，避免完整快照原样发给大模型 */
@@ -334,7 +338,7 @@ public class CreationAgentOrchestrator {
         String title = StringUtils.hasText(message)
                 ? (message.length() > 30 ? message.substring(0, 30) : message) : "新对话";
         return Mono.defer(() -> {
-                    Mono<Void> save = persistenceService.ensureGenerationLog(userId, sessionId, logType, title);
+                    Mono<Void> save = projectAssetService.ensureGenerationLog(userId, sessionId, logType, title);
                     return save == null ? Mono.empty() : save;
                 })
                 .onErrorResume(exception -> {
@@ -398,7 +402,7 @@ public class CreationAgentOrchestrator {
                     round.put("createdAt", System.currentTimeMillis());
                     String title = StringUtils.hasText(message)
                             ? (message.length() > 30 ? message.substring(0, 30) : message) : "新对话";
-                    Mono<Void> save = persistenceService.saveOrUpdateGenerationRound(userId, session.id(), logType, title, round);
+                    Mono<Void> save = projectAssetService.saveOrUpdateGenerationRound(userId, session.id(), logType, title, round);
                     return Mono.defer(() -> save == null ? Mono.empty() : save)
                             .onErrorResume(exception -> {
                                 log.warn("保存澄清问答轮次失败: sessionId={}, 原因={}", session.id(), exception.getMessage());
@@ -1261,7 +1265,7 @@ public class CreationAgentOrchestrator {
      */
     private Mono<Void> saveImageConfirmationRound(Long userId, AgentSession session, AgentChatRequest request,
                                                   CreationPlan plan) {
-        if (persistenceService == null) {
+        if (projectAssetService == null) {
             return Mono.empty();
         }
         Mono<VideoWorkflowContext> contextMono = videoWorkflowContextRepository == null
@@ -1285,7 +1289,7 @@ public class CreationAgentOrchestrator {
             round.put("createdAt", System.currentTimeMillis());
             String title = StringUtils.hasText(request.message())
                     ? (request.message().length() > 30 ? request.message().substring(0, 30) : request.message()) : "新对话";
-            Mono<Void> save = persistenceService.saveOrUpdateGenerationRound(userId, session.id(), "video", title, round);
+            Mono<Void> save = projectAssetService.saveOrUpdateGenerationRound(userId, session.id(), "video", title, round);
             return save == null ? Mono.empty() : save;
         }).onErrorResume(exception -> {
             log.warn("保存图片确认轮次失败: sessionId={}, 原因={}", session.id(), exception.getMessage());

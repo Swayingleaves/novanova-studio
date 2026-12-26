@@ -17,6 +17,7 @@ import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.common.SystemMessage;
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
 import java.io.IOException;
@@ -250,7 +251,7 @@ public class LooplingProviderAdapter implements AiProviderAdapter {
                                         return Mono.empty();
                                     }))
                     .flatMap(job -> {
-                        String status = AiTaskParameterReader.firstNonEmpty(job.getString("status")).toLowerCase(Locale.ROOT);
+                        String status = TextUtils.firstNonEmpty(job.getString("status")).toLowerCase(Locale.ROOT);
                         if ("succeeded".equals(status)) return Mono.just(job);
                         if (List.of("failed", "cancelled", "canceled").contains(status)) {
                             return Mono.error(AiErrorSupport.providerTaskFailure(job, "loopling任务生成失败"));
@@ -303,7 +304,7 @@ public class LooplingProviderAdapter implements AiProviderAdapter {
      */
     private Mono<JSONObject> store(AiTaskExecutionContext context, JSONObject job) {
         JSONObject video = job.getJSONObject("video");
-        String url = video == null ? "" : AiTaskParameterReader.firstNonEmpty(video.getString("url"));
+        String url = video == null ? "" : TextUtils.firstNonEmpty(video.getString("url"));
         if (!StringUtils.hasText(url)) {
             return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.looplingTaskCompletedWithoutVideoURL")));
         }
@@ -378,7 +379,7 @@ public class LooplingProviderAdapter implements AiProviderAdapter {
      */
     private static long deadline(JSONObject job) {
         try {
-            return Instant.parse(AiTaskParameterReader.firstNonEmpty(job.getString("deadline_at"))).toEpochMilli() + 60_000;
+            return Instant.parse(TextUtils.firstNonEmpty(job.getString("deadline_at"))).toEpochMilli() + 60_000;
         } catch (DateTimeParseException exception) {
             return 0;
         }

@@ -5,7 +5,8 @@ import { currentLanguageTag } from "@/features/locale/translate";
 import { translateMessage as translate } from "@/features/locale/translate";
 import { AudioLines, CalendarCheck, Coins, Gift, Image as ImageIcon, MessageSquareText, RotateCcw, ShoppingCart, Sparkles, TimerOff, UserCog, UserPlus, Video } from "lucide-react";
 
-import type { ServerCreditDirection, ServerCreditDistributionItem, ServerCreditSource, ServerCreditTransactionType, ServerGenerationSource, ServerGenerationTaskType, ServerUserCreditTransaction } from "@/services/api/server";
+import type { ServerGenerationSource, ServerGenerationTaskType } from "@/services/api/server-ai-task";
+import type { ServerCreditDirection, ServerCreditDistributionItem, ServerCreditSource, ServerCreditTransactionType, ServerUserCreditTransaction } from "@/services/api/server-credits";
 
 export const CREDIT_TRANSACTION_PAGE_SIZE = 20;
 

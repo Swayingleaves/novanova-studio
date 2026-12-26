@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import static com.novanovastudio.common.TextUtils.truncate;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentScopeAgentFactory;
@@ -950,7 +951,4 @@ public class ScriptDirectImportService {
         return value == null ? "" : value;
     }
 
-    private String truncate(String value, int max) {
-        return value.length() <= max ? value : value.substring(0, max);
-    }
 }

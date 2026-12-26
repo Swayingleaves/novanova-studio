@@ -5,7 +5,7 @@ import { App, Button, Input, Modal } from "antd";
 import { Mail } from "lucide-react";
 
 import { useUserStore } from "@/features/auth/stores/use-user-store";
-import { bindCurrentUserEmail, logoutCurrentUser, sendBindEmailCode } from "@/services/api/server";
+import { bindCurrentUserEmail, logoutCurrentUser, sendBindEmailCode } from "@/services/api/server-auth";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PRIVATE_RELAY_SUFFIX = "@privaterelay.linux.do";

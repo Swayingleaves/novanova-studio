@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { useUserStore } from "../auth/stores/use-user-store.ts";
-import { getCurrentUserInfo, loginByAccount } from "../../services/api/server.ts";
+import { getCurrentUserInfo, loginByAccount } from "../../services/api/server-auth.ts";
 import { teamPath, useTeamStore } from "./stores/use-team-store.ts";
 import { subscribeSessionNavigation } from "./session-navigation.ts";
 

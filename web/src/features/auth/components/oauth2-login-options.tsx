@@ -10,7 +10,7 @@ import { LogIn } from "lucide-react";
 import { storeOAuth2Redirect } from "@/features/auth/lib/oauth2-login";
 import { oauth2ProviderIconPath } from "@/features/auth/lib/oauth2-provider-icons";
 import { TermsDialog } from "./terms-dialog";
-import { prepareOAuth2Authorization, type OAuth2ProviderInfo } from "@/services/api/server";
+import { prepareOAuth2Authorization, type OAuth2ProviderInfo } from "@/services/api/server-auth";
 
 type OAuth2LoginOptionsProps = {
     /** OAuth2登录成功后的站内跳转目标 */
@@ -145,17 +145,18 @@ export function WeChatLogin({ invitationCode, redirectPath, agreedToTerms }: Pic
     });
     return (
         <div className="mb-4 text-center">
-            <div className="grid min-h-[200px] place-items-center">
+            <div className="grid min-h-[300px] place-items-center">
                 {storageReady === false ? <p role="alert">{translate("auth.sessionStorageUnavailableCannotStartSignIn")}</p>
                     : storageReady === null || authorization.isFetching ? <Spin />
                     : authorization.isError ? <p role="alert">{authorization.error.message || translate("auth.failedToPrepareAuthorization")}</p>
                     : authorization.data ? (
-                        // 微信精简模式的码区为顶部居中的 160px 正方形，包含四周留白。
-                        <div className="relative size-[200px] overflow-hidden rounded-lg">
+                        // 保留微信精简登录页完整视口，同时兼容 PC 微信快捷登录与二维码扫码回退。
+                        <div className="h-[300px] w-full max-w-[300px] overflow-hidden rounded-lg">
                             <iframe
                                 title={translate("auth.weChatSignIn")}
                                 src={authorization.data.authorizationPath}
-                                className="absolute left-1/2 top-0 h-[400px] w-[300px] max-w-none origin-top -translate-x-1/2 scale-125 border-0"
+                                allow="local-network-access"
+                                className="size-full border-0"
                             />
                         </div>
                     ) : null}

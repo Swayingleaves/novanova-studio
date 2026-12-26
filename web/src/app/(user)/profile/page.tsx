@@ -10,7 +10,7 @@ import { Alert, App, Avatar, Button, Descriptions, Form, Input, Modal, Popconfir
 import { useQuery } from "@tanstack/react-query";
 import { Bell, Camera, Copy, Link2, LockKeyhole, LogIn, Save, Unlink, Volume2 } from "lucide-react";
 
-import { changeCurrentUserPassword, getCurrentUserInfo, getInvitationInfo, listLinkedIdentities, unlinkIdentity, updateCurrentUserProfile } from "@/services/api/server";
+import { changeCurrentUserPassword, getCurrentUserInfo, getInvitationInfo, listLinkedIdentities, unlinkIdentity, updateCurrentUserProfile } from "@/services/api/server-auth";
 import { oauth2ProviderIconPath } from "@/features/auth/lib/oauth2-provider-icons";
 import { uploadMediaFile } from "@/features/storage/services/file-storage";
 import { useUserStore, type ServerUserProfile } from "@/features/auth/stores/use-user-store";

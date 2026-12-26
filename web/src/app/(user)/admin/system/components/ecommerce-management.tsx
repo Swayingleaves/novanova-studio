@@ -6,7 +6,8 @@ import { creationTools, type CreationKey } from "@/features/ecommerce/creation-t
 import { uploadImage } from "@/features/storage/services/image-storage";
 import { nanoid } from "nanoid";
 import { getProductImageTool, publishProductImageTool, type ProductImageTool } from "@/services/api/ecommerce";
-import { modelOptionLabel, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { ModelMultiPicker, ModelPicker } from "@/features/settings/components/model-picker";
+import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 
 const field = "block mt-2 w-full rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] p-2";
 
@@ -39,6 +40,10 @@ function ToolSettings({ toolKey }: { toolKey: CreationKey }) {
     return (
         <form className="max-w-3xl" onSubmit={async event => {
             event.preventDefault();
+            if (settings.models.length > 0 && !settings.defaultModel) {
+                setNotice("已限制允许的模型，请同时选择一个默认模型");
+                return;
+            }
             setSaving(true);
             try {
                 const version = await publishProductImageTool(tool);
@@ -53,15 +58,36 @@ function ToolSettings({ toolKey }: { toolKey: CreationKey }) {
                 <label><input type="checkbox" checked={settings.enabled} onChange={event => update({ enabled: event.target.checked })} /> 上架工具</label>
                 <label>工具名称<input required maxLength={40} className={field} value={settings.name} onChange={event => update({ name: event.target.value })} /></label>
                 <label>介绍<textarea required maxLength={300} className={field} value={settings.description} onChange={event => update({ description: event.target.value })} /></label>
-                <label>允许的模型（不选则开放全部可用图生图模型）
-                    <select multiple className={field} value={settings.models} onChange={event => update({ models: Array.from(event.target.selectedOptions, option => option.value), defaultModel: "" })}>
-                        {Array.from(new Set([...models, ...settings.models])).map(model => <option key={model} value={model}>{modelOptionLabel(config, model, false)}</option>)}
-                    </select>
-                </label>
-                <label>默认模型<select required={!!settings.models.length} className={field} value={settings.defaultModel} onChange={event => update({ defaultModel: event.target.value })}>
-                    <option value="">{settings.models.length ? "请选择模型" : "使用空间默认图片模型"}</option>
-                    {(settings.models.length ? settings.models : models).map(model => <option key={model} value={model}>{modelOptionLabel(config, model, false)}</option>)}
-                </select></label>
+                <div className="space-y-2">
+                    <span className="block">允许的模型（不选则开放全部可用图生图模型）</span>
+                    <ModelMultiPicker
+                        config={config}
+                        capability="image"
+                        modelOptions={models}
+                        values={settings.models}
+                        fullWidth
+                        disabled={saving}
+                        placeholder="不选则开放全部可用图生图模型"
+                        onChange={next => update({
+                            models: next,
+                            defaultModel: !next.length || next.includes(settings.defaultModel) ? settings.defaultModel : "",
+                        })}
+                    />
+                </div>
+                <div className="space-y-2">
+                    <span className="block">默认模型</span>
+                    <ModelPicker
+                        config={config}
+                        capability="image"
+                        modelOptions={settings.models.length ? settings.models : models}
+                        value={settings.defaultModel}
+                        allowClear={!settings.models.length}
+                        fullWidth
+                        disabled={saving}
+                        placeholder={settings.models.length ? "请选择默认模型" : "使用空间默认图片模型"}
+                        onChange={val => update({ defaultModel: val })}
+                    />
+                </div>
                 <label>系统提示词<textarea required maxLength={4000} rows={4} className={field} value={settings.instruction} onChange={event => update({ instruction: event.target.value })} /></label>
                 <h3 className="font-semibold">效果模板</h3>
                 {settings.templates.map((template, index) => {

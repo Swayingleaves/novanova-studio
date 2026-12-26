@@ -1,4 +1,4 @@
-import type { ServerUserImagePassStatus } from "@/services/api/server";
+import type { ServerUserImagePassStatus } from "@/services/api/server-credits";
 
 const RESOLUTION_RANKS: Record<string, number> = {
     "1K": 1,

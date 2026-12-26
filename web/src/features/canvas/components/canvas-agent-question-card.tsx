@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, HelpCircle } from "lucide-react";
 import { useTranslation } from "@/features/locale/use-translation";
-import type { SuspendedQuestionPayload } from "../api/agent";
+import type { SuspendedQuestionPayload } from "../../../services/api/canvas-agent";
 import { useCanvasTheme } from "./canvas-theme-provider";
 
 type AnswerState = Record<string, { selectedValues: string[]; customText: string }>;

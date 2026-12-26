@@ -46,6 +46,33 @@ public class VideoCompositionTaskRepository {
     }
 
     /**
+     * 原子创建已完成的浏览器端分镜成片记录。
+     *
+     * @param task VideoCompositionTask 已完成的成片任务记录
+     * @return Mono<Void> 保存结果
+     */
+    public Mono<Void> createCompletedStoryboardExport(VideoCompositionTask task) {
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                INSERT INTO video_composition_tasks(
+                    id, user_id, status, progress, source_storage_keys, task_type, project_id,
+                    input_snapshot, result_data, error_message, started_at, completed_at
+                )
+                VALUES (
+                    :id, :userId, 'succeeded', 100, '[]'::jsonb, 'storyboardExport', :projectId,
+                    CAST(:inputSnapshot AS jsonb), CAST(:resultData AS jsonb), '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+                )
+                """)
+                .bind("id", task.getId())
+                .bind("userId", task.getUserId())
+                .bind("inputSnapshot", task.getInputSnapshot() == null ? "{}" : task.getInputSnapshot())
+                .bind("resultData", task.getResultData() == null ? "{}" : task.getResultData());
+        spec = task.getProjectId() == null ? spec.bindNull("projectId", String.class) : spec.bind("projectId", task.getProjectId());
+        return spec.fetch()
+                .rowsUpdated()
+                .then();
+    }
+
+    /**
      * 按用户和任务ID查询任务。
      *
      * @param userId Long 用户ID
@@ -61,16 +88,36 @@ public class VideoCompositionTaskRepository {
     }
 
     /**
-     * 查询当前用户在项目下最近的分镜导出任务。
+     * 查询当前用户在项目下最近已保存的分镜成片记录（按分集隔离，未传分集时查询全集记录）。
      *
      * @param userId 当前用户标识
      * @param projectId 漫剧项目标识
-     * @return 最近导出任务
+     * @param episodeId 分集标识，为空或 "all" 时匹配全集成片
+     * @return 最近已完成的成片记录
      */
-    public Mono<VideoCompositionTask> getLatestStoryboardExport(Long userId, String projectId) {
-        return queryTask("WHERE user_id = :userId AND project_id = :projectId AND task_type = 'storyboardExport' ORDER BY created_at DESC, id DESC LIMIT 1")
-                .bind("userId", userId).bind("projectId", projectId)
-                .map((row, metadata) -> RowMappers.videoCompositionTask(row)).one();
+    public Mono<VideoCompositionTask> getLatestStoryboardExport(Long userId, String projectId, String episodeId) {
+        boolean hasEpisode = episodeId != null && !episodeId.isBlank() && !"all".equals(episodeId);
+        if (hasEpisode) {
+            return queryTask("""
+                    WHERE user_id = :userId AND project_id = :projectId AND task_type = 'storyboardExport'
+                      AND status = 'succeeded' AND input_snapshot->>'episodeId' = :episodeId
+                    ORDER BY created_at DESC, id DESC LIMIT 1
+                    """)
+                    .bind("userId", userId)
+                    .bind("projectId", projectId)
+                    .bind("episodeId", episodeId.trim())
+                    .map((row, metadata) -> RowMappers.videoCompositionTask(row))
+                    .one();
+        }
+        return queryTask("""
+                WHERE user_id = :userId AND project_id = :projectId AND task_type = 'storyboardExport'
+                  AND status = 'succeeded' AND COALESCE(input_snapshot->>'episodeId', '') = ''
+                ORDER BY created_at DESC, id DESC LIMIT 1
+                """)
+                .bind("userId", userId)
+                .bind("projectId", projectId)
+                .map((row, metadata) -> RowMappers.videoCompositionTask(row))
+                .one();
     }
 
     /**

@@ -36,7 +36,7 @@ import {
 
 import { useTranslation } from "@/features/locale/use-translation";
 import { cancelAiTasksWithRefundPolicy } from "@/features/generation/lib/cancel-provider-generation";
-import { getAiTaskInfo } from "@/services/api/server";
+import { getAiTaskInfo } from "@/services/api/server-ai-task";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { useResizableRightPanel } from "@/shared/hooks/use-resizable-right-panel";
 import { modelOptionName, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
@@ -52,7 +52,6 @@ import { usePendingImpactTargets } from "../hooks/use-pending-impact-targets";
 import { useComicDramaStore, type ComicDramaSplitDraftPayload } from "../stores/use-comic-drama-store";
 import { useVideoExportSettingsStore } from "../stores/use-video-export-settings-store";
 import {
-    exportComicDramaVideo,
     listComicDramaAssetVersions,
     listComicDramaAssetVersionsByIds,
     readComicDramaMediaUrl,
@@ -85,6 +84,7 @@ import { readPromptBody } from "../lib/prompt-references";
 import { AssetFormDrawer } from "./asset-form-drawer";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import { ComicDramaAgentPanel } from "./comic-drama-agent-panel";
+import { EpisodeMergedVideoPanel } from "./episode-merged-video-panel";
 import { FinalPromptPreviewModal } from "./final-prompt-preview-modal";
 import { ProjectAssetPickerModal } from "./project-asset-picker-modal";
 import { ShotAssetAddButton } from "./shot-asset-add-button";
@@ -163,9 +163,13 @@ export function UnifiedStudioStage({
     const pushAgentEvent = useComicDramaStore((state) => state.pushAgentEvent);
     const updateAgentEvent = useComicDramaStore((state) => state.updateAgentEvent);
     const removeAgentEvent = useComicDramaStore((state) => state.removeAgentEvent);
+    const episodeExportRequest = useComicDramaStore((state) => state.episodeExportRequest);
+    const clearEpisodeExportRequest = useComicDramaStore((state) => state.clearEpisodeExportRequest);
     const { handleGenerationError } = useComicDramaErrorGuide();
 
     const [viewMode, setViewMode] = useState<MainViewMode>("list");
+    const [previewSubMode, setPreviewSubMode] = useState<"shots" | "merged">("shots");
+    const [mergedAutoStartNonce, setMergedAutoStartNonce] = useState(0);
     const [filter, setFilter] = useState<ShotFilter>("all");
     const [rightOpen, setRightOpen] = useState(true);
     const [rightTab, setRightTab] = useState<RightTab>("agent");
@@ -215,7 +219,6 @@ export function UnifiedStudioStage({
     const [loadingAssetBatchId, setLoadingAssetBatchId] = useState<string | null>(null);
     const [composingShotId, setComposingShotId] = useState<string | null>(null);
     const [batchComposing, setBatchComposing] = useState(false);
-    const [exporting, setExporting] = useState(false);
     const [stoppingMediaId, setStoppingMediaId] = useState<string | null>(null);
 
     /** 停止进行中的镜头视频任务，沿用统一的退款确认策略（已发送 API 请求时弹窗确认且不退积分）。 */
@@ -863,28 +866,34 @@ export function UnifiedStudioStage({
         });
     };
 
+    // 响应外部「合成成片 / 一键导出 / 5.成片」跳转请求
+    useEffect(() => {
+        if (!episodeExportRequest) return;
+        setViewMode("preview");
+        setPreviewSubMode("merged");
+        setPreviewPlaying(false);
+        if (episodeExportRequest.autoStart) {
+            setMergedAutoStartNonce((n) => n + 1);
+        }
+        clearEpisodeExportRequest();
+    }, [episodeExportRequest, clearEpisodeExportRequest]);
+
+    const openMergedPreview = (autoStart = false) => {
+        setViewMode("preview");
+        setPreviewSubMode("merged");
+        setPreviewPlaying(false);
+        if (autoStart) {
+            setMergedAutoStartNonce((n) => n + 1);
+        }
+    };
+
     const handleExportCurrentEpisode = async (): Promise<boolean> => {
         if (!videoExportEnabled) {
             message.info("当前系统未开启视频导出功能");
             return false;
         }
-        setExporting(true);
-        try {
-            const task = await exportComicDramaVideo(workspace.projectId, episodeId === "all" ? null : episodeId);
-            if (task.status === "pendingBrowserExport" && task.inputSnapshot) {
-                const { exportStoryboardInBrowser } = await import("@/features/comic-drama/lib/browser-storyboard-export");
-                await exportStoryboardInBrowser(task);
-                message.success("本集 MP4 成片已在浏览器端合成完成，可在多轨精剪中下载");
-            } else {
-                message.success("本集 MP4 导出任务已创建，可在多轨精剪中查看进度与下载");
-            }
-            return true;
-        } catch (error) {
-            handleGenerationError(error, { fallbackMessage: "创建导出任务失败" });
-            return false;
-        } finally {
-            setExporting(false);
-        }
+        openMergedPreview(true);
+        return true;
     };
 
     const handleMentionShot = (shotId: string) => {
@@ -926,8 +935,8 @@ export function UnifiedStudioStage({
                 const includeAssets = needsSplit || missingAssetVersionIds.length > 0;
                 const includePrompts = needsSplit || missingPromptShotIds.length > 0;
                 const includeVideos = needsSplit || missingVideoShotIds.length > 0;
-                const includeExport = videoExportEnabled;
-                if (!includeSplit && !includeAssets && !includePrompts && !includeVideos && !includeExport) {
+                const includeExport = false;
+                if (!includeSplit && !includeAssets && !includePrompts && !includeVideos) {
                     message.info("当前分集所有步骤均已完成");
                     return true;
                 }
@@ -1562,6 +1571,19 @@ export function UnifiedStudioStage({
                                             批量生视频
                                         </Button>
                                     ) : null}
+                                    {videoExportEnabled && episodeShots.length > 0 ? (
+                                        <Tooltip title={episodeShots.length - stats.missingVideo === 0 ? "请先生成至少一个镜头视频" : "在浏览器端本地合成 MP4 并预览"}>
+                                            <Button
+                                                size="small"
+                                                type="primary"
+                                                icon={<Film className="size-3.5" />}
+                                                disabled={episodeShots.length - stats.missingVideo === 0}
+                                                onClick={() => openMergedPreview(true)}
+                                            >
+                                                合成成片
+                                            </Button>
+                                        </Tooltip>
+                                    ) : null}
                                     <Button size="small" icon={<Plus className="size-3.5" />} onClick={() => void handleAddManualShot()}>
                                         加一镜
                                     </Button>
@@ -1611,8 +1633,45 @@ export function UnifiedStudioStage({
                                         </div>
                                     </div>
                                 ) : viewMode === "preview" ? (
-                                    /* 大屏连续预览视图 */
+                                    /* 成片预览视图：支持「逐镜连播」与「本集成片（本地合成 / 预览 / 上传）」切换 */
                                     <div className="mx-auto flex h-full max-w-4xl flex-col gap-3">
+                                        {videoExportEnabled ? (
+                                            <div className="flex shrink-0 items-center justify-between gap-2">
+                                                <div className="inline-flex rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] p-0.5">
+                                                    {([
+                                                        { key: "shots" as const, label: "逐镜连播" },
+                                                        { key: "merged" as const, label: "本集成片" },
+                                                    ]).map((tab) => (
+                                                        <button
+                                                            key={tab.key}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setPreviewSubMode(tab.key);
+                                                                if (tab.key === "merged") setPreviewPlaying(false);
+                                                            }}
+                                                            className={`cursor-pointer rounded-md px-3 py-1 text-xs! font-medium transition-colors ${
+                                                                previewSubMode === tab.key
+                                                                    ? "bg-[var(--studio-surface-raised)] text-[var(--studio-ink)]!"
+                                                                    : "text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]!"
+                                                            }`}
+                                                        >
+                                                            {tab.label}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                                <Button size="small" onClick={() => setViewMode("timeline")}>
+                                                    进入多轨精剪
+                                                </Button>
+                                            </div>
+                                        ) : null}
+
+                                        {videoExportEnabled && previewSubMode === "merged" ? (
+                                            <EpisodeMergedVideoPanel
+                                                episodeId={episodeId}
+                                                autoStartNonce={mergedAutoStartNonce}
+                                            />
+                                        ) : (
+                                        <>
                                         <div className="relative flex min-h-[340px] flex-1 items-center justify-center overflow-hidden rounded-lg border border-[var(--studio-line)] bg-black">
                                             {activePreviewIsVideo ? (
                                                 <video
@@ -1761,11 +1820,24 @@ export function UnifiedStudioStage({
                                                         精调当前镜
                                                     </Button>
                                                 ) : null}
+                                                {videoExportEnabled ? (
+                                                    <Button
+                                                        size="small"
+                                                        type="primary"
+                                                        icon={<Film className="size-3.5" />}
+                                                        disabled={episodeShots.length - stats.missingVideo === 0}
+                                                        onClick={() => openMergedPreview(true)}
+                                                    >
+                                                        合成整集 MP4
+                                                    </Button>
+                                                ) : null}
                                                 <Button size="small" onClick={() => setViewMode("timeline")}>
                                                     进入多轨精剪
                                                 </Button>
                                             </div>
                                         </div>
+                                        </>
+                                        )}
                                     </div>
                                 ) : filteredShots.length === 0 ? (
                                     <Empty description="当前筛选条件下没有镜头" />
@@ -2249,11 +2321,10 @@ export function UnifiedStudioStage({
                             <Button
                                 size="small"
                                 icon={<Download className="size-3.5" />}
-                                loading={exporting}
-                                disabled={episodeShots.length === 0}
+                                disabled={episodeShots.length - stats.missingVideo === 0}
                                 onClick={() => void handleExportCurrentEpisode()}
                             >
-                                导出 MP4
+                                合成成片
                             </Button>
                         ) : null}
                     </div>

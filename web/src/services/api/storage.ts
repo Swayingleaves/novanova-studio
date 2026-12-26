@@ -1,4 +1,4 @@
-import { serverGet, serverPost } from "./server";
+import { serverGet, serverPost } from "./server-request";
 
 /** 容量以十进制字节字符串传输，避免大整数精度损失。 */
 export type StorageFileCategory = "image" | "video" | "audio" | "document" | "other";

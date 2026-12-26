@@ -5,7 +5,7 @@ import { Alert, App, Button, Input, Modal } from "antd";
 import { Copy } from "lucide-react";
 import { useTranslation } from "@/features/locale/use-translation";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
-import { resetServerUserPassword } from "@/services/api/server";
+import { resetServerUserPassword } from "@/services/api/server-auth";
 import { resetMemberPassword } from "@/services/api/team";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 

@@ -59,6 +59,7 @@ class AiTaskRestartRecoveryTest {
                 mock(CurrentUserProvider.class),
                 new NovanovaProperties(),
                 mock(PersistenceService.class),
+                mock(ChannelModelConfigService.class),
                 mock(StorageBillingService.class),
                 mock(MediaAccessService.class),
                 mock(AiTaskEventPublisher.class),

@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.novanovastudio.security.AdminGuard;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.common.SystemMessage;
@@ -7,7 +8,6 @@ import com.novanovastudio.dto.VideoExportSettingsDtos;
 import com.novanovastudio.entity.PlatformVideoExportSettingsRecords;
 import com.novanovastudio.repository.VideoExportSettingsRepository;
 import com.novanovastudio.security.CurrentUserProvider;
-import com.novanovastudio.security.TeamScope;
 import java.time.Duration;
 import java.time.Instant;
 import lombok.RequiredArgsConstructor;
@@ -158,11 +158,6 @@ public class VideoExportSettingsService {
      * @return Mono<Void> 权限校验通过信号
      */
     private Mono<Void> requirePlatformAdministrator() {
-        return currentUserProvider.currentUser().flatMap(user -> TeamScope.current()
-                .filter(scope -> scope.teamId() == 0 && "admin".equals(user.role()))
-                .switchIfEmpty(Mono.error(new BusinessException(
-                        ErrorCode.PERMISSION_DENIED,
-                        SystemMessage.of("business.onlyPlatformAdministratorCanManageVideoExportSettings"))))
-                .then());
+        return AdminGuard.requirePlatformAdministrator(currentUserProvider, SystemMessage.of("business.onlyPlatformAdministratorCanManageVideoExportSettings")).then();
     }
 }

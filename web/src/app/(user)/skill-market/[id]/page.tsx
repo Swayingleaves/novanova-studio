@@ -9,7 +9,7 @@ import { SkillCover } from "@/features/skill-market/components/skill-cover";
 import { storeSkillCreationHandoff } from "@/features/skill-market/lib/skill-creation-handoff";
 import { useTranslation } from "@/features/locale/use-translation";
 import Link, { useRouter } from "@/shared/lib/team-navigation";
-import { getSkillDetail, type SkillMarketDetail } from "@/services/api/server";
+import { getSkillDetail, type SkillMarketDetail } from "@/services/api/server-content";
 
 export default function SkillDetailPage({ params }: { params: Promise<{ id: string }> }) {
     const translate = useTranslation();

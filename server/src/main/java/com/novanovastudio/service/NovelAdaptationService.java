@@ -115,6 +115,9 @@ public class NovelAdaptationService {
     /** 平台模型配置访问，用于解析所选文本模型的配置标识。 */
     private final PersistenceService persistenceService;
 
+    /** AI渠道与模型配置服务。 */
+    private final ChannelModelConfigService channelModelConfigService;
+
     /** 流水线队列，延迟获取避免与执行器形成循环依赖。 */
     private final ObjectProvider<NovelAdaptationQueue> queueProvider;
 
@@ -663,7 +666,7 @@ public class NovelAdaptationService {
         }
         String channelId = value.substring(0, separator);
         String modelName = value.substring(separator + 2);
-        return persistenceService.getPlatformModelConfigs().flatMap(configs -> configs.stream()
+        return channelModelConfigService.getPlatformModelConfigs().flatMap(configs -> configs.stream()
                 .filter(config -> AiTaskTypes.TEXT.equals(config.modelType()) && channelId.equals(config.channelId())
                         && modelName.equals(config.modelName()))
                 .findFirst().map(config -> Mono.just(config.id()))

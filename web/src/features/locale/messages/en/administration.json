@@ -647,6 +647,8 @@
   "composerEffectStatusDisabled": "Disabled · preview only",
   "composerEffectEnableLabel": "Enable composer top effect",
   "composerEffectEnableHint": "When turned off, neither the animation nor the hide/show button is rendered above the composer.",
+  "composerEffectCascadeLabel": "Homepage cascade flow",
+  "composerEffectCascadeHint": "When enabled, homepage particles slide down both sides of the AI composer and drift along the outer edges of the cards below. When off, the effect stays above the composer only.",
   "composerEffectThemeLabel": "Effect theme",
   "composerEffectDescSnow": "Soft snowflakes with a smooth snowdrift",
   "composerEffectDescFirecracker": "Firecracker bursts with red-gold paper scrap pile",

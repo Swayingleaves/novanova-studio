@@ -3,6 +3,7 @@
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import { translateMessage as translate } from "@/features/locale/translate";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
+import type { VideoCompositionTask } from "@/services/api/video-composition";
 
 import { create } from "zustand";
 import { readPromptBody } from "../lib/prompt-references";
@@ -127,6 +128,10 @@ type ComicDramaState = {
     pendingTimelineVoices: Record<string, ComicDramaVoiceTrackInput>;
     timelineSaving: boolean;
     timelineSaveError: string;
+    /** 按分集缓存服务端已保存的最新成片记录（键为 episodeId 或 "all"）。 */
+    episodeExports: Record<string, VideoCompositionTask | null>;
+    /** 跨组件唤起「成片预览 → 本集成片」的请求信号。 */
+    episodeExportRequest: { episodeId: string; autoStart: boolean; nonce: number } | null;
 
     loadWorkspace: (projectId: string) => Promise<void>;
     reloadWorkspace: () => Promise<void>;
@@ -155,6 +160,12 @@ type ComicDramaState = {
     requestShotGeneration: (shotId: string, mediaType: "image" | "video") => void;
     /** 清空待生成镜头信号。 */
     clearPendingGeneration: () => void;
+    /** 更新指定分集已保存的服务端成片记录。 */
+    setEpisodeExport: (episodeId: string | null | undefined, task: VideoCompositionTask | null) => void;
+    /** 请求跳转到「成片预览 → 本集成片」，可选自动开始本地合成。 */
+    requestEpisodeExportView: (episodeId: string, autoStart?: boolean) => void;
+    /** 清空跳转成片预览请求信号。 */
+    clearEpisodeExportRequest: () => void;
 
     updateSettings: (settings: ComicDramaSettings) => Promise<ComicDramaMutationResult>;
     updateCover: (coverUrl: string) => Promise<void>;
@@ -269,6 +280,8 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
     pendingTimelineVoices: {},
     timelineSaving: false,
     timelineSaveError: "",
+    episodeExports: {},
+    episodeExportRequest: null,
 
     loadWorkspace: async (projectId: string) => {
         const switchingProject = get().workspace?.projectId !== projectId;
@@ -288,6 +301,8 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
                 focusAssetVersionId: null,
                 pendingGeneration: null,
                 agentEvents: [],
+                episodeExports: {},
+                episodeExportRequest: null,
             } : {}),
             loading: true,
             refreshing: false,
@@ -377,6 +392,16 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
     }),
 
     clearPendingGeneration: () => set({ pendingGeneration: null }),
+
+    setEpisodeExport: (episodeId, task) => set((state) => ({
+        episodeExports: { ...state.episodeExports, [episodeId || "all"]: task },
+    })),
+
+    requestEpisodeExportView: (episodeId, autoStart = false) => set({
+        episodeExportRequest: { episodeId: episodeId || "all", autoStart, nonce: Date.now() + Math.random() },
+    }),
+
+    clearEpisodeExportRequest: () => set({ episodeExportRequest: null }),
 
     updateCover: async (coverUrl) => {
         const workspace = get().workspace;
@@ -753,6 +778,8 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
             pendingTimelineVoices: {},
             timelineSaving: false,
             timelineSaveError: "",
+            episodeExports: {},
+            episodeExportRequest: null,
         });
     },
 }));

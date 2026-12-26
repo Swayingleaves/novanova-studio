@@ -6,7 +6,7 @@ import { Heart } from "lucide-react";
 import { useTranslation } from "@/features/locale/use-translation";
 import { SkillCover } from "@/features/skill-market/components/skill-cover";
 import { cn } from "@/shared/lib/utils";
-import type { SkillMarketCard } from "@/services/api/server";
+import type { SkillMarketCard } from "@/services/api/server-content";
 
 type SkillMarketCardViewProps = {
     item: SkillMarketCard;

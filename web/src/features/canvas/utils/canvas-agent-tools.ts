@@ -346,10 +346,10 @@ function videoGenerationAttributes(args: Record<string, unknown>): NonNullable<C
     };
 }
 
-function readStyleSnapshots(value: unknown): import("@/services/api/server").GenerationStyleSnapshot[] {
+function readStyleSnapshots(value: unknown): import("@/services/api/server-content").GenerationStyleSnapshot[] {
     if (!Array.isArray(value)) return [];
     return value.filter(
-        (item): item is import("@/services/api/server").GenerationStyleSnapshot =>
+        (item): item is import("@/services/api/server-content").GenerationStyleSnapshot =>
             Boolean(item) &&
             typeof item === "object" &&
             typeof (item as { id?: unknown }).id === "number" &&

@@ -8,7 +8,8 @@ import { App, Alert, Button, Form, Input } from "antd";
 import { ArrowRight } from "lucide-react";
 import { useSearchParams } from "@/shared/lib/team-navigation";
 
-import { resetPassword, ServerRequestError } from "@/services/api/server";
+import { resetPassword } from "@/services/api/server-auth";
+import { ServerRequestError } from "@/services/api/server-request";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { teamPath } from "@/features/team/stores/use-team-store";
 

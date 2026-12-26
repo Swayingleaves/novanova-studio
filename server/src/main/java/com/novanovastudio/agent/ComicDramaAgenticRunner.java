@@ -1,5 +1,9 @@
 package com.novanovastudio.agent;
 
+import static com.novanovastudio.agent.ToolSchema.schema;
+import static com.novanovastudio.agent.ToolSchema.prop;
+import static com.novanovastudio.agent.ToolSchema.arrayProp;
+import static com.novanovastudio.agent.ToolSchema.str;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
@@ -79,6 +83,10 @@ public class ComicDramaAgenticRunner {
                - 用户只要求生成某个资产或某一类资产时，调用 comic_generate_asset_images 必须传入对应的 assetRefs（优先）、assetTypes（character / scene / prop）或 assetNames 进行精准筛选，严禁把未要求的缺失资产一并提交；
                - 若用户只是询问方案、缺口或尚未明确拍板模型/范围/确认扣费，请先调用 ask_user_questions 发起 1~3 题确认卡片（涉及图片/视频模型时，选项 value 必须严格取自上下文【当前项目已配置的可选生成模型】中的真实 modelId），等用户点击「继续」后再执行；
                - 若用户已在消息或卡片回答中明确确认执行，直接调用对应工具并依据返回的 chargedCredits、taskCount 等真实结果简洁反馈消耗积分数与执行结果，严禁伪造未执行的结果。
+            5. 视觉资产库查询、镜头关联调整与删除（comic_list_project_assets、comic_manage_shot_assets、comic_delete_assets）：
+               - 项目视觉资产使用批内短序号 pa1、pa2...（出自 comic_list_project_assets），与镜头 s1、s2... 及分集已关联版本 a1、a2... 相互区分，严禁编造 UUID。
+               - 更换/新增/解除镜头关联资产：先调用 comic_list_project_assets 找到对应项目资产，再调用 comic_manage_shot_assets（action 支持 add / remove / replace）；该操作不删除资产库资产，可直接执行并反馈变更。
+               - 彻底删除视觉资产（不可逆）：必须先调用 comic_delete_assets（confirm=false）查询影响范围（受影响镜头、已采用提示词、版本与生成图数、运行中任务数）。若存在 runningTaskCount > 0，直接告知用户需先停止/等待任务完成；否则先调用 ask_user_questions 向用户展示影响范围并请其明确确认，得到确认后才可调用 comic_delete_assets（confirm=true）执行物理删除。
             """;
 
     private final AgentScopeModelFactory modelFactory;
@@ -490,9 +498,44 @@ public class ComicDramaAgenticRunner {
         Map<String, Object> exportParams = schema(Map.of(
                 "episodeId", prop("string", "目标分集ID（留空使用当前分集）")), List.of());
         toolkit.registerAgentTool(agentTool("comic_export_video",
-                "将当前分集已完成并采纳的镜头视频合成为整集 MP4 导出任务。",
+                "引导用户在前端「成片预览」页使用浏览器本地合成整集 MP4、预览效果并手动上传保存。",
                 exportParams, (callId, args) -> executeExportVideo(userId, sessionId, callId, projectId, defaultEpisodeId, args)
                         .onErrorResume(err -> Mono.just(errResult(callId, "comic_export_video", err.getMessage())))));
+
+        // 9. 查询当前漫剧项目的视觉资产库
+        Map<String, Object> listAssetsParams = schema(Map.of(
+                "assetType", prop("string", "可选，按类型筛选：character（人物）/ scene（场景）/ prop（道具）"),
+                "keyword", prop("string", "可选，按资产名称或描述关键词筛选")), List.of());
+        toolkit.registerAgentTool(agentTool("comic_list_project_assets",
+                "查询当前漫剧项目视觉资产库中的全部未归档资产（返回短序号 pa1、pa2...、版本信息、图片就绪状态和已关联镜头）。",
+                listAssetsParams, (callId, args) -> executeListProjectAssets(callId, projectId, defaultEpisodeId, args)
+                        .onErrorResume(err -> Mono.just(errResult(callId, "comic_list_project_assets", err.getMessage())))));
+
+        // 10. 管理镜头关联资产（新增 / 解除关联 / 替换）
+        Map<String, Object> manageAssetsParams = schema(Map.of(
+                "shotRef", prop("string", "目标镜头短序号（如 s1）"),
+                "action", prop("string", "操作类型：add（新增关联）/ remove（仅解除关联，不删资产库）/ replace（用 target 替换 remove）"),
+                "targetAssetRefs", arrayProp("要关联或替换成的项目资产短序号数组（如 [\"pa1\"]）", prop("string", "项目资产短序号")),
+                "targetAssetNames", arrayProp("可选，要关联或替换成的项目资产精确名称数组", prop("string", "项目资产名称")),
+                "removeAssetRefs", arrayProp("要解除关联或被替换掉的项目资产短序号数组（如 [\"pa2\"]）", prop("string", "项目资产短序号")),
+                "removeAssetNames", arrayProp("可选，要解除关联或被替换掉的项目资产精确名称数组", prop("string", "项目资产名称")),
+                "versionName", prop("string", "可选，指定关联的资产版本名称（留空默认选取首个未归档版本）")),
+                List.of("shotRef", "action"));
+        toolkit.registerAgentTool(agentTool("comic_manage_shot_assets",
+                "对指定镜头的关联资产执行新增、解除关联或替换操作（不删除项目资产库中的资产，立即生效）。",
+                manageAssetsParams, (callId, args) -> executeManageShotAssets(userId, sessionId, callId, projectId, defaultEpisodeId, args)
+                        .onErrorResume(err -> Mono.just(errResult(callId, "comic_manage_shot_assets", err.getMessage())))));
+
+        // 11. 影响预检并物理删除视觉资产
+        Map<String, Object> deleteAssetsParams = schema(Map.of(
+                "assetRefs", arrayProp("待删除的项目资产短序号数组（如 [\"pa1\"]，出自 comic_list_project_assets）", prop("string", "项目资产短序号")),
+                "assetNames", arrayProp("可选，待删除的项目资产精确名称数组", prop("string", "项目资产名称")),
+                "confirm", Map.of("type", "boolean", "description", "是否已向用户展示影响并获明确确认；首次调用必须传 false 做预检，用户确认后再传 true 执行删除")),
+                List.of("confirm"));
+        toolkit.registerAgentTool(agentTool("comic_delete_assets",
+                "删除当前漫剧项目视觉资产库中的资产。confirm=false 时仅返回影响预检结果（受影响镜头、版本、生成图、运行中任务数）；confirm=true 时执行物理删除并清理关联（存在运行中生图任务时拦截）。",
+                deleteAssetsParams, (callId, args) -> executeDeleteAssets(userId, sessionId, callId, projectId, defaultEpisodeId, args)
+                        .onErrorResume(err -> Mono.just(errResult(callId, "comic_delete_assets", err.getMessage())))));
 
         return toolkit;
     }
@@ -568,6 +611,302 @@ public class ComicDramaAgenticRunner {
                                 return okResult(callId, "comic_update_shot", out);
                             });
                 });
+    }
+
+    private Mono<ToolResultBlock> executeListProjectAssets(
+            String callId,
+            String projectId,
+            String defaultEpisodeId,
+            Map<String, Object> args) {
+        String filterType = str(args == null ? null : args.get("assetType")).toLowerCase(java.util.Locale.ROOT);
+        String keyword = str(args == null ? null : args.get("keyword")).toLowerCase(java.util.Locale.ROOT);
+        return comicDramaService.getWorkspace(projectId).flatMap(ws -> {
+            ShotRefMapping shotMapping = buildShotMapping(ws, defaultEpisodeId);
+            ProjectAssetMapping assetMapping = buildProjectAssetMapping(ws);
+            Set<String> readyVersionIds = new HashSet<>();
+            Set<String> runningVersionIds = new HashSet<>();
+            for (ComicDramaDtos.MediaResult media : ws.media() == null ? List.<ComicDramaDtos.MediaResult>of() : ws.media()) {
+                if (!"assetVersion".equals(media.targetType())) continue;
+                if ("image".equals(media.mediaType())
+                        && ("completed".equals(media.status()) || "needsUpdate".equals(media.status()))
+                        && hasGeneratedImage(media.resultData())) {
+                    readyVersionIds.add(media.targetId());
+                } else if ("queued".equals(media.status()) || "processing".equals(media.status())) {
+                    runningVersionIds.add(media.targetId());
+                }
+            }
+            List<ComicDramaDtos.Asset> filtered = assetMapping.orderedAssets().stream()
+                    .filter(asset -> !StringUtils.hasText(filterType) || filterType.equals(asset.assetType().toLowerCase(java.util.Locale.ROOT)))
+                    .filter(asset -> !StringUtils.hasText(keyword)
+                            || (asset.name() != null && asset.name().toLowerCase(java.util.Locale.ROOT).contains(keyword))
+                            || (asset.description() != null && asset.description().toLowerCase(java.util.Locale.ROOT).contains(keyword)))
+                    .toList();
+            return reactor.core.publisher.Flux.fromIterable(filtered)
+                    .concatMap(asset -> repository.listAssetVersions(projectId, asset.id()).collectList()
+                            .map(versions -> {
+                                List<ComicDramaDtos.AssetVersion> activeVersions = versions.stream()
+                                        .filter(v -> !"archived".equals(v.status())).toList();
+                                Set<String> activeVersionIds = new HashSet<>();
+                                List<Map<String, Object>> versionItems = new ArrayList<>();
+                                for (ComicDramaDtos.AssetVersion v : activeVersions) {
+                                    activeVersionIds.add(v.id());
+                                    boolean hasRefImg = v.referenceMedia() != null
+                                            && v.referenceMedia().stream().anyMatch(this::hasImageLocation);
+                                    String imgStatus = (readyVersionIds.contains(v.id()) || hasRefImg) ? "ready"
+                                            : runningVersionIds.contains(v.id()) ? "generating" : "missing";
+                                    versionItems.add(Map.of(
+                                            "versionName", v.versionName(),
+                                            "imageStatus", imgStatus,
+                                            "status", v.status()));
+                                }
+                                List<String> linkedShots = shotMapping.refToShot().entrySet().stream()
+                                        .filter(e -> e.getValue().assetVersionIds() != null
+                                                && e.getValue().assetVersionIds().stream().anyMatch(activeVersionIds::contains))
+                                        .map(Map.Entry::getKey).toList();
+                                String desc = asset.description() == null ? "" : asset.description().trim();
+                                if (desc.length() > 120) desc = desc.substring(0, 120) + "…";
+                                Map<String, Object> item = new LinkedHashMap<>();
+                                item.put("projectAssetRef", assetMapping.idToRef().get(asset.id()));
+                                item.put("assetType", asset.assetType());
+                                item.put("name", asset.name());
+                                item.put("description", desc);
+                                item.put("hasScriptSource", StringUtils.hasText(asset.sourceEntityId()));
+                                item.put("versionCount", activeVersions.size());
+                                item.put("versions", versionItems);
+                                item.put("linkedShotRefs", linkedShots);
+                                return item;
+                            }))
+                    .collectList()
+                    .map(items -> okResult(callId, "comic_list_project_assets", Map.of(
+                            "total", items.size(),
+                            "assets", items)));
+        });
+    }
+
+    private Mono<ToolResultBlock> executeManageShotAssets(
+            Long userId,
+            String sessionId,
+            String callId,
+            String projectId,
+            String defaultEpisodeId,
+            Map<String, Object> args) {
+        String shotRef = str(args == null ? null : args.get("shotRef"));
+        String action = str(args == null ? null : args.get("action")).toLowerCase(java.util.Locale.ROOT);
+        if (!StringUtils.hasText(shotRef)) {
+            return Mono.just(errResult(callId, "comic_manage_shot_assets", "shotRef 不能为空"));
+        }
+        if (!Set.of("add", "remove", "replace").contains(action)) {
+            return Mono.just(errResult(callId, "comic_manage_shot_assets", "action 必须是 add、remove 或 replace"));
+        }
+        List<String> targetRefs = toStringList(args.get("targetAssetRefs"));
+        List<String> targetNames = toStringList(args.get("targetAssetNames"));
+        List<String> removeRefs = toStringList(args.get("removeAssetRefs"));
+        List<String> removeNames = toStringList(args.get("removeAssetNames"));
+        String preferredVersionName = str(args.get("versionName"));
+
+        return comicDramaService.getWorkspace(projectId).flatMap(ws -> {
+            ShotRefMapping shotMapping = buildShotMapping(ws, defaultEpisodeId);
+            ComicDramaDtos.Shot targetShot = shotMapping.refToShot().get(shotRef);
+            if (targetShot == null) {
+                return Mono.just(errResult(callId, "comic_manage_shot_assets", "未找到镜头：" + shotRef));
+            }
+            ProjectAssetMapping assetMapping = buildProjectAssetMapping(ws);
+            List<ComicDramaDtos.Asset> toAdd = ("add".equals(action) || "replace".equals(action))
+                    ? resolveProjectAssets(assetMapping, targetRefs, targetNames) : List.of();
+            List<ComicDramaDtos.Asset> toRemove = ("remove".equals(action) || "replace".equals(action))
+                    ? resolveProjectAssets(assetMapping, removeRefs, removeNames) : List.of();
+            if (("add".equals(action) || "replace".equals(action)) && toAdd.isEmpty()) {
+                return Mono.just(errResult(callId, "comic_manage_shot_assets", "未匹配到要关联的目标资产，请先调用 comic_list_project_assets 确认短序号或名称"));
+            }
+            if (("remove".equals(action) || "replace".equals(action)) && toRemove.isEmpty()) {
+                return Mono.just(errResult(callId, "comic_manage_shot_assets", "未匹配到要解除关联的资产，请先调用 comic_list_project_assets 确认短序号或名称"));
+            }
+
+            Mono<Set<String>> removeVersionIdsMono = reactor.core.publisher.Flux.fromIterable(toRemove)
+                    .concatMap(asset -> repository.listAssetVersions(projectId, asset.id())
+                            .map(ComicDramaDtos.AssetVersion::id))
+                    .collect(java.util.stream.Collectors.toSet());
+
+            Mono<List<String>> addVersionIdsMono = reactor.core.publisher.Flux.fromIterable(toAdd)
+                    .concatMap(asset -> repository.listAssetVersions(projectId, asset.id()).collectList()
+                            .flatMap(versions -> {
+                                List<ComicDramaDtos.AssetVersion> active = versions.stream()
+                                        .filter(v -> !"archived".equals(v.status())).toList();
+                                ComicDramaDtos.AssetVersion chosen = null;
+                                if (StringUtils.hasText(preferredVersionName)) {
+                                    chosen = active.stream()
+                                            .filter(v -> preferredVersionName.equals(v.versionName()))
+                                            .findFirst().orElse(null);
+                                }
+                                if (chosen == null && !active.isEmpty()) {
+                                    chosen = active.get(0);
+                                }
+                                if (chosen != null) {
+                                    return Mono.just(chosen.id());
+                                }
+                                String newVerId = "ver_" + System.currentTimeMillis() + "_" + UUID.randomUUID().toString().substring(0, 6);
+                                ComicDramaDtos.AssetVersion created = new ComicDramaDtos.AssetVersion(
+                                        newVerId, asset.id(), "默认外观", "default",
+                                        asset.description() == null ? "" : asset.description(),
+                                        List.of(), new JSONObject(), "active", 0L, null, null);
+                                return comicDramaService.getWorkspace(projectId)
+                                        .flatMap(latest -> comicDramaService.saveAssetVersion(
+                                                new ComicDramaDtos.SaveAssetVersionRequest(projectId, latest.revision(), created)))
+                                        .map(ComicDramaDtos.AssetVersion::id);
+                            }))
+                    .collectList();
+
+            return Mono.zip(removeVersionIdsMono, addVersionIdsMono)
+                    .flatMap(tuple -> {
+                        Set<String> removeIds = tuple.getT1();
+                        List<String> addIds = tuple.getT2();
+                        return comicDramaService.getWorkspace(projectId).flatMap(latest -> {
+                            ComicDramaDtos.Shot fresh = latest.shots().stream()
+                                    .filter(s -> targetShot.id().equals(s.id())).findFirst().orElse(targetShot);
+                            List<String> nextIds = new ArrayList<>();
+                            if (fresh.assetVersionIds() != null) {
+                                for (String id : fresh.assetVersionIds()) {
+                                    if (!removeIds.contains(id) && !nextIds.contains(id)) {
+                                        nextIds.add(id);
+                                    }
+                                }
+                            }
+                            for (String id : addIds) {
+                                if (!nextIds.contains(id)) {
+                                    nextIds.add(id);
+                                }
+                            }
+                            ComicDramaDtos.Shot updated = new ComicDramaDtos.Shot(
+                                    fresh.id(), fresh.sourceEpisodeId(), fresh.sourceSceneId(), fresh.sourceScriptExcerpt(),
+                                    fresh.shotNumber(), fresh.sortOrder(), fresh.durationSeconds(), fresh.shotSize(),
+                                    fresh.composition(), fresh.visualDescription(), fresh.actionDescription(),
+                                    fresh.cameraMovement(), fresh.lightingAtmosphere(), fresh.dialogueVoiceover(),
+                                    fresh.soundDescription(), fresh.styleOverride(), fresh.includeSubtitles(),
+                                    fresh.productionStatus(), nextIds, fresh.revision(), fresh.createdAt(), fresh.updatedAt());
+                            return comicDramaService.saveShot(new ComicDramaDtos.SaveShotRequest(projectId, latest.revision(), updated))
+                                    .map(saved -> {
+                                        Map<String, Object> out = new LinkedHashMap<>();
+                                        out.put("ok", true);
+                                        out.put("workspaceChanged", true);
+                                        out.put("shotRef", shotRef);
+                                        out.put("shotNumber", saved.shotNumber());
+                                        out.put("action", action);
+                                        out.put("addedAssets", toAdd.stream().map(ComicDramaDtos.Asset::name).toList());
+                                        out.put("removedAssets", toRemove.stream().map(ComicDramaDtos.Asset::name).toList());
+                                        out.put("linkedVersionCount", nextIds.size());
+                                        eventEmitter.emit(userId, AgentEvent.toolResult(
+                                                sessionId, callId, true, "已更新镜头 #" + saved.shotNumber() + " 的关联资产", out));
+                                        return okResult(callId, "comic_manage_shot_assets", out);
+                                    });
+                        });
+                    });
+        });
+    }
+
+    private Mono<ToolResultBlock> executeDeleteAssets(
+            Long userId,
+            String sessionId,
+            String callId,
+            String projectId,
+            String defaultEpisodeId,
+            Map<String, Object> args) {
+        List<String> assetRefs = toStringList(args == null ? null : args.get("assetRefs"));
+        List<String> assetNames = toStringList(args == null ? null : args.get("assetNames"));
+        boolean confirm = args != null && Boolean.TRUE.equals(args.get("confirm"));
+
+        return comicDramaService.getWorkspace(projectId).flatMap(ws -> {
+            ProjectAssetMapping assetMapping = buildProjectAssetMapping(ws);
+            ShotRefMapping shotMapping = buildShotMapping(ws, defaultEpisodeId);
+            List<ComicDramaDtos.Asset> targets = resolveProjectAssets(assetMapping, assetRefs, assetNames);
+            if (targets.isEmpty()) {
+                return Mono.just(errResult(callId, "comic_delete_assets", "未匹配到待删除的项目资产，请先调用 comic_list_project_assets 确认短序号或名称"));
+            }
+            List<String> targetIds = targets.stream().map(ComicDramaDtos.Asset::id).toList();
+            List<String> targetNames = targets.stream().map(ComicDramaDtos.Asset::name).toList();
+
+            return comicDramaService.getAssetDeleteImpact(projectId, targetIds).flatMap(impact -> {
+                List<String> affectedShotRefs = impact.affectedShots().stream()
+                        .map(s -> shotMapping.idToRef().getOrDefault(s.shotId(), "#" + s.shotNumber()))
+                        .toList();
+                if (!confirm) {
+                    Map<String, Object> preview = new LinkedHashMap<>();
+                    preview.put("ok", true);
+                    preview.put("needsConfirmation", true);
+                    preview.put("assetRefs", targets.stream().map(a -> assetMapping.idToRef().get(a.id())).toList());
+                    preview.put("assetNames", targetNames);
+                    preview.put("versionCount", impact.versionCount());
+                    preview.put("affectedMediaCount", impact.affectedMediaCount());
+                    preview.put("affectedShotCount", impact.affectedShots().size());
+                    preview.put("affectedShotRefs", affectedShotRefs);
+                    preview.put("affectedPromptCount", impact.affectedPromptCount());
+                    preview.put("runningTaskCount", impact.runningTaskCount());
+                    preview.put("hasScriptSource", impact.hasScriptSource());
+                    preview.put("message", impact.runningTaskCount() > 0
+                            ? "所选资产有排队中或生成中的生图任务，暂不可删除，请先停止或等待完成后再试。"
+                            : "请先通过 ask_user_questions 向用户展示上述影响并确认，确认后再调用 comic_delete_assets(confirm=true)。");
+                    return Mono.just(okResult(callId, "comic_delete_assets", preview));
+                }
+                if (impact.runningTaskCount() > 0) {
+                    return Mono.just(errResult(callId, "comic_delete_assets",
+                            "所选资产存在 " + impact.runningTaskCount() + " 个排队中或生成中的生图任务，请先停止或等待完成后再删除"));
+                }
+                return comicDramaService.deleteAssets(new ComicDramaDtos.DeleteAssetsRequest(
+                                projectId, ws.revision(), targetIds, true))
+                        .map(result -> {
+                            Map<String, Object> out = new LinkedHashMap<>();
+                            out.put("ok", true);
+                            out.put("workspaceChanged", true);
+                            out.put("deletedCount", targetIds.size());
+                            out.put("deletedAssetNames", targetNames);
+                            out.put("unlinkedShotCount", impact.affectedShots().size());
+                            out.put("affectedPromptCount", impact.affectedPromptCount());
+                            eventEmitter.emit(userId, AgentEvent.toolResult(
+                                    sessionId, callId, true, "已删除 " + targetIds.size() + " 项视觉资产", out));
+                            return okResult(callId, "comic_delete_assets", out);
+                        });
+            });
+        });
+    }
+
+    private ProjectAssetMapping buildProjectAssetMapping(ComicDramaDtos.Workspace workspace) {
+        List<ComicDramaDtos.Asset> ordered = (workspace.assets() == null ? List.<ComicDramaDtos.Asset>of() : workspace.assets()).stream()
+                .filter(asset -> !"archived".equals(asset.usageStatus()))
+                .sorted(Comparator.comparing(ComicDramaDtos.Asset::assetType)
+                        .thenComparing(a -> a.name() == null ? "" : a.name())
+                        .thenComparing(ComicDramaDtos.Asset::id))
+                .toList();
+        Map<String, ComicDramaDtos.Asset> refToAsset = new LinkedHashMap<>();
+        Map<String, String> idToRef = new LinkedHashMap<>();
+        for (int i = 0; i < ordered.size(); i++) {
+            String ref = "pa" + (i + 1);
+            ComicDramaDtos.Asset asset = ordered.get(i);
+            refToAsset.put(ref, asset);
+            idToRef.put(asset.id(), ref);
+        }
+        return new ProjectAssetMapping(ordered, refToAsset, idToRef);
+    }
+
+    private List<ComicDramaDtos.Asset> resolveProjectAssets(
+            ProjectAssetMapping mapping,
+            List<String> assetRefs,
+            List<String> assetNames) {
+        Map<String, ComicDramaDtos.Asset> matched = new LinkedHashMap<>();
+        for (String ref : assetRefs) {
+            ComicDramaDtos.Asset asset = mapping.refToAsset().get(ref);
+            if (asset != null) matched.put(asset.id(), asset);
+        }
+        Set<String> lowerNames = new HashSet<>();
+        for (String name : assetNames) {
+            if (StringUtils.hasText(name)) lowerNames.add(name.trim().toLowerCase(java.util.Locale.ROOT));
+        }
+        if (!lowerNames.isEmpty()) {
+            for (ComicDramaDtos.Asset asset : mapping.orderedAssets()) {
+                if (asset.name() != null && lowerNames.contains(asset.name().trim().toLowerCase(java.util.Locale.ROOT))) {
+                    matched.put(asset.id(), asset);
+                }
+            }
+        }
+        return new ArrayList<>(matched.values());
     }
 
     private Mono<ToolResultBlock> executeComposePrompts(
@@ -783,23 +1122,16 @@ public class ComicDramaAgenticRunner {
             String projectId,
             String defaultEpisodeId,
             Map<String, Object> args) {
-        if (videoCompositionTaskService == null) {
-            return Mono.just(errResult(callId, "comic_export_video", "成片导出服务暂不可用"));
-        }
         String episodeId = StringUtils.hasText(str(args.get("episodeId"))) ? str(args.get("episodeId")) : defaultEpisodeId;
-        if ("all".equals(episodeId)) episodeId = null;
-        return videoCompositionTaskService.exportStoryboardVideo(
-                new VideoCompositionDtos.ExportStoryboardVideoRequest(projectId, episodeId))
-                .map(task -> {
-                    Map<String, Object> out = new LinkedHashMap<>();
-                    out.put("ok", true);
-                    out.put("workspaceChanged", true);
-                    out.put("taskId", task.id());
-                    out.put("status", task.status());
-                    eventEmitter.emit(userId, AgentEvent.toolResult(
-                            sessionId, callId, true, "已生成本集导出快照，请在多轨精剪页完成浏览器端 MP4 合成", out));
-                    return okResult(callId, "comic_export_video", out);
-                });
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("workspaceChanged", false);
+        out.put("episodeId", "all".equals(episodeId) ? null : episodeId);
+        out.put("clientAction", "openMergedPreview");
+        out.put("message", "已移除服务端 FFmpeg，请前往「成片预览 → 本集成片」页在浏览器本地合成 MP4，预览满意后可下载或手动上传保存到服务端。");
+        eventEmitter.emit(userId, AgentEvent.toolResult(
+                sessionId, callId, true, "请前往「成片预览 → 本集成片」页完成浏览器端本地合成与保存", out));
+        return Mono.just(okResult(callId, "comic_export_video", out));
     }
 
     // ===== 上下文与映射辅助方法 =====
@@ -1150,27 +1482,6 @@ public class ComicDramaAgenticRunner {
                 .withState(io.agentscope.core.message.ToolResultState.ERROR);
     }
 
-    private static Map<String, Object> schema(Map<String, Object> properties, List<String> required) {
-        Map<String, Object> s = new LinkedHashMap<>();
-        s.put("type", "object");
-        s.put("properties", properties);
-        s.put("required", required);
-        s.put("additionalProperties", false);
-        return s;
-    }
-
-    private static Map<String, Object> prop(String type, String description) {
-        return Map.of("type", type, "description", description);
-    }
-
-    private static Map<String, Object> arrayProp(String description, Map<String, Object> itemsSchema) {
-        return Map.of("type", "array", "description", description, "items", itemsSchema);
-    }
-
-    private static String str(Object raw) {
-        return raw == null ? "" : String.valueOf(raw).trim();
-    }
-
     private static String emptyToNull(String value) {
         return StringUtils.hasText(value) ? value : null;
     }
@@ -1203,6 +1514,10 @@ public class ComicDramaAgenticRunner {
     }
 
     private record ShotRefMapping(Map<String, ComicDramaDtos.Shot> refToShot, Map<String, String> idToRef) {}
+    private record ProjectAssetMapping(
+            List<ComicDramaDtos.Asset> orderedAssets,
+            Map<String, ComicDramaDtos.Asset> refToAsset,
+            Map<String, String> idToRef) {}
     private record AssetVersionInfo(String id, String assetRef, String type, String baseName, String name, String status) {}
     private record AssetReadinessSnapshot(
             Map<String, AssetVersionInfo> byVersionId,

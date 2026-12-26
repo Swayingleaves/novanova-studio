@@ -1,7 +1,21 @@
 "use client";
 
+import {
+    decodeAudioTrackWithMediabunny,
+    evenDimension,
+    pushAudioBufferInChunks,
+    yieldToMain,
+} from "@/features/media/browser-media";
 import type { AudioStrategy } from "@/features/viral-clone/modes";
-import { downloadServerMedia, uploadServerMedia } from "@/services/api/server";
+import {
+    applyDipToBlackTransition,
+    ensureOverlayFontLoaded,
+    normalizeCompositionSpec,
+    renderOverlayFrame,
+    type ShotOverlayData,
+} from "@/features/viral-clone/overlay-renderer";
+import { getOrDownloadSourceBlob } from "@/features/viral-clone/source-blob-cache";
+import { downloadServerMedia, uploadServerMedia } from "@/services/api/server-media";
 import {
     completeViralCloneComposition,
     type ViralCloneJobDetail,
@@ -11,7 +25,7 @@ const TARGET_FPS = 24;
 const TARGET_SAMPLE_RATE = 48_000;
 const TARGET_CHANNELS = 2;
 const COVER_MAX_EDGE = 720;
-const AUDIO_CHUNK_SECONDS = 1;
+const MAX_OUTPUT_EDGE = 1920;
 
 export type BrowserComposeProgress = {
     phase: "downloading" | "composing" | "uploading";
@@ -19,70 +33,6 @@ export type BrowserComposeProgress = {
     message: string;
 };
 
-function evenDimension(value: number, fallback: number): number {
-    const safe = Number.isFinite(value) && value > 0 ? Math.round(value) : fallback;
-    return Math.max(2, Math.floor(safe / 2) * 2);
-}
-
-/**
- * 使用 OfflineAudioContext 将任意 AudioBuffer 重采样/混音为 48kHz 双声道并精确对齐目标时长。
- * 若源音轨缺失则生成等长静音，避免多镜拼接时音画漂移。
- */
-async function normalizeAudioToLength(
-    source: AudioBuffer | null,
-    targetDurationSeconds: number,
-): Promise<AudioBuffer> {
-    const frameCount = Math.max(1, Math.round(targetDurationSeconds * TARGET_SAMPLE_RATE));
-    const offline = new OfflineAudioContext(TARGET_CHANNELS, frameCount, TARGET_SAMPLE_RATE);
-    if (source && source.duration > 0) {
-        const node = offline.createBufferSource();
-        node.buffer = source;
-        node.connect(offline.destination);
-        node.start(0);
-    }
-    return offline.startRendering();
-}
-
-/**
- * 从视频 Blob 中使用浏览器原生解码器提取音频；若无音轨或解码失败则返回 null。
- */
-async function decodeAudioBlob(blob: Blob): Promise<AudioBuffer | null> {
-    const arrayBuffer = await blob.arrayBuffer();
-    const audioCtx = new AudioContext();
-    try {
-        return await audioCtx.decodeAudioData(arrayBuffer);
-    } catch {
-        return null;
-    } finally {
-        await audioCtx.close().catch(() => undefined);
-    }
-}
-
-/**
- * 将已归一化的 48kHz 双声道 AudioBuffer 按 1 秒切片顺序送入 AudioBufferSource，避免单次大帧占用峰值内存。
- */
-async function pushAudioBufferInChunks(
-    audioSource: { add: (buffer: AudioBuffer) => Promise<void> },
-    buffer: AudioBuffer,
-) {
-    const chunkFrames = TARGET_SAMPLE_RATE * AUDIO_CHUNK_SECONDS;
-    for (let offset = 0; offset < buffer.length; offset += chunkFrames) {
-        const length = Math.min(chunkFrames, buffer.length - offset);
-        const chunk = new AudioBuffer({
-            length,
-            numberOfChannels: buffer.numberOfChannels,
-            sampleRate: buffer.sampleRate,
-        });
-        for (let ch = 0; ch < buffer.numberOfChannels; ch += 1) {
-            chunk.copyToChannel(buffer.getChannelData(ch).subarray(offset, offset + length), ch);
-        }
-        await audioSource.add(chunk);
-    }
-}
-
-/**
- * 从当前画布截取首帧封面并按长边 720px 等比缩放为 JPEG Blob。
- */
 async function captureCoverFromCanvas(canvas: HTMLCanvasElement): Promise<{ blob: Blob; width: number; height: number } | null> {
     const maxEdge = Math.max(canvas.width, canvas.height);
     const scale = maxEdge > COVER_MAX_EDGE ? COVER_MAX_EDGE / maxEdge : 1;
@@ -91,19 +41,45 @@ async function captureCoverFromCanvas(canvas: HTMLCanvasElement): Promise<{ blob
     const coverCanvas = document.createElement("canvas");
     coverCanvas.width = width;
     coverCanvas.height = height;
-    const ctx = coverCanvas.getContext("2d");
+    const ctx = coverCanvas.getContext("2d", { colorSpace: "srgb" });
     if (!ctx) return null;
     ctx.drawImage(canvas, 0, 0, width, height);
     const blob = await new Promise<Blob | null>((resolve) =>
         coverCanvas.toBlob((result) => resolve(result), "image/jpeg", 0.88),
     );
+    coverCanvas.width = 0;
+    coverCanvas.height = 0;
     if (!blob || blob.size === 0) return null;
     return { blob, width, height };
 }
 
+function chooseModalDimensions(
+    metas: Array<{ width: number; height: number }>,
+): { width: number; height: number } {
+    const counts = new Map<string, { count: number; w: number; h: number }>();
+    for (const m of metas) {
+        const w = evenDimension(m.width, 720);
+        const h = evenDimension(m.height, 1280);
+        const key = `${w}x${h}`;
+        const prev = counts.get(key);
+        if (prev) prev.count += 1;
+        else counts.set(key, { count: 1, w, h });
+    }
+    let best = { count: -1, w: 720, h: 1280 };
+    for (const item of counts.values()) {
+        if (item.count > best.count) best = item;
+    }
+    const maxEdge = Math.max(best.w, best.h);
+    const scale = maxEdge > MAX_OUTPUT_EDGE ? MAX_OUTPUT_EDGE / maxEdge : 1;
+    return {
+        width: evenDimension(best.w * scale, 720),
+        height: evenDimension(best.h * scale, 1280),
+    };
+}
+
 /**
- * 在浏览器端完成爆款复刻多镜拼接、缩放补黑边、音轨策略处理与首帧封面截取，
- * 然后将成片 MP4 与封面 JPEG 上传回服务端并更新任务为完成状态。
+ * 在浏览器端完成爆款复刻多镜拼接、缩放（≤5%误差 cover 防微黑边）、音轨处理与 0.5s 封面截取，
+ * 然后回传成片与封面并校验 compositionVersion 防覆盖新包装。
  */
 export async function composeViralCloneInBrowser(
     job: ViralCloneJobDetail,
@@ -141,9 +117,9 @@ export async function composeViralCloneInBrowser(
         canEncodeVideo,
     } = await import("mediabunny");
 
-    // 1. 通过同源代理接口下载全部镜头视频（及 keepSource 模式下的原视频），避免第三方 CORS 污染。
+    // 1. 下载全部纯净分镜视频（keepSource 模式复用有界内存 LRU 缓存的原视频）。
     const totalDownloads = orderedShots.length + (audioStrategy === "keepSource" ? 1 : 0);
-    const shotBlobs: Blob[] = [];
+    const shotBlobs: Array<Blob | null> = [];
     for (let i = 0; i < orderedShots.length; i += 1) {
         assertNotAborted();
         const shot = orderedShots[i];
@@ -165,17 +141,13 @@ export async function composeViralCloneInBrowser(
         onProgress({
             phase: "downloading",
             percent: 20,
-            message: "正在下载原参考视频音轨…",
+            message: "正在读取原参考视频音轨…",
         });
-        sourceVideoBlob = await downloadServerMedia(job.inputs.sourceVideoKey);
-        if (!sourceVideoBlob || sourceVideoBlob.size === 0) {
-            throw new Error("下载原参考视频失败，无法保留原音轨");
-        }
+        sourceVideoBlob = await getOrDownloadSourceBlob(job.inputs.sourceVideoKey);
     }
 
-    // 2. 探测各分镜尺寸、时长与是否存在音轨。
+    // 2. 探测各分镜尺寸、时长与音轨存在性。
     type ShotMeta = {
-        blob: Blob;
         durationSeconds: number;
         frameCount: number;
         width: number;
@@ -184,7 +156,7 @@ export async function composeViralCloneInBrowser(
     };
     const shotMetas: ShotMeta[] = [];
     for (let i = 0; i < shotBlobs.length; i += 1) {
-        const input = new Input({ source: new BlobSource(shotBlobs[i]), formats: ALL_FORMATS });
+        const input = new Input({ source: new BlobSource(shotBlobs[i]!), formats: ALL_FORMATS });
         try {
             const videoTrack = await input.getPrimaryVideoTrack();
             if (!videoTrack) {
@@ -194,7 +166,6 @@ export async function composeViralCloneInBrowser(
             const computed = await videoTrack.computeDuration();
             const durationSeconds = computed > 0.05 ? computed : Math.max(0.5, orderedShots[i].durationSeconds);
             shotMetas.push({
-                blob: shotBlobs[i],
                 durationSeconds,
                 frameCount: Math.max(1, Math.round(durationSeconds * TARGET_FPS)),
                 width: videoTrack.displayWidth,
@@ -206,10 +177,13 @@ export async function composeViralCloneInBrowser(
         }
     }
 
-    const outWidth = evenDimension(shotMetas[0].width, 720);
-    const outHeight = evenDimension(shotMetas[0].height, 1280);
+    let { width: outWidth, height: outHeight } = chooseModalDimensions(shotMetas);
     const totalFrames = shotMetas.reduce((sum, item) => sum + item.frameCount, 0);
     const totalDurationSeconds = totalFrames / TARGET_FPS;
+    const coverTargetFrame = Math.min(12, Math.floor(totalFrames / 4));
+
+    const compositionSpec = normalizeCompositionSpec(job.compositionSpec);
+    await ensureOverlayFontLoaded();
 
     let keepSourceHasAudio = false;
     if (audioStrategy === "keepSource" && sourceVideoBlob) {
@@ -225,28 +199,51 @@ export async function composeViralCloneInBrowser(
     const needSourceAudio = audioStrategy === "keepSource" && keepSourceHasAudio;
     const includeAudio = needNativeAudio || needSourceAudio;
 
-    const videoQuality = new Quality({ bitrate: 6_000_000 });
+    const pickVideoBitrate = (w: number, h: number) => (Math.max(w, h) <= 1280 ? 4_000_000 : 6_000_000);
+    let videoQuality = new Quality({ bitrate: pickVideoBitrate(outWidth, outHeight) });
     const audioQuality = new Quality({ bitrate: 128_000 });
 
     if (!(await canEncodeVideo("avc", { width: outWidth, height: outHeight, frameRate: TARGET_FPS, quality: videoQuality }))) {
-        throw new Error(`当前浏览器不支持编码 ${outWidth}×${outHeight} H.264 视频`);
-    }
-    if (
-        includeAudio &&
-        !(await canEncodeAudio("aac", {
-            numberOfChannels: TARGET_CHANNELS,
-            sampleRate: TARGET_SAMPLE_RATE,
-            quality: audioQuality,
-        }))
-    ) {
-        throw new Error("当前浏览器不支持 AAC 音频编码，请切换 Chrome / Edge 浏览器，或选择「静音无声」模式合成");
+        // 硬件编码器不支持高分辨率时自动降档至 720p 重试。
+        const downScale = 1280 / Math.max(outWidth, outHeight);
+        if (downScale < 1) {
+            outWidth = evenDimension(outWidth * downScale, 720);
+            outHeight = evenDimension(outHeight * downScale, 1280);
+            videoQuality = new Quality({ bitrate: pickVideoBitrate(outWidth, outHeight) });
+        }
+        if (!(await canEncodeVideo("avc", { width: outWidth, height: outHeight, frameRate: TARGET_FPS, quality: videoQuality }))) {
+            throw new Error(`当前浏览器不支持编码 ${outWidth}×${outHeight} H.264 视频`);
+        }
     }
 
-    // 3. 开始编码：逐镜按 24fps 等比缩放居中补黑边写入 MP4，首帧顺带截取封面。
+    let audioCodec: "aac" | "opus" | null = null;
+    if (includeAudio) {
+        if (
+            await canEncodeAudio("aac", {
+                numberOfChannels: TARGET_CHANNELS,
+                sampleRate: TARGET_SAMPLE_RATE,
+                quality: audioQuality,
+            })
+        ) {
+            audioCodec = "aac";
+        } else if (
+            await canEncodeAudio("opus", {
+                numberOfChannels: TARGET_CHANNELS,
+                sampleRate: TARGET_SAMPLE_RATE,
+                quality: audioQuality,
+            })
+        ) {
+            audioCodec = "opus";
+        } else {
+            throw new Error("当前浏览器不支持 AAC/Opus 音频编码，请切换 Chrome / Edge 浏览器，或选择「静音无声」模式合成");
+        }
+    }
+
+    // 3. 逐镜编码：采用 Hold Last Frame 防尾帧黑闪，≤5% 比例误差使用 cover 铺满，sRGB 色域一致。
     const canvas = document.createElement("canvas");
     canvas.width = outWidth;
     canvas.height = outHeight;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { colorSpace: "srgb" });
     if (!ctx) {
         throw new Error("无法创建浏览器渲染画布");
     }
@@ -265,9 +262,7 @@ export async function composeViralCloneInBrowser(
         });
         output.addVideoTrack(videoSource, { frameRate: TARGET_FPS });
 
-        const audioSource = includeAudio
-            ? new AudioBufferSource({ codec: "aac", quality: audioQuality })
-            : null;
+        const audioSource = audioCodec ? new AudioBufferSource({ codec: audioCodec, quality: audioQuality }) : null;
         if (audioSource) {
             output.addAudioTrack(audioSource);
         }
@@ -277,58 +272,92 @@ export async function composeViralCloneInBrowser(
         let globalFrame = 0;
         for (let i = 0; i < shotMetas.length; i += 1) {
             const meta = shotMetas[i];
-            const input = new Input({ source: new BlobSource(meta.blob), formats: ALL_FORMATS });
+            const blob = shotBlobs[i]!;
+            const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
             try {
                 const videoTrack = await input.getPrimaryVideoTrack();
                 if (!videoTrack) throw new Error(`镜头 ${orderedShots[i].shotIndex} 缺少有效画面轨`);
+                const audioTrack = needNativeAudio ? await input.getPrimaryAudioTrack() : null;
                 const sink = new VideoSampleSink(videoTrack);
                 const maxTs = Math.max(0, meta.durationSeconds - 0.001);
                 const timestamps = Array.from({ length: meta.frameCount }, (_, idx) =>
                     Math.min(maxTs, idx / TARGET_FPS),
                 );
                 let frameInShot = 0;
+                ctx.fillStyle = "#000000";
+                ctx.fillRect(0, 0, outWidth, outHeight);
+                const outRatio = outWidth / outHeight;
                 for await (const sample of sink.samplesAtTimestamps(timestamps)) {
                     assertNotAborted();
-                    ctx.fillStyle = "#000000";
-                    ctx.fillRect(0, 0, outWidth, outHeight);
                     if (sample) {
-                        const scale = Math.min(outWidth / sample.displayWidth, outHeight / sample.displayHeight);
-                        const drawW = sample.displayWidth * scale;
-                        const drawH = sample.displayHeight * scale;
-                        const dx = (outWidth - drawW) / 2;
-                        const dy = (outHeight - drawH) / 2;
-                        sample.draw(ctx, dx, dy, drawW, drawH);
-                        sample.close();
+                        try {
+                            const srcRatio = sample.displayWidth / Math.max(1, sample.displayHeight);
+                            const useCover = Math.abs(srcRatio - outRatio) / outRatio <= 0.05;
+                            ctx.fillStyle = "#000000";
+                            ctx.fillRect(0, 0, outWidth, outHeight);
+                            const scale = useCover
+                                ? Math.max(outWidth / sample.displayWidth, outHeight / sample.displayHeight)
+                                : Math.min(outWidth / sample.displayWidth, outHeight / sample.displayHeight);
+                            const drawW = sample.displayWidth * scale;
+                            const drawH = sample.displayHeight * scale;
+                            sample.draw(ctx, (outWidth - drawW) / 2, (outHeight - drawH) / 2, drawW, drawH);
+                        } finally {
+                            sample.close();
+                        }
                     }
-                    if (!cover && globalFrame === 0) {
+                    // sample === null 时保留上一有效帧（Hold Last Frame），防止尾帧对齐产生黑闪。
+                    const shotLocalMs = Math.round((frameInShot / TARGET_FPS) * 1000);
+                    const shotDurationMs = Math.round((meta.frameCount / TARGET_FPS) * 1000);
+                    const globalTimeMs = Math.round((globalFrame / TARGET_FPS) * 1000);
+                    applyDipToBlackTransition(
+                        ctx, outWidth, outHeight,
+                        i, shotMetas.length, shotLocalMs, shotDurationMs,
+                        compositionSpec.transition,
+                    );
+                    renderOverlayFrame(ctx, {
+                        width: outWidth,
+                        height: outHeight,
+                        globalTimeMs,
+                        shotLocalMs,
+                        shotDurationMs,
+                        spec: compositionSpec,
+                        overlay: orderedShots[i].overlayData as ShotOverlayData | undefined,
+                    });
+                    if (!cover && (globalFrame === coverTargetFrame || globalFrame === totalFrames - 1)) {
                         cover = await captureCoverFromCanvas(canvas);
                     }
                     await videoSource.add(globalFrame / TARGET_FPS, 1 / TARGET_FPS);
                     globalFrame += 1;
                     frameInShot += 1;
-                    if (frameInShot % 6 === 0 || globalFrame === totalFrames) {
+                    if (frameInShot % 12 === 0 || globalFrame === totalFrames) {
                         onProgress({
                             phase: "composing",
                             percent: 20 + Math.round((globalFrame / totalFrames) * 60),
                             message: `正在合成画面（镜头 ${orderedShots[i].shotIndex}/${shotMetas.length} · ${Math.round((globalFrame / totalFrames) * 100)}%）…`,
                         });
-                        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+                        await yieldToMain();
                     }
+                }
+
+                // native 模式：复用同一个 Input 的 AudioBufferSink 流式解码该镜音轨（无音轨则补等长静音）。
+                if (audioSource && needNativeAudio) {
+                    assertNotAborted();
+                    const normalized = await decodeAudioTrackWithMediabunny(
+                        audioTrack,
+                        meta.frameCount / TARGET_FPS,
+                        0,
+                        meta.frameCount / TARGET_FPS,
+                    );
+                    await pushAudioBufferInChunks(audioSource, normalized);
                 }
             } finally {
                 input.dispose();
-            }
-
-            // native 模式：每镜视频写入后，拼接对应时长音轨（无音轨则补静音）。
-            if (audioSource && needNativeAudio) {
-                assertNotAborted();
-                const decoded = meta.hasAudio ? await decodeAudioBlob(meta.blob) : null;
-                const normalized = await normalizeAudioToLength(decoded, meta.frameCount / TARGET_FPS);
-                await pushAudioBufferInChunks(audioSource, normalized);
+                // 逐镜编码完成后立即释放大视频 Blob 引用，降低内存峰值。
+                shotBlobs[i] = null;
             }
         }
 
-        // keepSource 模式：将原视频音轨按最终画面总时长截断/补齐（等价 FFmpeg -shortest）。
+        // keepSource 模式：多镜头按各镜原区间 (startMs, endMs) 逐镜抽取对齐原音轨，避免 clampDurationSeconds 引发漂移。
         if (audioSource && needSourceAudio && sourceVideoBlob) {
             assertNotAborted();
             onProgress({
@@ -336,9 +365,37 @@ export async function composeViralCloneInBrowser(
                 percent: 82,
                 message: "正在合成原视频音轨…",
             });
-            const decodedSource = await decodeAudioBlob(sourceVideoBlob);
-            const normalizedSource = await normalizeAudioToLength(decodedSource, totalDurationSeconds);
-            await pushAudioBufferInChunks(audioSource, normalizedSource);
+            const srcInput = new Input({ source: new BlobSource(sourceVideoBlob), formats: ALL_FORMATS });
+            try {
+                const srcAudioTrack = await srcInput.getPrimaryAudioTrack();
+                const hasShotBounds = orderedShots.length > 1 && orderedShots.every((s) => s.endMs > s.startMs);
+                if (hasShotBounds) {
+                    for (let i = 0; i < orderedShots.length; i += 1) {
+                        assertNotAborted();
+                        const s = orderedShots[i];
+                        const targetSec = shotMetas[i].frameCount / TARGET_FPS;
+                        const sliceStart = Math.max(0, s.startMs / 1000);
+                        const sliceEnd = Math.max(sliceStart + 0.05, s.endMs / 1000);
+                        const normalizedSlice = await decodeAudioTrackWithMediabunny(
+                            srcAudioTrack,
+                            targetSec,
+                            sliceStart,
+                            sliceEnd,
+                        );
+                        await pushAudioBufferInChunks(audioSource, normalizedSlice);
+                    }
+                } else {
+                    const normalizedSource = await decodeAudioTrackWithMediabunny(
+                        srcAudioTrack,
+                        totalDurationSeconds,
+                        0,
+                        totalDurationSeconds,
+                    );
+                    await pushAudioBufferInChunks(audioSource, normalizedSource);
+                }
+            } finally {
+                srcInput.dispose();
+            }
         }
 
         videoSource.close();
@@ -352,7 +409,7 @@ export async function composeViralCloneInBrowser(
         const videoBlob = new Blob([buffer], { type: "video/mp4" });
         const durationMs = Math.round(totalDurationSeconds * 1000);
 
-        // 4. 上传成片 MP4 与封面 JPEG 回服务端，并调用完成回传接口更新任务状态。
+        // 4. 上传成片 MP4 与 0.5s 封面 JPEG 回服务端，携带 compositionVersion 防覆盖新包装。
         assertNotAborted();
         onProgress({
             phase: "uploading",
@@ -404,6 +461,7 @@ export async function composeViralCloneInBrowser(
             width: outWidth,
             height: outHeight,
             durationMs,
+            compositionVersion: job.compositionVersion,
         });
     } catch (error) {
         if (output.state !== "finalized") {
@@ -414,5 +472,8 @@ export async function composeViralCloneInBrowser(
             }
         }
         throw error;
+    } finally {
+        canvas.width = 0;
+        canvas.height = 0;
     }
 }

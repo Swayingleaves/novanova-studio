@@ -1,5 +1,7 @@
 package com.novanovastudio.service;
 
+import static com.novanovastudio.common.TextUtils.formatIsoTime;
+import static com.novanovastudio.common.TextUtils.firstNonEmpty;
 import com.novanovastudio.service.TeamTaskScopeService;
 import java.math.BigDecimal;
 import com.novanovastudio.common.CreditAmounts;
@@ -60,7 +62,6 @@ import com.novanovastudio.task.RedisTaskLock;
 import jakarta.annotation.PreDestroy;
 import java.time.Duration;
 import java.time.OffsetDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -157,6 +158,9 @@ public class AiTaskService {
 
     /** 业务持久化服务 */
     private final PersistenceService persistenceService;
+
+    /** AI渠道与模型配置服务。 */
+    private final ChannelModelConfigService channelModelConfigService;
 
     /** 对象存储实际删除。 */
     private final StorageBillingService storageBillingService;
@@ -538,6 +542,9 @@ public class AiTaskService {
         if (AiTaskSources.ECOMMERCE.equals(request.generationSource())) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "请从电商工具箱提交任务"));
         }
+        if (request.parameters() != null && request.parameters().containsKey("systemRetryFree")) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "非法系统内部参数"));
+        }
         return createTask(request, response -> Mono.empty());
     }
 
@@ -634,6 +641,17 @@ public class AiTaskService {
     }
 
     /**
+     * 爆款复刻首帧生图模型能力画像（含最大参考图上限）。
+     *
+     * @param model              规范化模型标识
+     * @param maxReferenceImages 单次图生图允许的最大参考图数量
+     */
+    public record ImageCloneModelProfile(String model, int maxReferenceImages) {}
+
+    private static final Set<String> VISION_TEXT_API_FORMATS = Set.of(
+            "openai", "openrouter", "anthropic", "dashscope", "gemini", "nana", "newapi", "custom");
+
+    /**
      * 确认文本分析模型在系统内可用。
      *
      * @param model 渠道与模型编码（为空时检查默认文本模型）
@@ -644,7 +662,69 @@ public class AiTaskService {
     }
 
     /**
+     * 确认多模态视觉分析模型可用且所属渠道支持图片引用输入。
+     *
+     * @param model 渠道与模型编码（为空时检查默认文本模型）
+     * @return 校验通过信号
+     */
+    public Mono<Void> requireVisionTextModel(String model) {
+        return resolveModel(TYPE_TEXT, model == null ? "" : model.trim()).flatMap(resolved -> {
+            String format = resolved.channel() == null || resolved.channel().apiFormat() == null
+                    ? ""
+                    : resolved.channel().apiFormat().trim().toLowerCase(Locale.ROOT);
+            if (!VISION_TEXT_API_FORMATS.contains(format)) {
+                return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID,
+                        "所选分析模型渠道（" + format + "）不支持多模态图片理解，请更换视觉分析模型"));
+            }
+            return Mono.empty();
+        });
+    }
+
+    /**
+     * 解析爆款复刻首帧图生图模型的参考图上限画像，防止附加锚点图后超出上游限制。
+     *
+     * @param model 图生图模型标识
+     * @return Mono<ImageCloneModelProfile> 首帧生图模型画像
+     */
+    public Mono<ImageCloneModelProfile> resolveImageCloneModelProfile(String model) {
+        return resolveModel(TYPE_IMAGE, model == null ? "" : model.trim()).map(resolved -> {
+            String normalizedModel = resolved.channel().id() + CHANNEL_MODEL_SEPARATOR + resolved.model();
+            String format = resolved.channel() == null || resolved.channel().apiFormat() == null
+                    ? ""
+                    : resolved.channel().apiFormat().trim().toLowerCase(Locale.ROOT);
+            int maxImages = "dashscope".equals(format) ? 3 : 6;
+            if (resolved.isCustomModel() && resolved.customModelConfig() != null) {
+                var imgGroup = resolved.customModelConfig().get("image-to-image");
+                if (imgGroup != null && imgGroup.videoGenerationConstraints() != null
+                        && imgGroup.videoGenerationConstraints().maximumImageCount() != null) {
+                    maxImages = imgGroup.videoGenerationConstraints().maximumImageCount();
+                }
+            }
+            return new ImageCloneModelProfile(normalizedModel, Math.max(1, maxImages));
+        });
+    }
+
+    /**
      * 解析爆款复刻所需的视频模型能力画像与可用分辨率，供智能双轨编排与报价复用。
+     *
+     * @param model String 视频模型标识（为空时回退平台默认视频模型）
+     * @param desiredResolution String 期望分辨率（如 720P、1080P）
+     * @return Mono<VideoCloneModelProfile> 视频模型能力画像
+     */
+    private static final List<String> VIDEO_CLONE_RESOLUTION_FALLBACK_ORDER = List.of(
+            VideoResolution.RESOLUTION_720P,
+            VideoResolution.RESOLUTION_768P,
+            VideoResolution.RESOLUTION_1080P,
+            VideoResolution.RESOLUTION_1088P,
+            VideoResolution.RESOLUTION_1440P,
+            VideoResolution.RESOLUTION_2K,
+            VideoResolution.RESOLUTION_480P,
+            VideoResolution.RESOLUTION_4K,
+            VideoResolution.AUTO
+    );
+
+    /**
+     * 解析爆款复刻视频模型能力画像（支持模式、时长上下限、参考图上限及音轨开关状态）。
      *
      * @param model String 视频模型标识（为空时回退平台默认视频模型）
      * @param desiredResolution String 期望分辨率（如 720P、1080P）
@@ -710,14 +790,28 @@ public class AiTaskService {
                 refMaxImg = Math.max(1, billing.effectiveMaximumReferenceImageCount());
                 imgMin = minD;
                 imgMax = maxD;
+                refCap = refCap
+                        && billing.effectiveMaximumReferenceVideoCount() >= 1
+                        && billing.effectiveMaximumReferenceImageCount() >= 1;
+                imgCap = imgCap && billing.effectiveMaximumReferenceImageCount() >= 1;
             }
 
-            // 校验所选分辨率在目标模式下的定价可用性，不可用时在常见档位中回退。
-            String resolvedResolution = resolveUsableVideoResolution(billing, resolved.isCustomModel(),
-                    refCap ? VideoGenerationMode.REFERENCE_TO_VIDEO : VideoGenerationMode.IMAGE_TO_VIDEO, resolution, refCap);
+            // 分别在全能参考与图生视频模式下查找可用定价分辨率（覆盖 768p/1088p/1440p/2k/4k 等档位），优先采用全能参考。
+            String resolvedResolution = resolution;
             if (!resolved.isCustomModel() && billing != null) {
-                refCap = refCap && billing.hasPrice(VideoGenerationMode.REFERENCE_TO_VIDEO, resolvedResolution, true);
-                imgCap = imgCap && billing.hasPrice(VideoGenerationMode.IMAGE_TO_VIDEO, resolvedResolution, false);
+                String refResolution = refCap
+                        ? findUsableVideoResolution(billing, VideoGenerationMode.REFERENCE_TO_VIDEO, resolution, true)
+                        : null;
+                String imgResolution = imgCap
+                        ? findUsableVideoResolution(billing, VideoGenerationMode.IMAGE_TO_VIDEO, resolution, false)
+                        : null;
+                if (refResolution != null) {
+                    resolvedResolution = refResolution;
+                } else if (imgResolution != null) {
+                    resolvedResolution = imgResolution;
+                }
+                refCap = refResolution != null && billing.hasPrice(VideoGenerationMode.REFERENCE_TO_VIDEO, resolvedResolution, true);
+                imgCap = imgResolution != null && billing.hasPrice(VideoGenerationMode.IMAGE_TO_VIDEO, resolvedResolution, false);
             }
             if (!refCap && !imgCap) {
                 throw new BusinessException(ErrorCode.BUSINESS_ERROR, "所选视频模型未启用图生视频或全能参考能力");
@@ -731,20 +825,26 @@ public class AiTaskService {
         });
     }
 
-    private String resolveUsableVideoResolution(VideoBillingConfiguration billing, boolean customModel, String mode,
+    /**
+     * 查找指定视频模式在期望分辨率或回退顺序中首个已配置单价的分辨率。
+     *
+     * @param billing VideoBillingConfiguration 视频分档计费配置
+     * @param mode String 视频生成模式
+     * @param desired String 期望分辨率
+     * @param hasVideoRef boolean 是否包含视频参考输入
+     * @return String 命中的可用分辨率，均未定价时返回 null
+     */
+    private String findUsableVideoResolution(VideoBillingConfiguration billing, String mode,
             String desired, boolean hasVideoRef) {
-        if (customModel || billing == null) {
-            return desired;
-        }
         if (billing.hasPrice(mode, desired, hasVideoRef)) {
             return desired;
         }
-        for (String candidate : List.of("720p", "1080p", "480p", "auto")) {
+        for (String candidate : VIDEO_CLONE_RESOLUTION_FALLBACK_ORDER) {
             if (billing.hasPrice(mode, candidate, hasVideoRef)) {
                 return candidate;
             }
         }
-        return desired;
+        return null;
     }
 
     /**
@@ -1197,7 +1297,7 @@ public class AiTaskService {
                 ? Mono.just(Map.of())
                 : modelSuccessRateService.getSuccessRateStatsMap();
         return currentUserProvider.currentUserId().then(Mono.defer(() -> Mono.zip(
-                        persistenceService.getPlatformAiChannels(), persistenceService.getPlatformModelConfigs(), statsMono)))
+                        channelModelConfigService.getPlatformAiChannels(), channelModelConfigService.getPlatformModelConfigs(), statsMono)))
                 .map(tuple -> {
                     List<AiTaskDtos.AiChannelConfig> channels = tuple.getT1();
                     Map<String, com.novanovastudio.dto.ModelStatsDtos.ModelSuccessRateStats> statsByModelConfigId = tuple.getT3();
@@ -1555,7 +1655,7 @@ public class AiTaskService {
         // 结果JSON里的本系统媒体地址按预览用途现签，空结果保持原样。
         return mediaAccessService.signJson(resultData, MediaAccessService.Purpose.PREVIEW)
                 .defaultIfEmpty(resultData)
-                .map(signed -> new AiTaskDtos.AiGenerationTaskResponse(task.getId(), task.getTaskType(), task.getModel(), task.getProvider(), task.getStatus(), task.getProgress(), requestData, signed, SystemMessage.sanitizeUserMessage(empty(task.getErrorMessage())), SystemMessage.stored(task.getErrorMessageKey(), task.getErrorMessageArguments()), formatTime(task.getStartedAt()), formatTime(task.getCompletedAt()), formatTime(task.getCreatedAt()), formatTime(task.getUpdatedAt()), Boolean.TRUE.equals(task.getProviderRequestSent()), STATUS_FAILED.equals(task.getStatus()) && StringUtils.hasText(task.getProviderTaskId())));
+                .map(signed -> new AiTaskDtos.AiGenerationTaskResponse(task.getId(), task.getTaskType(), task.getModel(), task.getProvider(), task.getStatus(), task.getProgress(), requestData, signed, SystemMessage.sanitizeUserMessage(empty(task.getErrorMessage())), SystemMessage.stored(task.getErrorMessageKey(), task.getErrorMessageArguments()), formatIsoTime(task.getStartedAt()), formatIsoTime(task.getCompletedAt()), formatIsoTime(task.getCreatedAt()), formatIsoTime(task.getUpdatedAt()), Boolean.TRUE.equals(task.getProviderRequestSent()), STATUS_FAILED.equals(task.getStatus()) && StringUtils.hasText(task.getProviderTaskId())));
     }
 
     /**
@@ -1568,19 +1668,6 @@ public class AiTaskService {
         if (!List.of(TYPE_TEXT, TYPE_IMAGE, TYPE_VIDEO, TYPE_AUDIO).contains(taskType)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.taskTypeMustBeTextImageOrVideo"));
         }
-    }
-
-    /**
-     * 查询指定任务类型与模型已启用的能力列表。
-     *
-     * @param taskType String 任务类型（text/image/video）
-     * @param model String 模型标识
-     * @return Mono<List<String>> 已启用的能力列表，未找到时返回空列表
-     */
-    public Mono<List<String>> resolveModelCapabilities(String taskType, String model) {
-        return resolveModel(taskType, model)
-                .map(resolved -> resolved.capabilities() == null ? List.<String>of() : resolved.capabilities())
-                .onErrorReturn(List.of());
     }
 
     /**
@@ -1608,7 +1695,7 @@ public class AiTaskService {
      */
     private Mono<ResolvedModel> resolveModel(String capability, String selectedModel) {
         // 所有用户都只能使用管理员在全站模型目录中启用的模型。
-        return Mono.zip(persistenceService.getPlatformAiChannels(), persistenceService.getPlatformModelConfigs())
+        return Mono.zip(channelModelConfigService.getPlatformAiChannels(), channelModelConfigService.getPlatformModelConfigs())
                 .map(tuple -> {
                     List<PersistenceDtos.ModelConfig> allowedModels = tuple.getT2().stream()
                             .filter(config -> capability.equals(config.modelType()))
@@ -1659,7 +1746,7 @@ public class AiTaskService {
         if (!StringUtils.hasText(task.getModelConfigId())) {
             return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.taskHasNoModelConfigurationID")));
         }
-        return Mono.zip(persistenceService.getPlatformAiChannels(), persistenceService.getPlatformModelConfigs())
+        return Mono.zip(channelModelConfigService.getPlatformAiChannels(), channelModelConfigService.getPlatformModelConfigs())
                 .map(tuple -> {
                     PersistenceDtos.ModelConfig modelConfig = tuple.getT2().stream()
                             .filter(config -> task.getModelConfigId().equals(config.id()))
@@ -1693,7 +1780,7 @@ public class AiTaskService {
      */
     public Mono<Set<String>> modelCapabilities(Long userId, String model) {
         if (!StringUtils.hasText(model)) return Mono.just(Set.of());
-        return persistenceService.getPlatformModelConfigs()
+        return channelModelConfigService.getPlatformModelConfigs()
                 .map(configs -> configs.stream()
                         .filter(config -> model.equals(config.channelId() + "::" + config.modelName()) || model.equals(config.modelName()))
                         .findFirst()
@@ -2143,6 +2230,11 @@ public class AiTaskService {
                                                             JSONObject result) {
         if (task == null || result == null || !TYPE_TEXT.equals(task.getTaskType())
                 || textTokenBillingService == null || resolvedModel == null) {
+            return Mono.just(result);
+        }
+        // 爆款复刻结构化 JSON 修复重试为系统容错，跳过重复 Token 扣费。
+        if (request != null && AiTaskSources.VIRAL_CLONE.equals(request.generationSource())
+                && request.parameters() != null && Boolean.TRUE.equals(request.parameters().get("systemRetryFree"))) {
             return Mono.just(result);
         }
         TextTaskUsageSupport.TextTaskUsage usage = TextTaskUsageSupport.readAttachedUsage(result);
@@ -2681,16 +2773,6 @@ public class AiTaskService {
     }
 
     /**
-     * 格式化时间为ISO字符串
-     *
-     * @param value OffsetDateTime 时间
-     * @return String 时间字符串
-     */
-    private String formatTime(OffsetDateTime value) {
-        return value == null ? "" : value.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
-    }
-
-    /**
      * 将空字符串规范化为空文本
      *
      * @param value String 原始值
@@ -2698,21 +2780,6 @@ public class AiTaskService {
      */
     private String empty(String value) {
         return value == null ? "" : value;
-    }
-
-    /**
-     * 取第一个非空字符串
-     *
-     * @param values String[] 候选字符串
-     * @return String 第一个非空字符串
-     */
-    private String firstNonEmpty(String... values) {
-        for (String value : values) {
-            if (StringUtils.hasText(value)) {
-                return value.trim();
-            }
-        }
-        return "";
     }
 
     /**

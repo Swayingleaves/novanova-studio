@@ -1,4 +1,4 @@
-import type { HomepageShowcase } from "@/services/api/server";
+import type { HomepageShowcase } from "@/services/api/server-content";
 
 export const FANTASTIC_SHOW_CATEGORIES = ["全部", "视觉海报", "概念短片", "商业广告", "游戏美术", "时尚影像", "产品视觉", "生活方式"] as const;
 export const FANTASTIC_SHOWCASE_LIMIT = 8;

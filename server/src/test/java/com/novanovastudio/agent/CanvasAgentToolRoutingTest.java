@@ -73,7 +73,7 @@ class CanvasAgentToolRoutingTest {
         executionRegistry.open(1L, "session-1");
         emitter.bindRequest("session-1", "request-1");
         AgentTaskOrchestrator orchestrator = new AgentTaskOrchestrator(
-                null, null, null, null, emitter, null, null, List.of(), executionRegistry);
+                null, null, null, null, emitter, null, null, null, List.of(), executionRegistry);
         emitter.setOrchestrator(orchestrator);
 
         ToolResult result = invokeWaitForFrontendResult(orchestrator).block();
@@ -93,7 +93,7 @@ class CanvasAgentToolRoutingTest {
     @Test
     void shouldUseDedicatedCanvasGenerationTimeout() throws Exception {
         AgentTaskOrchestrator orchestrator = new AgentTaskOrchestrator(
-                null, null, null, null, null, null, null, List.of(), new AgentExecutionRegistry());
+                null, null, null, null, null, null, null, null, List.of(), new AgentExecutionRegistry());
         Method method = AgentTaskOrchestrator.class.getDeclaredMethod("frontendToolTimeout", String.class, Map.class);
         method.setAccessible(true);
 
@@ -135,7 +135,7 @@ class CanvasAgentToolRoutingTest {
         executionRegistry.open(1L, "session-1");
         emitter.bindRequest("session-1", "request-current");
         AgentTaskOrchestrator orchestrator = new AgentTaskOrchestrator(
-                null, null, null, null, emitter, null, null, List.of(), executionRegistry);
+                null, null, null, null, emitter, null, null, null, List.of(), executionRegistry);
 
         reactor.core.Disposable subscription = invokeWaitForFrontendResult(orchestrator).subscribe();
         try {

@@ -29,9 +29,9 @@ import { useRouter } from "@/shared/lib/team-navigation";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
 import { modelOptionLabel, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
-import { updateAgentSessionSkills, type AgentTimelineItem } from "@/features/canvas/api/agent";
+import { updateAgentSessionSkills, type AgentTimelineItem } from "@/services/api/canvas-agent";
 import { AgentSkillChips, AgentSkillSelector, resolveSelectedSkillsByIds } from "@/features/skill-market/components/agent-skill-selector";
-import { listSkills, type SkillOption } from "@/services/api/server";
+import { listSkills, type SkillOption } from "@/services/api/server-content";
 import {
     applyScriptAiDraft,
     cancelScriptAgentChat,

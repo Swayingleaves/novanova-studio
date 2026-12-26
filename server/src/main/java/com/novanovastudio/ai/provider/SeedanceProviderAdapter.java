@@ -1,5 +1,6 @@
 package com.novanovastudio.ai.provider;
 
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSONObject;
@@ -212,7 +213,7 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
         return aiHttpClient.sendJsonRequest(context.channel(), "POST", VIDEO_TASK_PATH, payload)
                 .map(AiJsonUtils::responsePayload)
                 .flatMap(created -> {
-                    String providerTaskId = AiTaskParameterReader.firstNonEmpty(created.getString("id"));
+                    String providerTaskId = TextUtils.firstNonEmpty(created.getString("id"));
                     if (!StringUtils.hasText(providerTaskId)) {
                         return Mono.error(new BusinessException(
                                 ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.seedanceReturnedNoTaskID")));
@@ -262,7 +263,7 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
                 .retryWhen(AiTaskPollingSupport.statusQueryRetry(properties))
                 .map(AiJsonUtils::responsePayload)
                 .flatMap(response -> {
-                    String status = AiTaskParameterReader.firstNonEmpty(response.getString("status"))
+                    String status = TextUtils.firstNonEmpty(response.getString("status"))
                             .toLowerCase(Locale.ROOT);
                     int progress = AiTaskPollingSupport.readProgress(response, Math.min(95, 20 + attempt));
                     return context.updateRunningProgress(progress).then(Mono.defer(() -> {
@@ -312,7 +313,7 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
      */
     private Mono<Void> requestSeedanceCancellation(
             AiTaskExecutionContext context, String providerTaskId, String taskPath, JSONObject response) {
-        String status = AiTaskParameterReader.firstNonEmpty(response.getString("status")).toLowerCase(Locale.ROOT);
+        String status = TextUtils.firstNonEmpty(response.getString("status")).toLowerCase(Locale.ROOT);
         if ("queued".equals(status)) {
             return aiHttpClient.sendJsonRequest(context.channel(), "DELETE", taskPath, null)
                     .doOnSuccess(ignored -> log.info(
@@ -340,7 +341,7 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
     private Mono<JSONObject> storeSeedanceVideo(
             AiTaskExecutionContext context, String providerTaskId, JSONObject finished) {
         JSONObject content = finished.getJSONObject("content");
-        String videoUrl = content == null ? "" : AiTaskParameterReader.firstNonEmpty(content.getString("video_url"));
+        String videoUrl = content == null ? "" : TextUtils.firstNonEmpty(content.getString("video_url"));
         if (!StringUtils.hasText(videoUrl)) {
             return Mono.error(new BusinessException(
                     ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.seedanceTaskSucceededWithoutVideoURL")));
@@ -656,7 +657,7 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
                 data = new byte[0];
             }
             if (data.length > 0) {
-                String mimeType = mimeForSpeechFormat(format);
+                String mimeType = AiMediaSupport.mimeForSpeechFormat(format);
                 GeneratedBinary binary = new GeneratedBinary(data, mimeType);
                 String fileName = "speech." + format;
                 return Mono.fromCallable(() -> durationMs != null ? durationMs : probeSpeechDuration(binary.data(), fileName))
@@ -668,7 +669,7 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
         }
         String url = response.getString("url");
         if (url != null && url.trim().regionMatches(true, 0, "http", 0, 4)) {
-            return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.AUDIO, url.trim(), mimeForSpeechFormat(format), null, null, durationMs)
+            return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.AUDIO, url.trim(), AiMediaSupport.mimeForSpeechFormat(format), null, null, durationMs)
                     .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
         }
         return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.seedanceSpeechReturnedNoAudio")));
@@ -702,17 +703,7 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
 
     private static String speechFormat(Map<String, Object> parameters) {
         String format = AiTaskParameterReader.stringParameter(parameters, "responseFormat", "mp3");
-        format = format == null ? "" : format.trim().toLowerCase(Locale.ROOT);
-        return Set.of("mp3", "pcm", "wav", "ogg_opus").contains(format) ? format : "mp3";
-    }
-
-    private static String mimeForSpeechFormat(String format) {
-        return switch (format) {
-            case "wav" -> "audio/wav";
-            case "pcm" -> "audio/pcm";
-            case "ogg_opus" -> "audio/ogg";
-            default -> "audio/mpeg";
-        };
+        return AiMediaSupport.speechFormat(format, Set.of("pcm", "wav", "ogg_opus"));
     }
 
     /** 0.5 倍速为 -50，原速为 0，2 倍速为 100。 */
@@ -769,7 +760,7 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
         if (StringUtils.hasText(response.getString("audio")) || StringUtils.hasText(response.getString("url"))) return "";
         Integer code = response.getInteger("code");
         if (code == null || code == 0) return "";
-        String message = AiTaskParameterReader.firstNonEmpty(response.getString("message"), response.getString("msg"));
+        String message = TextUtils.firstNonEmpty(response.getString("message"), response.getString("msg"));
         return StringUtils.hasText(message) ? message : String.valueOf(code);
     }
 }

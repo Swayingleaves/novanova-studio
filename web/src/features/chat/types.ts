@@ -1,4 +1,4 @@
-import type { AgentAction, AgentTimelineItem } from "@/features/canvas/api/agent";
+import type { AgentAction, AgentTimelineItem } from "@/services/api/canvas-agent";
 
 export type ChatRole = "user" | "assistant" | "system" | "tool" | "error";
 

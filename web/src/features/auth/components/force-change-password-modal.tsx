@@ -5,7 +5,7 @@ import { App, Button, Input, Modal } from "antd";
 import { KeyRound } from "lucide-react";
 
 import { useUserStore } from "@/features/auth/stores/use-user-store";
-import { completeForcedPasswordChange, logoutCurrentUser } from "@/services/api/server";
+import { completeForcedPasswordChange, logoutCurrentUser } from "@/services/api/server-auth";
 
 /**
  * 登录后强制修改密码弹窗：

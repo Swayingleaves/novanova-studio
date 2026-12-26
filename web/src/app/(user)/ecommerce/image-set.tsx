@@ -16,7 +16,7 @@ import { uploadImage } from "@/features/storage/services/image-storage";
 import { imageKinds, mainPosition, presetItems, suggestedItems, totalCredits } from "@/features/ecommerce/image-set";
 import { createImageSet, generateProductImage, getProductImageTool, listImageSets, listProducts, quoteImageSet, quoteProductImage,
     type ImageSetItem, type ImageSetPlan, type Photo, type Product } from "@/services/api/ecommerce";
-import { waitAiTask } from "@/services/api/server";
+import { waitAiTask } from "@/services/api/server-ai-task";
 import { ProductAssetPicker, ProductLibrary, productsKey, restorePhoto } from "./product-library";
 import { field } from "./creation-options";
 import { PromptExpandButton } from "@/features/generation/components/prompt-expand-button";

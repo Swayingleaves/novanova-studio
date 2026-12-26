@@ -1,5 +1,6 @@
 package com.novanovastudio.ai.provider;
 
+import com.novanovastudio.common.TextUtils;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
@@ -147,7 +148,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
                     boolean multimodal = !imageUrls.isEmpty() || isMultimodalTextModel(context.model());
                     String apiPath = multimodal ? MULTIMODAL_GENERATION_PATH : TEXT_GENERATION_PATH;
                     String url = AiHttpClient.buildDashScopeUrl(context.channel().baseUrl(), apiPath);
-                    Map<String, Object> payload = buildTextPayload(context, imageUrls, multimodal);
+                    Map<String, Object> payload = buildTextPayload(context, imageUrls, multimodal, references);
                     Map<String, Object> body = AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters());
                     log.info("DashScope文本请求: taskId={}, model={}, url={}, multimodal={}",
                             context.task().getId(), context.model(), url, multimodal);
@@ -277,7 +278,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
         String url = AiHttpClient.buildDashScopeUrl(context.channel().baseUrl(), MULTIMODAL_GENERATION_PATH);
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("text", context.request().prompt() == null ? "" : context.request().prompt().trim());
-        String voice = AiTaskParameterReader.firstNonEmpty(
+        String voice = TextUtils.firstNonEmpty(
                 AiTaskParameterReader.stringParameter(context.request().parameters(), "voice", ""),
                 AiTaskParameterReader.stringParameter(context.request().parameters(), "speaker", ""),
                 DEFAULT_SPEECH_VOICE);
@@ -325,7 +326,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
                                     .flatMap(response -> {
                                         JSONObject output = response.getJSONObject("output");
                                         String status = output == null ? ""
-                                                : AiTaskParameterReader.firstNonEmpty(output.getString("task_status"))
+                                                : TextUtils.firstNonEmpty(output.getString("task_status"))
                                                         .toUpperCase(Locale.ROOT);
                                         int progress = AiTaskPollingSupport.readProgress(response, Math.min(95, 20 + attempt));
                                         return context.updateRunningProgress(progress).then(Mono.defer(() -> {
@@ -336,7 +337,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
                                                 return Mono.empty();
                                             }
                                             if (FAILURE_STATUSES.contains(status)) {
-                                                String message = output == null ? "" : AiTaskParameterReader.firstNonEmpty(
+                                                String message = output == null ? "" : TextUtils.firstNonEmpty(
                                                         output.getString("message"), output.getString("code"), "任务执行失败: " + status);
                                                 return Mono.error(AiErrorSupport.providerTaskFailure(response, message));
                                             }
@@ -361,16 +362,24 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
         }
         String code = response.getString("code");
         if (StringUtils.hasText(code)) {
-            String message = AiTaskParameterReader.firstNonEmpty(response.getString("message"), code);
+            String message = TextUtils.firstNonEmpty(response.getString("message"), code);
             return Mono.error(AiErrorSupport.providerTaskFailure(response, message));
         }
         return Mono.just(response);
     }
 
     /**
-     * 构建 DashScope 文本或视觉理解请求体。
+     * 构建 DashScope 文本或视觉理解请求体（兼容旧测试签名）。
      */
     static Map<String, Object> buildTextPayload(AiTaskExecutionContext context, List<String> imageUrls, boolean multimodal) {
+        return buildTextPayload(context, imageUrls, multimodal, List.of());
+    }
+
+    /**
+     * 构建 DashScope 文本或视觉理解请求体（支持图文交错角色标签与 JSON 输出约束）。
+     */
+    static Map<String, Object> buildTextPayload(AiTaskExecutionContext context, List<String> imageUrls, boolean multimodal,
+                                                List<AiTaskDtos.AiTaskMediaReference> references) {
         String systemPrompt = AiTaskParameterReader.stringParameter(context.request().parameters(), "systemPrompt", "");
         String prompt = context.request().prompt() == null ? "" : context.request().prompt();
         List<Map<String, Object>> messages = new ArrayList<>();
@@ -381,8 +390,11 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
         }
         if (multimodal) {
             List<Map<String, Object>> contents = new ArrayList<>();
-            for (String imageUrl : imageUrls) {
-                contents.add(Map.of("image", imageUrl));
+            for (int i = 0; i < imageUrls.size(); i++) {
+                if (references != null && i < references.size() && StringUtils.hasText(references.get(i).name())) {
+                    contents.add(Map.of("text", "[图" + (i + 1) + ": " + references.get(i).name().trim() + "]"));
+                }
+                contents.add(Map.of("image", imageUrls.get(i)));
             }
             contents.add(Map.of("text", prompt));
             messages.add(Map.of("role", "user", "content", contents));
@@ -394,6 +406,9 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
         Map<String, Object> parameters = new LinkedHashMap<>();
         parameters.put("result_format", "message");
         parameters.put("enable_thinking", context.thinkingEnabled());
+        if ("json_object".equals(AiTaskParameterReader.stringParameter(context.request().parameters(), "responseFormat", ""))) {
+            parameters.put("response_format", Map.of("type", "json_object"));
+        }
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", context.model());
         payload.put("input", input);
@@ -593,7 +608,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
 
     private static String extractTaskId(JSONObject response) {
         JSONObject output = response.getJSONObject("output");
-        return output == null ? "" : AiTaskParameterReader.firstNonEmpty(output.getString("task_id"));
+        return output == null ? "" : TextUtils.firstNonEmpty(output.getString("task_id"));
     }
 
     /**
@@ -627,7 +642,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
                 }
             }
         }
-        return AiTaskParameterReader.firstNonEmpty(output.getString("text"));
+        return TextUtils.firstNonEmpty(output.getString("text"));
     }
 
     /**
@@ -643,7 +658,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
         if (results != null) {
             for (int index = 0; index < results.size(); index++) {
                 JSONObject item = results.getJSONObject(index);
-                String url = item == null ? "" : AiTaskParameterReader.firstNonEmpty(item.getString("url"));
+                String url = item == null ? "" : TextUtils.firstNonEmpty(item.getString("url"));
                 if (StringUtils.hasText(url)) {
                     urls.add(url);
                 }
@@ -660,7 +675,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
                 }
                 for (int itemIndex = 0; itemIndex < content.size(); itemIndex++) {
                     JSONObject part = content.getJSONObject(itemIndex);
-                    String image = part == null ? "" : AiTaskParameterReader.firstNonEmpty(part.getString("image"), part.getString("url"));
+                    String image = part == null ? "" : TextUtils.firstNonEmpty(part.getString("image"), part.getString("url"));
                     if (StringUtils.hasText(image)) {
                         urls.add(image);
                     }
@@ -687,7 +702,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
 
     private Mono<JSONObject> storeVideoResult(AiTaskExecutionContext context, String providerTaskId, JSONObject finished) {
         JSONObject output = finished.getJSONObject("output");
-        String videoUrl = output == null ? "" : AiTaskParameterReader.firstNonEmpty(
+        String videoUrl = output == null ? "" : TextUtils.firstNonEmpty(
                 output.getString("video_url"), output.getString("url"));
         if (!mediaSupport.isHttpUrl(videoUrl)) {
             return Mono.error(AiErrorSupport.malformedResponse("execution"));
@@ -704,7 +719,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
         if (audio == null) {
             return Mono.error(AiErrorSupport.malformedResponse("execution"));
         }
-        String audioUrl = AiTaskParameterReader.firstNonEmpty(audio.getString("url"));
+        String audioUrl = TextUtils.firstNonEmpty(audio.getString("url"));
         if (mediaSupport.isHttpUrl(audioUrl)) {
             String format = audioUrl.toLowerCase(Locale.ROOT).contains(".mp3") ? "mp3" : "wav";
             String mimeType = "mp3".equals(format) ? "audio/mpeg" : "audio/wav";
@@ -712,7 +727,7 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
                             context.task().getUserId(), AiTaskTypes.AUDIO, audioUrl, mimeType, null, null, null)
                     .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
         }
-        String base64 = AiTaskParameterReader.firstNonEmpty(audio.getString("data"));
+        String base64 = TextUtils.firstNonEmpty(audio.getString("data"));
         if (StringUtils.hasText(base64)) {
             byte[] data = Base64.getDecoder().decode(base64);
             GeneratedBinary binary = new GeneratedBinary(data, "audio/wav");

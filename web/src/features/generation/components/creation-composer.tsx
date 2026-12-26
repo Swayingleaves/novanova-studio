@@ -304,7 +304,10 @@ export function CreationComposer({
         <div className="creation-composer-band">
             <div className={`group relative mx-auto w-full max-w-5xl${embedded ? "" : " lg:-left-4"}`}>
                 <ComposerEffect />
-                <div className={`creation-composer-tray px-3 py-3 sm:px-4${compact ? " creation-composer-tray-compact" : ""}`}>
+                <div
+                    className={`creation-composer-tray px-3 py-3 sm:px-4${compact ? " creation-composer-tray-compact" : ""}`}
+                    data-composer-effect-tray="true"
+                >
                     <div className="creation-composer-head">
                         <span className="inline-flex min-w-0 items-center gap-2">
                             <span className="inline-flex shrink-0 items-center gap-1.5">

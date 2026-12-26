@@ -5,10 +5,10 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale } from "next-intl";
-import type { AgentAction, AgentAttachment, AgentEvent, CreationSettings, SuspendedQuestionPayload } from "@/features/canvas/api/agent";
-import { agentChat, agentRequestStatus, agentSubscribeEvents, cancelAgentChat, submitAgentQuestionAnswers } from "@/features/canvas/api/agent";
+import type { AgentAction, AgentAttachment, AgentEvent, CreationSettings, SuspendedQuestionPayload } from "@/services/api/canvas-agent";
+import { agentChat, agentRequestStatus, agentSubscribeEvents, cancelAgentChat, submitAgentQuestionAnswers } from "@/services/api/canvas-agent";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
-import { getAiTaskPollingIntervalMilliseconds, isProviderRequestAlreadySentError } from "@/services/api/server";
+import { getAiTaskPollingIntervalMilliseconds, isProviderRequestAlreadySentError } from "@/services/api/server-ai-task";
 import { isTerminalAgentRequestStatus, matchesAgentRequest, shouldApplyAgentQueueStatus, type AgentQueueStatus } from "./agent-event-match";
 import type { ToolCallState } from "./types";
 

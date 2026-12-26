@@ -6,7 +6,7 @@ import { Alert, App, Button, Empty, Input, Skeleton, Switch, Tag } from "antd";
 import { Copy, Globe, RefreshCw, Save } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
-import { listOAuthProviders, updateOAuthProvider, type OAuthProviderInfo } from "@/services/api/server";
+import { listOAuthProviders, updateOAuthProvider, type OAuthProviderInfo } from "@/services/api/server-auth";
 import { oauth2ProviderIconPath } from "@/features/auth/lib/oauth2-provider-icons";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { cn } from "@/shared/lib/utils";

@@ -15,7 +15,7 @@ import Link from "@/shared/lib/team-navigation";
 import { useQuery } from "@tanstack/react-query";
 
 import { useUserStore } from "@/features/auth/stores/use-user-store";
-import { listRedemptionRecords, redeemCredits, type ServerRedemptionRecord } from "@/services/api/server";
+import { listRedemptionRecords, redeemCredits, type ServerRedemptionRecord } from "@/services/api/server-credits";
 import { isCreditCardCode, normalizeCreditCardCode } from "../credit-card-utils";
 
 const REDEMPTION_PAGE_SIZE = 20;

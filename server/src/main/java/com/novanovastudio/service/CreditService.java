@@ -93,6 +93,9 @@ public class CreditService {
     /** 模型配置服务，用于解析用户可见的模型展示名称 */
     private final PersistenceService persistenceService;
 
+    /** AI渠道与模型配置服务。 */
+    private final ChannelModelConfigService channelModelConfigService;
+
     /** 当前用户提供器 */
     private final CurrentUserProvider currentUserProvider;
 
@@ -610,7 +613,7 @@ public class CreditService {
      * @return Mono<CreditOverviewResponse> 积分消耗概览
      */
     public Mono<CreditDtos.CreditOverviewResponse> getCreditOverview(LocalDate startDate, LocalDate endDate, String generationType, String trendUnit) {
-        return currentUserProvider.currentUserId().flatMap(userId -> persistenceService.getPlatformModelConfigs()
+        return currentUserProvider.currentUserId().flatMap(userId -> channelModelConfigService.getPlatformModelConfigs()
                 .map(CreditService::displayNameIndex)
                 .zipWith(queryCreditOverview(userId, startDate, endDate, generationType, trendUnit), CreditService::applyDisplayNames));
     }
@@ -664,7 +667,7 @@ public class CreditService {
         return currentUserProvider.currentUserId().flatMap(userId -> {
             CreditRepository.UserCreditQuery query = createUserCreditQuery(userId, startDate, endDate, direction, source, null, excludeToken);
             return Mono.zip(
-                            persistenceService.getPlatformModelConfigs().map(CreditService::displayNameIndex),
+                            channelModelConfigService.getPlatformModelConfigs().map(CreditService::displayNameIndex),
                             creditRepository.listUserTransactions(query, page, pageSize).collectList(),
                             creditRepository.countUserTransactions(query))
                     .map(result -> {
@@ -702,7 +705,7 @@ public class CreditService {
         return currentUserProvider.currentUserId().flatMap(userId -> {
             CreditRepository.TaskRecordQuery query = createTaskRecordQuery(userId, startDate, endDate, taskType, normalizedKeyword);
             return Mono.zip(
-                            persistenceService.getPlatformModelConfigs().map(CreditService::displayNameIndex),
+                            channelModelConfigService.getPlatformModelConfigs().map(CreditService::displayNameIndex),
                             creditRepository.listTaskRecords(query, page, pageSize).collectList(),
                             creditRepository.countTaskRecords(query))
                     .flatMap(result -> Mono.zip(
@@ -748,7 +751,7 @@ public class CreditService {
         return Mono.defer(() -> {
             CreditRepository.TaskRecordQuery query = createTaskRecordQuery(null, startDate, endDate, taskType, normalizedKeyword);
             return Mono.zip(
-                            persistenceService.getPlatformModelConfigs().map(CreditService::displayNameIndex),
+                            channelModelConfigService.getPlatformModelConfigs().map(CreditService::displayNameIndex),
                             creditRepository.listAdminTaskRecords(query, page, pageSize).collectList(),
                             creditRepository.countTaskRecords(query))
                     .flatMap(result -> Mono.zip(

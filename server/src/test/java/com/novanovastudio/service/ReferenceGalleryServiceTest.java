@@ -107,12 +107,12 @@ class ReferenceGalleryServiceTest {
         var adapter = new LocalFileObjectStorageProviderAdapter(properties);
         var config = new PersistenceDtos.ObjectStorageConfig("localStorage", "", "", "", "", "", "images",
                 "https://media.example.test", "local-1", "本地存储", "", true);
-        var persistence = mock(PersistenceService.class);
-        when(persistence.listSigningObjectStorageConfigs()).thenReturn(Mono.just(List.of(config)));
-        when(persistence.getObjectStorageForCleanup(config.id())).thenReturn(Mono.just(config));
+        var objectStorageConfigService = mock(ObjectStorageConfigService.class);
+        when(objectStorageConfigService.listSigningObjectStorageConfigs()).thenReturn(Mono.just(List.of(config)));
+        when(objectStorageConfigService.getObjectStorageForCleanup(config.id())).thenReturn(Mono.just(config));
         @SuppressWarnings("unchecked")
-        ObjectProvider<PersistenceService> provider = mock(ObjectProvider.class);
-        when(provider.getObject()).thenReturn(persistence);
+        ObjectProvider<ObjectStorageConfigService> provider = mock(ObjectProvider.class);
+        when(provider.getObject()).thenReturn(objectStorageConfigService);
         var access = new MediaAccessService(provider, new ObjectStorageService(List.of(adapter)), properties);
         var gallery = new ReferenceGalleryService(repository, userProvider, adminGuard, mediaRepository, access);
         var client = WebTestClient.bindToController(new LocalStorageController(adapter), new ReferenceGalleryController(gallery)).build();

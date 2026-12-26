@@ -6,7 +6,7 @@ import { VIDEO_ASPECT_RATIOS } from "@/features/generation/lib/video-generation-
 import { UNLIMITED_VIDEO_DURATION_SECONDS, VIDEO_RESOLUTION_OPTIONS, createVideoBillingConfiguration } from "@/features/generation/lib/video-billing";
 import { MODEL_ICON_OPTIONS } from "@/features/settings/components/model-icon";
 import type { CustomModelGroupConfig, ImageBillingConfiguration, ModelCreditUnit, VideoBillingConfiguration, VideoGenerationConstraints, VideoGenerationMode, VideoResolution } from "@/features/settings/stores/use-config-store";
-import type { ServerModelConfig } from "@/services/api/server";
+import type { ServerModelConfig } from "@/services/api/server-channels";
 
 import { countCustomGroupFields } from "./model-config-copy";
 

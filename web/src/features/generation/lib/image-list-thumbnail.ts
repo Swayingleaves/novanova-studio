@@ -1,7 +1,7 @@
 import localforage from "localforage";
 
 import { teamStorageKey } from "@/features/team/stores/use-team-store";
-import { batchGetServerCardCoverAccess, batchGetServerListThumbnailAccess } from "@/services/api/server";
+import { batchGetServerCardCoverAccess, batchGetServerListThumbnailAccess } from "@/services/api/server-media";
 
 /** 列表缩略图长边。和对象存储读取时的缩放保持一致，约等于 40px 展示的四倍。 */
 export const IMAGE_LIST_THUMBNAIL_EDGE = 160;

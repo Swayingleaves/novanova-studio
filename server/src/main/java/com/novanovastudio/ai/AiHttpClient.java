@@ -1,5 +1,6 @@
 package com.novanovastudio.ai;
 
+import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.storage.LocalFileObjectStorageProviderAdapter;
 import java.nio.file.StandardCopyOption;
@@ -811,18 +812,6 @@ public class AiHttpClient {
     }
 
     /**
-     * 拉取第三方渠道模型名称列表。
-     *
-     * @param baseUrl String 渠道基础地址
-     * @param apiKey String 渠道密钥
-     * @param apiFormat String 调用格式
-     * @return Mono<List<String>> 去重并排序后的模型名称
-     */
-    public Mono<List<String>> fetchChannelModels(String baseUrl, String apiKey, String apiFormat) {
-        return fetchChannelModelList(baseUrl, apiKey, apiFormat).map(ChannelModelsResult::models);
-    }
-
-    /**
      * 拉取第三方渠道模型列表及分组元数据。
      *
      * @param baseUrl String 渠道基础地址
@@ -955,7 +944,7 @@ public class AiHttpClient {
                 if (size > MAXIMUM_REMOTE_MEDIA_BYTES) {
                     throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.remoteMediaExceeds100MB"));
                 }
-                return new GeneratedBinary(Files.readAllBytes(file), AiTaskParameterReader.firstNonEmpty(localMedia.get().mimeType(), defaultMimeType));
+                return new GeneratedBinary(Files.readAllBytes(file), TextUtils.firstNonEmpty(localMedia.get().mimeType(), defaultMimeType));
             }
             URI uri = validateRemoteMediaUri(url);
             long readDeadlineNanos = readBudget == null ? Long.MAX_VALUE : System.nanoTime() + readBudget.toNanos();
@@ -969,7 +958,7 @@ public class AiHttpClient {
                     throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.remoteMediaExceeds100MB"));
                 }
                 String mimeType = response.headers().firstValue("Content-Type").orElse(defaultMimeType);
-                return new GeneratedBinary(readLimitedMediaData(inputStream, readDeadlineNanos), AiTaskParameterReader.firstNonEmpty(mimeType, defaultMimeType));
+                return new GeneratedBinary(readLimitedMediaData(inputStream, readDeadlineNanos), TextUtils.firstNonEmpty(mimeType, defaultMimeType));
             }
         });
     }
@@ -1027,7 +1016,7 @@ public class AiHttpClient {
                 }
                 Files.createDirectories(target.toAbsolutePath().getParent());
                 Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
-                return new RemoteMediaFile(size, AiTaskParameterReader.firstNonEmpty(localMedia.get().mimeType(), defaultMimeType));
+                return new RemoteMediaFile(size, TextUtils.firstNonEmpty(localMedia.get().mimeType(), defaultMimeType));
             }
             URI uri = validateRemoteMediaUri(url);
             Files.createDirectories(target.toAbsolutePath().getParent());
@@ -1104,7 +1093,7 @@ public class AiHttpClient {
             response.body().close();
             throw new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.sourceVideoExceedsTheSizeLimit"));
         }
-        String mimeType = AiTaskParameterReader.firstNonEmpty(response.headers().firstValue("Content-Type").orElse(defaultMimeType), defaultMimeType);
+        String mimeType = TextUtils.firstNonEmpty(response.headers().firstValue("Content-Type").orElse(defaultMimeType), defaultMimeType);
         return new ResultMediaDownload(response.body(), startOffset, mimeType);
     }
 
@@ -1226,7 +1215,7 @@ public class AiHttpClient {
             Optional<LocalFileObjectStorageProviderAdapter.LocalReadableMedia> localMedia = resolveLocalMedia(url);
             if (localMedia.isPresent()) {
                 Path file = localMedia.get().file();
-                return new RemoteMediaHeaders(Files.size(file), AiTaskParameterReader.firstNonEmpty(localMedia.get().mimeType(), "application/octet-stream"));
+                return new RemoteMediaHeaders(Files.size(file), TextUtils.firstNonEmpty(localMedia.get().mimeType(), "application/octet-stream"));
             }
             URI uri = validateRemoteMediaUri(url);
             HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(15)).method("HEAD", HttpRequest.BodyPublishers.noBody()).build();
@@ -1359,7 +1348,7 @@ public class AiHttpClient {
                 }
                 String errorCode = json.getString("code");
                 if (StringUtils.hasText(errorCode)) {
-                    String errorMessage = AiTaskParameterReader.firstNonEmpty(json.getString("message"), errorCode);
+                    String errorMessage = TextUtils.firstNonEmpty(json.getString("message"), errorCode);
                     throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, sanitizeModelResponse(errorMessage, apiKey));
                 }
                 JSONObject output = json.getJSONObject("output");
@@ -1371,7 +1360,7 @@ public class AiHttpClient {
                     if (!(item instanceof JSONObject modelObj)) {
                         continue;
                     }
-                    String modelName = AiTaskParameterReader.firstNonEmpty(modelObj.getString("model"), modelObj.getString("id"));
+                    String modelName = TextUtils.firstNonEmpty(modelObj.getString("model"), modelObj.getString("id"));
                     if (StringUtils.hasText(modelName)) {
                         models.add(modelName.trim());
                     }

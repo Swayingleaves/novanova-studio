@@ -3,7 +3,7 @@ import { translateMessage as translate } from "@/features/locale/translate";
 
 
 import { clipAudioBlobInBrowser } from "@/features/media/browser-media";
-import { downloadServerMedia, uploadServerMedia } from "@/services/api/server";
+import { downloadServerMedia, uploadServerMedia } from "@/services/api/server-media";
 import { getImageBlob } from "@/features/storage/services/image-storage";
 import { uploadObjectToStorage, uploadRemoteObjectToStorage } from "@/features/storage/services/object-storage";
 import type { ReferenceImage } from "@/features/generation/types/image";

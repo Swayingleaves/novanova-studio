@@ -33,6 +33,12 @@ export default function ViralCloneOverviewPage() {
                             <Flame className="size-6 text-[var(--studio-action)]" />爆款复刻
                         </h1>
                         <Link
+                            href="/viral-clone/blueprints"
+                            className="flex items-center gap-1.5 rounded-lg border border-[var(--studio-line)] px-3 py-1.5 text-sm hover:bg-[var(--studio-surface)]"
+                        >
+                            爆款蓝图 / 批量
+                        </Link>
+                        <Link
                             href="/viral-clone/personas"
                             className="flex items-center gap-1.5 rounded-lg border border-[var(--studio-line)] px-3 py-1.5 text-sm hover:bg-[var(--studio-surface)]"
                         >

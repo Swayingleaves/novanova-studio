@@ -3,9 +3,8 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { AudioLines, Check, ChevronDown, ChevronRight, Clapperboard, Clock, Coins, GripVertical, Image as ImageIcon, Layers, Maximize2, Star, Video, Zap } from "lucide-react";
-import { Popover as PopoverPrimitive } from "radix-ui";
-import { App } from "antd";
+import { AudioLines, Check, ChevronDown, ChevronRight, Clapperboard, Clock, Coins, GripVertical, Image as ImageIcon, Layers, Maximize2, Star, Video, X, Zap } from "lucide-react";
+import { App, Popover } from "antd";
 
 import { cn } from "@/shared/lib/utils";
 import {
@@ -40,7 +39,7 @@ import {
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { favoriteModelsStorageKey, filterVisibleFavoriteModels } from "@/features/settings/lib/favorite-models";
 import { useFavoriteModelsStore } from "@/features/settings/stores/use-favorite-models-store";
-import type { ModelSuccessRateStats } from "@/services/api/server";
+import type { ModelSuccessRateStats } from "@/services/api/server-channels";
 
 import { MODEL_ICON_MONOCHROME_KEYS, isMonochromeModelIcon, resolveModelIcon, resolveModelIconByKey } from "./model-icon";
 
@@ -96,8 +95,46 @@ type ModelPickerProps = {
     showChannel?: boolean;
     /** 容器较窄时是否折叠为仅显示模型图标（依赖外层 `@container` 宽度响应）。 */
     collapseToIconWhenNarrow?: boolean;
+    /** 是否允许清空所选模型（回到默认空值），供管理后台等场景使用。 */
+    allowClear?: boolean;
+    /** 是否禁用选择器。 */
+    disabled?: boolean;
 };
 
+type ModelMultiPickerProps = {
+    config: AiConfig;
+    values: string[];
+    onChange: (models: string[]) => void;
+    capability?: ModelCapability;
+    className?: string;
+    fullWidth?: boolean;
+    placeholder?: string;
+    onMissingConfig?: () => void;
+    modelOptions?: string[];
+    showRealName?: boolean;
+    disabled?: boolean;
+};
+
+type SharedModelPickerProps = {
+    config: AiConfig;
+    selectedValues: string[];
+    multiple: boolean;
+    onSelectSingle?: (model: string) => void;
+    onChangeMultiple?: (models: string[]) => void;
+    capability?: ModelCapability;
+    className?: string;
+    fullWidth?: boolean;
+    placeholder?: string;
+    onMissingConfig?: () => void;
+    modelOptions?: string[];
+    showRealName?: boolean;
+    showChannel?: boolean;
+    collapseToIconWhenNarrow?: boolean;
+    allowClear?: boolean;
+    disabled?: boolean;
+};
+
+/** 统一单选模型选择器，按渠道/模型/计费聚合展示。 */
 export function ModelPicker({
     config,
     value,
@@ -111,7 +148,83 @@ export function ModelPicker({
     showRealName = false,
     showChannel = true,
     collapseToIconWhenNarrow = false,
+    allowClear = false,
+    disabled = false,
 }: ModelPickerProps) {
+    const selectedValues = useMemo(() => (value?.trim() ? [value] : []), [value]);
+    return (
+        <SharedModelPicker
+            config={config}
+            selectedValues={selectedValues}
+            multiple={false}
+            onSelectSingle={onChange}
+            capability={capability}
+            className={className}
+            fullWidth={fullWidth}
+            placeholder={placeholder}
+            onMissingConfig={onMissingConfig}
+            modelOptions={modelOptions}
+            showRealName={showRealName}
+            showChannel={showChannel}
+            collapseToIconWhenNarrow={collapseToIconWhenNarrow}
+            allowClear={allowClear}
+            disabled={disabled}
+        />
+    );
+}
+
+/** 统一多选模型选择器，复用与单选 ModelPicker 完全一致的渠道聚合弹窗 UI。 */
+export function ModelMultiPicker({
+    config,
+    values,
+    onChange,
+    capability,
+    className,
+    fullWidth = false,
+    placeholder = "不选则开放全部可用模型",
+    onMissingConfig,
+    modelOptions,
+    showRealName = false,
+    disabled = false,
+}: ModelMultiPickerProps) {
+    return (
+        <SharedModelPicker
+            config={config}
+            selectedValues={values}
+            multiple
+            onChangeMultiple={onChange}
+            capability={capability}
+            className={className}
+            fullWidth={fullWidth}
+            placeholder={placeholder}
+            onMissingConfig={onMissingConfig}
+            modelOptions={modelOptions}
+            showRealName={showRealName}
+            showChannel
+            allowClear={false}
+            disabled={disabled}
+        />
+    );
+}
+
+function SharedModelPicker({
+    config,
+    selectedValues,
+    multiple,
+    onSelectSingle,
+    onChangeMultiple,
+    capability,
+    className,
+    fullWidth = false,
+    placeholder = translate("settings.selectModel"),
+    onMissingConfig,
+    modelOptions,
+    showRealName = false,
+    showChannel = true,
+    collapseToIconWhenNarrow = false,
+    allowClear = false,
+    disabled = false,
+}: SharedModelPickerProps) {
     const translate = useTranslation();
     const { message } = App.useApp();
     const pickerId = useId();
@@ -130,27 +243,19 @@ export function ModelPicker({
     const groupHoverTimer = useRef<number | undefined>(undefined);
     const dragArmedModelRef = useRef<string | null>(null);
     const autoPickedTabOnOpenRef = useRef(false);
-    const current = value || "";
+    const current = selectedValues[0] || "";
+    const selectedSet = useMemo(() => new Set(selectedValues), [selectedValues]);
     const currentOwnerKey = favoriteModelsStorageKey(userId);
     const isCurrentOwnerLoaded = favoritesLoaded && favoritesOwnerKey === currentOwnerKey;
-    const options = useMemo(() => createModelOptions(config, capability, value, modelOptions), [capability, config, modelOptions, value, translate.locale]);
-    const visibleFavorites = useMemo(
-        () => (favoritesOwnerKey === currentOwnerKey ? filterVisibleFavoriteModels(favorites, options) : []),
-        [currentOwnerKey, favorites, favoritesOwnerKey, options],
+    const options = useMemo(
+        () => createModelOptions(config, capability, selectedValues, modelOptions),
+        [capability, config, modelOptions, selectedValues, translate.locale],
     );
+    const visibleFavorites = useMemo(() => (favoritesOwnerKey === currentOwnerKey ? filterVisibleFavoriteModels(favorites, options) : []), [currentOwnerKey, favorites, favoritesOwnerKey, options]);
     const favoriteModelSet = useMemo(() => new Set(visibleFavorites), [visibleFavorites]);
-    const channelGroups = useMemo(
-        () => groupModelOptionsByChannel(options, config, translate("settings.defaultChannel")),
-        [config, options, translate],
-    );
-    const familyGroups = useMemo(
-        () => groupModelOptionsByModelFamily(options, config, "其他"),
-        [config, options],
-    );
-    const billingGroups = useMemo(
-        () => groupModelOptionsByBillingUnit(options, config, capability, "其他"),
-        [capability, config, options],
-    );
+    const channelGroups = useMemo(() => groupModelOptionsByChannel(options, config, translate("settings.defaultChannel")), [config, options, translate]);
+    const familyGroups = useMemo(() => groupModelOptionsByModelFamily(options, config, "其他"), [config, options]);
+    const billingGroups = useMemo(() => groupModelOptionsByBillingUnit(options, config, capability, "其他"), [capability, config, options]);
     const showBillingGroupTab = useMemo(() => hasMultipleBillingUnits(billingGroups), [billingGroups]);
     // 列表只有单一计费方式时不展示「按计费」页签，回退到按渠道显示但保留用户偏好。
     const effectiveGroupMode: ModelPickerGroupMode = groupMode === "billing" && !showBillingGroupTab ? "channel" : groupMode;
@@ -241,6 +346,10 @@ export function ModelPicker({
     }, [isCurrentOwnerLoaded, open, visibleFavorites.length]);
 
     const handleOpenChange = (nextOpen: boolean) => {
+        if (disabled) {
+            setOpen(false);
+            return;
+        }
         if (nextOpen && !options.length) {
             if (onMissingConfig) onMissingConfig();
             else message.warning(translate("settings.contactAdministratorForModel"));
@@ -278,8 +387,27 @@ export function ModelPicker({
     };
 
     const selectModel = (model: string) => {
-        onChange(model);
+        if (multiple) {
+            const exists = selectedSet.has(model);
+            const next = exists ? selectedValues.filter((item) => item !== model) : [...selectedValues, model];
+            onChangeMultiple?.(next);
+            return;
+        }
+        onSelectSingle?.(model);
         setOpen(false);
+    };
+
+    const toggleActiveGroup = () => {
+        if (!multiple || !activeGroup?.models.length) return;
+        const allSelected = activeGroup.models.every((model) => selectedSet.has(model));
+        if (allSelected) {
+            const groupSet = new Set(activeGroup.models);
+            onChangeMultiple?.(selectedValues.filter((item) => !groupSet.has(item)));
+        } else {
+            const merged = new Set(selectedValues);
+            activeGroup.models.forEach((model) => merged.add(model));
+            onChangeMultiple?.(Array.from(merged));
+        }
     };
 
     const resetDragState = () => {
@@ -288,15 +416,13 @@ export function ModelPicker({
         setDragOverModel(null);
     };
 
-    const renderModelOption = (model: string, options?: { showChannelName?: boolean; draggable?: boolean }) => {
-        const selected = model === current;
+    const renderModelOption = (model: string, optionMeta?: { showChannelName?: boolean; draggable?: boolean }) => {
+        const selected = selectedSet.has(model);
         const isFavorite = favoriteModelSet.has(model.trim());
         const description = config.modelDescriptions?.[model.trim()];
         const price = resolveModelOptionPrice(config, model, capability);
         const specs = resolveModelOptionSpecs(config, model, capability);
-        const channelName = options?.showChannelName
-            ? modelOptionChannel(config, model)?.name?.trim() || translate("settings.defaultChannel")
-            : "";
+        const channelName = optionMeta?.showChannelName ? modelOptionChannel(config, model)?.name?.trim() || translate("settings.defaultChannel") : "";
         const modelText = itemLabel(model);
         const isDragging = draggedModel === model;
         const isDragOver = dragOverModel === model && draggedModel !== model;
@@ -307,17 +433,15 @@ export function ModelPicker({
                 key={model}
                 role="option"
                 aria-selected={selected}
-                draggable={Boolean(options?.draggable)}
+                draggable={Boolean(optionMeta?.draggable)}
                 className={cn(
                     "group flex w-full items-start gap-1 rounded-lg px-2 py-2 text-left transition-colors",
-                    selected
-                        ? "bg-accent text-accent-foreground"
-                        : "text-popover-foreground hover:bg-accent/60",
+                    selected ? "bg-accent text-accent-foreground" : "text-popover-foreground hover:bg-accent/60",
                     isDragging && "opacity-50",
                     isDragOver && "ring-1 ring-[var(--studio-primary)]/70",
                 )}
                 onDragStart={(event) => {
-                    if (!options?.draggable || dragArmedModelRef.current !== model) {
+                    if (!optionMeta?.draggable || dragArmedModelRef.current !== model) {
                         event.preventDefault();
                         return;
                     }
@@ -326,13 +450,13 @@ export function ModelPicker({
                     setDraggedModel(model);
                 }}
                 onDragOver={(event) => {
-                    if (!options?.draggable || !draggedModel) return;
+                    if (!optionMeta?.draggable || !draggedModel) return;
                     event.preventDefault();
                     event.dataTransfer.dropEffect = "move";
                     if (dragOverModel !== model) setDragOverModel(model);
                 }}
                 onDrop={(event) => {
-                    if (!options?.draggable) return;
+                    if (!optionMeta?.draggable) return;
                     event.preventDefault();
                     const sourceModel = draggedModel || event.dataTransfer.getData("text/plain");
                     if (sourceModel && sourceModel !== model) {
@@ -342,7 +466,7 @@ export function ModelPicker({
                 }}
                 onDragEnd={resetDragState}
             >
-                {options?.draggable ? (
+                {optionMeta?.draggable ? (
                     <span
                         title="拖拽调整顺序"
                         aria-label={`拖拽调整 ${modelText} 顺序`}
@@ -358,11 +482,7 @@ export function ModelPicker({
                         <GripVertical className="size-3.5" aria-hidden="true" />
                     </span>
                 ) : null}
-                <button
-                    type="button"
-                    className={cn("flex min-w-0 flex-1 cursor-pointer flex-col text-left outline-none", baseTextColor)}
-                    onClick={() => selectModel(model)}
-                >
+                <button type="button" className={cn("flex min-w-0 flex-1 cursor-pointer flex-col text-left outline-none", baseTextColor)} onClick={() => selectModel(model)}>
                     <span className="flex w-full items-start gap-2">
                         <ModelIcon config={config} model={model} />
                         <span className="min-w-0 flex-1 text-sm! font-medium wrap-anywhere" title={channelName || modelText}>
@@ -381,10 +501,7 @@ export function ModelPicker({
                     </span>
                     {specs ? <ModelSpecsBadges specs={specs} /> : null}
                     {description ? (
-                        <span
-                            className="mt-1 line-clamp-2 pl-7 text-xs! leading-4 break-words text-muted-foreground!"
-                            title={description}
-                        >
+                        <span className="mt-1 line-clamp-2 pl-7 text-xs! leading-4 break-words text-muted-foreground!" title={description}>
                             {description}
                         </span>
                     ) : null}
@@ -394,12 +511,7 @@ export function ModelPicker({
                     aria-pressed={isFavorite}
                     aria-label={isFavorite ? `取消收藏 ${modelText}` : `收藏 ${modelText}`}
                     title={isFavorite ? "取消收藏" : "收藏"}
-                    className={cn(
-                        "mt-0.5 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-accent/80",
-                        isFavorite
-                            ? "text-amber-500!"
-                            : "text-muted-foreground/60! hover:text-amber-500!",
-                    )}
+                    className={cn("mt-0.5 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-accent/80", isFavorite ? "text-amber-500!" : "text-muted-foreground/60! hover:text-amber-500!")}
                     onClick={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
@@ -413,67 +525,76 @@ export function ModelPicker({
     };
 
     return (
-        <PopoverPrimitive.Root open={open} onOpenChange={handleOpenChange}>
-            <PopoverPrimitive.Trigger asChild>
-                <button
-                    type="button"
-                    data-state={open ? "open" : "closed"}
-                    className={cn(
-                        "canvas-composer-model-picker flex h-8 w-fit max-w-full cursor-pointer items-center justify-between gap-2 rounded-full border border-input bg-transparent px-3 text-sm! font-normal text-foreground! shadow-sm transition-colors outline-none select-none",
-                        fullWidth
-                            ? "w-full min-w-0 justify-start"
-                            : collapseToIconWhenNarrow
-                              ? "size-7 min-w-0! shrink-0 justify-center gap-0 px-0 @[460px]:w-auto @[460px]:max-w-[168px] @[460px]:justify-start @[460px]:gap-1.5 @[460px]:px-2.5"
-                              : "min-w-[9rem] justify-start",
-                        "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20",
-                        "data-[state=open]:border-ring data-[state=open]:ring-2 data-[state=open]:ring-ring/20",
-                        className,
-                    )}
-                    onMouseDown={(event) => event.stopPropagation()}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    aria-label={current ? triggerLabel(current) : placeholder}
-                    title={current ? triggerLabel(current) : placeholder}
-                >
-                    <ModelIcon config={config} model={current} />
-                    <span className={cn("canvas-model-picker-text min-w-0 flex-1 truncate text-left", collapseToIconWhenNarrow && "hidden @[460px]:inline")}>{current ? triggerLabel(current) : placeholder}</span>
-                    {current ? <ModelSuccessRateIndicator stats={config.modelSuccessRateStats?.[current.trim()]} compact className={collapseToIconWhenNarrow ? "hidden @[460px]:inline-flex" : undefined} /> : null}
-                    <ChevronDown className={cn("pointer-events-none size-4 shrink-0 text-muted-foreground", collapseToIconWhenNarrow && "hidden @[460px]:block")} />
-                </button>
-            </PopoverPrimitive.Trigger>
-            {open ? (
-                <PopoverPrimitive.Portal>
-                    <PopoverPrimitive.Content
+        <Popover
+            open={open}
+            onOpenChange={handleOpenChange}
+            trigger="click"
+            placement="bottomLeft"
+            arrow={false}
+            zIndex={1200}
+            destroyOnHidden
+            styles={{ container: { padding: 0, background: "transparent", boxShadow: "none" } }}
+            content={
+                    <div
                         data-canvas-no-zoom
                         data-model-picker-content
-                        align="start"
-                        side="bottom"
-                        sideOffset={6}
-                        collisionPadding={12}
-                        className="z-[1200] w-[680px] max-w-[calc(100vw-24px)] overflow-hidden rounded-xl border border-border/70 bg-popover text-popover-foreground shadow-xl outline-none"
+                        className="w-[680px] max-w-[calc(100vw-24px)] overflow-hidden rounded-xl border border-border/70 bg-popover text-popover-foreground shadow-xl outline-none"
                         onPointerDown={(event) => event.stopPropagation()}
                         onMouseDown={(event) => event.stopPropagation()}
                         onWheel={(event) => event.stopPropagation()}
                     >
                         {options.length ? (
-                            <div className="flex h-[min(480px,70dvh,var(--radix-popover-content-available-height))] flex-col">
-                                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1.5">
-                                    <span className="text-xs text-muted-foreground">
-                                        {effectiveGroupMode === "favorites"
-                                            ? "常用模型 · 拖拽调整顺序"
-                                            : effectiveGroupMode === "model"
-                                              ? "按模型系列聚合 · 选择渠道"
-                                              : effectiveGroupMode === "billing"
-                                                ? "按计费方式聚合 · 选择模型"
-                                                : "按渠道聚合 · 选择模型"}
-                                    </span>
+                            <div className="flex h-[min(480px,70dvh)] flex-col">
+                                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1.5">
+                                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                        <span className="text-xs text-muted-foreground">
+                                            {multiple
+                                                ? `已选 ${selectedValues.length} 个`
+                                                : effectiveGroupMode === "favorites"
+                                                  ? "常用模型 · 拖拽调整顺序"
+                                                  : effectiveGroupMode === "model"
+                                                    ? "按模型系列聚合 · 选择渠道"
+                                                    : effectiveGroupMode === "billing"
+                                                      ? "按计费方式聚合 · 选择模型"
+                                                      : "按渠道聚合 · 选择模型"}
+                                        </span>
+                                        {multiple && effectiveGroupMode !== "favorites" && activeGroup?.models.length ? (
+                                            <button
+                                                type="button"
+                                                className="cursor-pointer rounded px-1.5 py-0.5 text-xs! text-muted-foreground! transition-colors hover:bg-accent/60 hover:text-foreground!"
+                                                onClick={toggleActiveGroup}
+                                            >
+                                                {activeGroup.models.every((model) => selectedSet.has(model)) ? "取消本组" : "全选本组"}
+                                            </button>
+                                        ) : null}
+                                        {multiple && selectedValues.length > 0 ? (
+                                            <button
+                                                type="button"
+                                                className="cursor-pointer rounded px-1.5 py-0.5 text-xs! text-muted-foreground! transition-colors hover:bg-accent/60 hover:text-foreground!"
+                                                onClick={() => onChangeMultiple?.([])}
+                                            >
+                                                清空
+                                            </button>
+                                        ) : null}
+                                        {!multiple && allowClear && current ? (
+                                            <button
+                                                type="button"
+                                                className="cursor-pointer rounded px-1.5 py-0.5 text-xs! text-muted-foreground! transition-colors hover:bg-accent/60 hover:text-foreground!"
+                                                onClick={() => {
+                                                    onSelectSingle?.("");
+                                                    setOpen(false);
+                                                }}
+                                            >
+                                                恢复默认
+                                            </button>
+                                        ) : null}
+                                    </div>
                                     <div className="inline-flex shrink-0 items-center rounded-md border border-border/60 bg-muted/40 p-0.5" role="group" aria-label="分组维度">
                                         {(
-                                            [
-                                                { mode: "favorites", label: "常用" },
-                                                { mode: "channel", label: "按渠道" },
-                                                { mode: "model", label: "按模型" },
-                                                ...(showBillingGroupTab ? [{ mode: "billing", label: "按计费" }] : []),
-                                            ] as ReadonlyArray<{ mode: ModelPickerGroupMode; label: string }>
+                                            [{ mode: "favorites", label: "常用" }, { mode: "channel", label: "按渠道" }, { mode: "model", label: "按模型" }, ...(showBillingGroupTab ? [{ mode: "billing", label: "按计费" }] : [])] as ReadonlyArray<{
+                                                mode: ModelPickerGroupMode;
+                                                label: string;
+                                            }>
                                         ).map((tab) => {
                                             const active = effectiveGroupMode === tab.mode;
                                             return (
@@ -483,9 +604,7 @@ export function ModelPicker({
                                                     aria-pressed={active}
                                                     className={cn(
                                                         "cursor-pointer rounded px-2 py-0.5 text-xs! leading-4 transition-colors",
-                                                        active
-                                                            ? "bg-accent font-medium text-accent-foreground! shadow-xs"
-                                                            : "text-muted-foreground! hover:text-foreground!",
+                                                        active ? "bg-accent font-medium text-accent-foreground! shadow-xs" : "text-muted-foreground! hover:text-foreground!",
                                                     )}
                                                     onClick={() => switchGroupMode(tab.mode)}
                                                 >
@@ -512,17 +631,12 @@ export function ModelPicker({
                                         <div
                                             className="flex max-h-24 shrink-0 flex-wrap gap-1 overflow-y-auto border-b border-border/60 p-1.5 sm:block sm:max-h-none sm:w-40 sm:border-r sm:border-b-0"
                                             role="listbox"
-                                            aria-label={
-                                                effectiveGroupMode === "model"
-                                                    ? "model-families"
-                                                    : effectiveGroupMode === "billing"
-                                                      ? "billing-units"
-                                                      : "channels"
-                                            }
+                                            aria-label={effectiveGroupMode === "model" ? "model-families" : effectiveGroupMode === "billing" ? "billing-units" : "channels"}
                                         >
                                             {leftGroups.map((group) => {
                                                 const active = group.id === activeGroup?.id;
-                                                const containsSelected = Boolean(current && group.models.includes(current));
+                                                const selectedCountInGroup = group.models.filter((model) => selectedSet.has(model)).length;
+                                                const containsSelected = selectedCountInGroup > 0;
                                                 return (
                                                     <button
                                                         key={group.id}
@@ -532,9 +646,7 @@ export function ModelPicker({
                                                         title={group.label}
                                                         className={cn(
                                                             "flex max-w-full cursor-pointer items-center justify-between gap-1 rounded-lg px-1.5 py-2 text-left text-sm! font-medium transition-colors sm:w-full",
-                                                            active
-                                                                ? "bg-accent text-accent-foreground!"
-                                                                : "text-popover-foreground! hover:bg-accent/60",
+                                                            active ? "bg-accent text-accent-foreground!" : "text-popover-foreground! hover:bg-accent/60",
                                                         )}
                                                         onPointerEnter={(event) => {
                                                             if (event.pointerType === "mouse") scheduleGroupHover(group.id);
@@ -569,7 +681,7 @@ export function ModelPicker({
                                                             <span className="wrap-anywhere">{group.label}</span>
                                                         </span>
                                                         <span className="flex shrink-0 items-center gap-1 text-xs! text-muted-foreground!">
-                                                            <span>{group.count}</span>
+                                                            <span>{multiple && selectedCountInGroup > 0 ? `${selectedCountInGroup}/${group.count}` : group.count}</span>
                                                             <ChevronRight className="hidden size-3.5 opacity-70 sm:block" />
                                                         </span>
                                                     </button>
@@ -587,22 +699,120 @@ export function ModelPicker({
                                 )}
                             </div>
                         ) : (
-                            <div className="px-3 py-4 text-center text-sm text-muted-foreground">
-                                {translate("settings.contactAdministratorForModel")}
-                            </div>
+                            <div className="px-3 py-4 text-center text-sm text-muted-foreground">{translate("settings.contactAdministratorForModel")}</div>
                         )}
-                    </PopoverPrimitive.Content>
-                </PopoverPrimitive.Portal>
-            ) : null}
-        </PopoverPrimitive.Root>
+                    </div>
+            }
+        >
+            {multiple ? (
+                <div
+                    role="button"
+                    tabIndex={disabled ? -1 : 0}
+                    aria-disabled={disabled}
+                    aria-expanded={open}
+                    data-state={open ? "open" : "closed"}
+                    className={cn(
+                        "canvas-composer-model-picker flex min-h-9 w-full max-w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-input bg-transparent px-3 py-1.5 text-sm! font-normal text-foreground! shadow-sm transition-colors outline-none select-none",
+                        disabled && "cursor-not-allowed opacity-60",
+                        "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20",
+                        "data-[state=open]:border-ring data-[state=open]:ring-2 data-[state=open]:ring-ring/20",
+                        className,
+                    )}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onKeyDown={(event) => {
+                        if (disabled) return;
+                        if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            handleOpenChange(!open);
+                        }
+                    }}
+                >
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                        {selectedValues.length > 0 ? (
+                            selectedValues.map((model) => (
+                                <span
+                                    key={model}
+                                    className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border/70 bg-muted/60 py-0.5 pr-1 pl-1.5 text-xs! text-foreground!"
+                                >
+                                    <ModelIcon config={config} model={model} />
+                                    <span className="truncate">{triggerLabel(model)}</span>
+                                    {!disabled ? (
+                                        <button
+                                            type="button"
+                                            aria-label={`移除 ${triggerLabel(model)}`}
+                                            className="flex size-4 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground! hover:bg-accent hover:text-foreground!"
+                                            onClick={(event) => {
+                                                event.stopPropagation();
+                                                onChangeMultiple?.(selectedValues.filter((item) => item !== model));
+                                            }}
+                                        >
+                                            <X className="size-3" />
+                                        </button>
+                                    ) : null}
+                                </span>
+                            ))
+                        ) : (
+                            <span className="truncate text-muted-foreground">{placeholder}</span>
+                        )}
+                    </div>
+                    <ChevronDown className="pointer-events-none size-4 shrink-0 text-muted-foreground" />
+                </div>
+            ) : (
+                <div className={cn("relative flex items-center", fullWidth ? "w-full min-w-0" : "w-fit max-w-full")}>
+                    <button
+                        type="button"
+                        disabled={disabled}
+                        data-state={open ? "open" : "closed"}
+                        className={cn(
+                            "canvas-composer-model-picker flex h-8 w-fit max-w-full cursor-pointer items-center justify-between gap-2 rounded-full border border-input bg-transparent px-3 text-sm! font-normal text-foreground! shadow-sm transition-colors outline-none select-none",
+                            fullWidth
+                                ? "w-full min-w-0 justify-start"
+                                : collapseToIconWhenNarrow
+                                  ? "size-7 min-w-0! shrink-0 justify-center gap-0 px-0 @[460px]:w-auto @[460px]:max-w-[168px] @[460px]:justify-start @[460px]:gap-1.5 @[460px]:px-2.5"
+                                  : "min-w-[9rem] justify-start",
+                            allowClear && current && !disabled && "pr-12",
+                            disabled && "cursor-not-allowed opacity-60",
+                            "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/20",
+                            "data-[state=open]:border-ring data-[state=open]:ring-2 data-[state=open]:ring-ring/20",
+                            className,
+                        )}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        aria-label={current ? triggerLabel(current) : placeholder}
+                        title={current ? triggerLabel(current) : placeholder}
+                    >
+                        <ModelIcon config={config} model={current} />
+                        <span className={cn("canvas-model-picker-text min-w-0 flex-1 truncate text-left", collapseToIconWhenNarrow && "hidden @[460px]:inline")}>{current ? triggerLabel(current) : placeholder}</span>
+                        {current ? <ModelSuccessRateIndicator stats={config.modelSuccessRateStats?.[current.trim()]} compact className={collapseToIconWhenNarrow ? "hidden @[460px]:inline-flex" : undefined} /> : null}
+                        <ChevronDown className={cn("pointer-events-none size-4 shrink-0 text-muted-foreground", collapseToIconWhenNarrow && "hidden @[460px]:block")} />
+                    </button>
+                    {allowClear && current && !disabled ? (
+                        <button
+                            type="button"
+                            aria-label="清除所选模型"
+                            title="恢复默认"
+                            className="absolute right-8 flex size-5 cursor-pointer items-center justify-center rounded-full text-muted-foreground! transition-colors hover:bg-accent hover:text-foreground!"
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                onSelectSingle?.("");
+                            }}
+                        >
+                            <X className="size-3.5" />
+                        </button>
+                    ) : null}
+                </div>
+            )}
+        </Popover>
     );
 }
 
-function createModelOptions(config: AiConfig, capability: ModelCapability | undefined, value: string | undefined, modelOptions?: string[]) {
-    const retainedLocalValue = config.channelMode === "local" && !capability ? [value] : [];
+function createModelOptions(config: AiConfig, capability: ModelCapability | undefined, selectedValues: string[], modelOptions?: string[]) {
+    const retainedLocalValues = config.channelMode === "local" && !capability ? selectedValues : [];
+    const retainedSelectedValues = modelOptions ? selectedValues : [];
     const configured = selectableModelsByCapability(config, capability);
     const filtered = modelOptions ? configured.filter((model) => modelOptions.includes(model)) : configured;
-    return sortModelOptions([...retainedLocalValue, ...filtered].filter(isFilledText), config);
+    return sortModelOptions([...retainedLocalValues, ...retainedSelectedValues, ...filtered].filter(isFilledText), config);
 }
 
 function isFilledText(value: string | undefined): value is string {
@@ -616,9 +826,7 @@ function ModelPriceBadge({ price }: { price: ModelOptionPriceBadge }) {
             title={price.title}
             className={cn(
                 "inline-flex max-w-full items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11px]! font-medium leading-none tabular-nums wrap-anywhere",
-                price.isFree
-                    ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                    : "bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]",
+                price.isFree ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : "bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]",
             )}
         >
             {!price.isFree ? <Zap className="size-2.5 shrink-0 fill-current" strokeWidth={2.4} aria-hidden="true" /> : null}
@@ -640,15 +848,7 @@ function ModelSuccessRateIndicator({ stats, compact = false, className }: { stat
         total: stats.totalCount,
     });
     return (
-        <span
-            title={tooltip}
-            aria-label={tooltip}
-            className={cn(
-                "inline-flex shrink-0 items-center gap-1 text-xs! font-medium tabular-nums",
-                SUCCESS_RATE_TEXT_CLASS[tone],
-                className,
-            )}
-        >
+        <span title={tooltip} aria-label={tooltip} className={cn("inline-flex shrink-0 items-center gap-1 text-xs! font-medium tabular-nums", SUCCESS_RATE_TEXT_CLASS[tone], className)}>
             <span className={cn("size-2 shrink-0 rounded-full", SUCCESS_RATE_DOT_CLASS[tone])} aria-hidden="true" />
             {compact ? <span className="hidden sm:inline">{rate}%</span> : <span>{rate}%</span>}
         </span>
@@ -660,33 +860,19 @@ function ModelSpecsBadges({ specs }: { specs: ModelOptionSpecs }) {
     const items: Array<{ key: string; icon: React.ReactNode; label: string; active: boolean }> =
         specs.contextWindowLabel || specs.inputTierHint
             ? [
-                ...(specs.contextWindowLabel
-                    ? [{ key: "context", icon: <Maximize2 className="size-3 shrink-0" aria-hidden="true" />, label: specs.contextWindowLabel, active: true }]
-                    : []),
-                ...(specs.inputTierHint
-                    ? [{ key: "tier", icon: <Layers className="size-3 shrink-0" aria-hidden="true" />, label: specs.inputTierHint, active: true }]
-                    : []),
-            ]
+                  ...(specs.contextWindowLabel ? [{ key: "context", icon: <Maximize2 className="size-3 shrink-0" aria-hidden="true" />, label: specs.contextWindowLabel, active: true }] : []),
+                  ...(specs.inputTierHint ? [{ key: "tier", icon: <Layers className="size-3 shrink-0" aria-hidden="true" />, label: specs.inputTierHint, active: true }] : []),
+              ]
             : [
-                ...(specs.maxDurationLabel
-                    ? [{ key: "duration", icon: <Clock className="size-3 shrink-0" aria-hidden="true" />, label: specs.maxDurationLabel, active: true }]
-                    : []),
-                { key: "image", icon: <ImageIcon className="size-3 shrink-0" aria-hidden="true" />, label: `图 ${specs.maxImageCount}`, active: specs.maxImageCount > 0 },
-                { key: "video", icon: <Video className="size-3 shrink-0" aria-hidden="true" />, label: `视频 ${specs.maxVideoCount}`, active: specs.maxVideoCount > 0 },
-                { key: "audio", icon: <AudioLines className="size-3 shrink-0" aria-hidden="true" />, label: `音频 ${specs.maxAudioCount}`, active: specs.maxAudioCount > 0 },
-            ];
+                  ...(specs.maxDurationLabel ? [{ key: "duration", icon: <Clock className="size-3 shrink-0" aria-hidden="true" />, label: specs.maxDurationLabel, active: true }] : []),
+                  { key: "image", icon: <ImageIcon className="size-3 shrink-0" aria-hidden="true" />, label: `图 ${specs.maxImageCount}`, active: specs.maxImageCount > 0 },
+                  { key: "video", icon: <Video className="size-3 shrink-0" aria-hidden="true" />, label: `视频 ${specs.maxVideoCount}`, active: specs.maxVideoCount > 0 },
+                  { key: "audio", icon: <AudioLines className="size-3 shrink-0" aria-hidden="true" />, label: `音频 ${specs.maxAudioCount}`, active: specs.maxAudioCount > 0 },
+              ];
     return (
         <span className="mt-1 flex flex-wrap items-center gap-1 pl-7">
             {items.map((item) => (
-                <span
-                    key={item.key}
-                    className={cn(
-                        "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px]! leading-3.5 tabular-nums",
-                        item.active
-                            ? "bg-muted/80 text-muted-foreground!"
-                            : "bg-muted/40 text-muted-foreground/55!",
-                    )}
-                >
+                <span key={item.key} className={cn("inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px]! leading-3.5 tabular-nums", item.active ? "bg-muted/80 text-muted-foreground!" : "bg-muted/40 text-muted-foreground/55!")}>
                     {item.icon}
                     <span>{item.label}</span>
                 </span>

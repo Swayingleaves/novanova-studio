@@ -1,5 +1,6 @@
 "use client";
 
+import { saveAs } from "file-saver";
 import {
     assertWebCodecsSupported,
     captureCoverFromCanvas,
@@ -9,67 +10,56 @@ import {
     evenDimension,
     pushAudioBufferInChunks,
 } from "@/features/media/browser-media";
-import { completeComicDramaExportVideo } from "@/services/api/comic-drama";
-import { downloadServerMedia, uploadServerMedia } from "@/services/api/server";
+import { getStoryboardFonts } from "@/features/comic-drama/components/storyboard-fonts";
+import type { StoryboardFontFamily } from "@/features/comic-drama/types";
+import { saveComicDramaExportVideo } from "@/services/api/comic-drama";
+import { downloadServerMedia, uploadServerMedia } from "@/services/api/server-media";
 import type { VideoCompositionTask } from "@/services/api/video-composition";
-
-export type StoryboardExportSnapshot = {
-    projectId: string;
-    episodeId?: string | null;
-    aspectRatio?: string;
-    shots: Array<{ id: string; storageKey?: string | null; startMs: number; durationMs: number; selected: boolean }>;
-    texts: Array<{
-        id: string;
-        content: string;
-        startMs: number;
-        endMs: number;
-        trackNumber: number;
-        positionX: number;
-        positionY: number;
-        fontSize: number;
-        fontFamily?: string;
-        color?: string;
-        alignment?: string;
-        backgroundColor?: string;
-    }>;
-    audioTracks: Array<{ id: string; storageKey: string; startMs: number; trimStartMs: number; trimEndMs: number }>;
-};
+import {
+    resolveExportCanvasSize,
+    type EpisodeExportResolution,
+    type EpisodeSynthesisSnapshot,
+    type SynthesisSnapshotShot,
+    type SynthesisSnapshotText,
+} from "./episode-video-synthesis-plan";
 
 export type StoryboardExportProgress = {
     percent: number;
     message: string;
 };
 
+export type SynthesizedEpisodeVideo = {
+    blob: Blob;
+    blobUrl: string;
+    cover: { blob: Blob; width: number; height: number } | null;
+    width: number;
+    height: number;
+    durationMs: number;
+    includedShotCount: number;
+    resolution: EpisodeExportResolution;
+};
+
 const TARGET_FPS = 30;
 
-function resolveCanvasSize(aspectRatio?: string): { width: number; height: number } {
-    switch (aspectRatio) {
-        case "16:9":
-            return { width: 1280, height: 720 };
-        case "1:1":
-            return { width: 1080, height: 1080 };
-        case "4:3":
-            return { width: 1280, height: 960 };
-        case "3:4":
-            return { width: 960, height: 1280 };
-        case "21:9":
-            return { width: 1280, height: 548 };
-        default:
-            return { width: 720, height: 1280 };
-    }
+function resolveCanvasFontFamily(fontKey?: string): string {
+    if (!fontKey) return "sans-serif";
+    const fonts = getStoryboardFonts();
+    const matched = fonts[fontKey as StoryboardFontFamily];
+    if (matched) return `${matched.cssFamily}, sans-serif`;
+    return `"${fontKey}", sans-serif`;
 }
 
 function drawTextOverlays(
     ctx: CanvasRenderingContext2D,
     canvasWidth: number,
     canvasHeight: number,
-    texts: StoryboardExportSnapshot["texts"],
+    texts: SynthesisSnapshotText[],
     originalTimeMs: number,
 ) {
     const active = texts.filter((t) => t.content && originalTimeMs >= t.startMs && originalTimeMs < t.endMs);
     for (const item of active) {
         const fontSize = Math.max(14, Math.round((item.fontSize || 36) * (canvasWidth / 720)));
-        const fontFamily = item.fontFamily ? `"${item.fontFamily}", sans-serif` : "sans-serif";
+        const fontFamily = resolveCanvasFontFamily(item.fontFamily);
         ctx.save();
         ctx.font = `600 ${fontSize}px ${fontFamily}`;
         ctx.textBaseline = "middle";
@@ -105,28 +95,61 @@ function drawTextOverlays(
     }
 }
 
-/**
- * 在浏览器端将漫剧/分镜时间轴快照合成为 H.264/AAC MP4（含字幕图层与多轨配音混音），
- * 上传至媒体库后调用服务端 completeExportVideo 完成任务回写。
- */
-export async function exportStoryboardInBrowser(
-    task: VideoCompositionTask,
-    onProgress?: (progress: StoryboardExportProgress) => void,
-    signal?: AbortSignal,
-): Promise<VideoCompositionTask> {
-    assertWebCodecsSupported();
-    const snapshot = task.inputSnapshot as StoryboardExportSnapshot | undefined;
-    if (!snapshot || !Array.isArray(snapshot.shots)) {
-        throw new Error("导出任务缺少时间轴快照，无法在浏览器端合成");
+async function fetchShotVideoBlob(shot: SynthesisSnapshotShot, signal?: AbortSignal): Promise<Blob | null> {
+    if (shot.storageKey) {
+        const blob = await downloadServerMedia(shot.storageKey);
+        if (blob && blob.size > 0) return blob;
     }
-    const selectedShots = snapshot.shots.filter((shot) => shot.selected && shot.durationMs > 0);
+    if (shot.url) {
+        const response = await fetch(shot.url, { signal });
+        if (response.ok) {
+            const blob = await response.blob();
+            if (blob.size > 0) return blob;
+        }
+    }
+    return null;
+}
+
+async function ensureStoryboardFontsLoaded(texts: SynthesisSnapshotText[]): Promise<void> {
+    if (typeof document === "undefined" || !("fonts" in document)) return;
+    const families = new Set(texts.map((t) => t.fontFamily).filter((f): f is string => Boolean(f)));
+    if (families.size === 0) return;
+    const fonts = getStoryboardFonts();
+    await Promise.all(
+        [...families].map(async (key) => {
+            const font = fonts[key as StoryboardFontFamily];
+            const family = font ? font.cssFamily.split(",")[0] : `"${key}"`;
+            await document.fonts.load(`600 24px ${family}`).catch(() => undefined);
+        }),
+    );
+}
+
+/**
+ * 在浏览器端纯本地将单集选中镜头视频、字幕轨与配音轨合成为 H.264/AAC MP4。
+ * 不会提前创建服务端任务或自动上传，返回本地 Blob URL 供用户立即预览。
+ */
+export async function synthesizeEpisodeVideoInBrowser(
+    snapshot: EpisodeSynthesisSnapshot,
+    options?: {
+        resolution?: EpisodeExportResolution;
+        onProgress?: (progress: StoryboardExportProgress) => void;
+        signal?: AbortSignal;
+    },
+): Promise<SynthesizedEpisodeVideo> {
+    assertWebCodecsSupported();
+    const resolution = options?.resolution || "720p";
+    const onProgress = options?.onProgress;
+    const signal = options?.signal;
+    const selectedShots = (snapshot.shots || []).filter((shot) => shot.selected && (shot.storageKey || shot.url));
     if (selectedShots.length === 0) {
-        throw new Error("当前导出范围没有有效镜头");
+        throw new Error("当前分集没有可用于合成的已完成镜头视频");
     }
 
     const assertNotAborted = () => {
-        if (signal?.aborted) throw new DOMException("已取消分镜导出", "AbortError");
+        if (signal?.aborted) throw new DOMException("已取消成片合成", "AbortError");
     };
+
+    await ensureStoryboardFontsLoaded(snapshot.texts || []);
 
     const {
         ALL_FORMATS,
@@ -143,37 +166,75 @@ export async function exportStoryboardInBrowser(
         canEncodeVideo,
     } = await import("mediabunny");
 
-    const { width: rawW, height: rawH } = resolveCanvasSize(snapshot.aspectRatio);
-    const outWidth = evenDimension(rawW, 720);
-    const outHeight = evenDimension(rawH, 1280);
+    const sizeConfig = resolveExportCanvasSize(snapshot.aspectRatio, resolution);
+    const outWidth = evenDimension(sizeConfig.width, 720);
+    const outHeight = evenDimension(sizeConfig.height, 1280);
 
-    // 1. 下载全部选中镜头的视频与重叠音频轨。
-    const videoBlobMap = new Map<string, Blob>();
-    const uniqueVideoKeys = [...new Set(selectedShots.map((s) => s.storageKey).filter((k): k is string => Boolean(k)))];
-    for (let i = 0; i < uniqueVideoKeys.length; i += 1) {
+    const videoQuality = new Quality({ bitrate: sizeConfig.videoBitrate });
+    const audioQuality = new Quality({ bitrate: 128_000 });
+    if (!(await canEncodeVideo("avc", { width: outWidth, height: outHeight, frameRate: TARGET_FPS, quality: videoQuality }))) {
+        throw new Error(`当前浏览器不支持编码 ${outWidth}×${outHeight} H.264 视频`);
+    }
+    const canAudio = await canEncodeAudio("aac", {
+        numberOfChannels: DEFAULT_AUDIO_CHANNELS,
+        sampleRate: DEFAULT_AUDIO_SAMPLE_RATE,
+        quality: audioQuality,
+    });
+
+    // 1. 下载全部选中镜头视频（按 storageKey 或 URL 去重缓存）并探测真实视频时长。
+    const shotBlobMap = new Map<string, Blob>();
+    const shotDurationSecMap = new Map<string, number>();
+    for (let i = 0; i < selectedShots.length; i += 1) {
         assertNotAborted();
+        const shot = selectedShots[i];
+        const cacheKey = shot.storageKey || shot.url || shot.id;
         onProgress?.({
-            percent: Math.round(((i + 1) / Math.max(1, uniqueVideoKeys.length)) * 18),
-            message: `正在下载镜头视频（${i + 1}/${uniqueVideoKeys.length}）…`,
+            percent: Math.round(((i + 1) / Math.max(1, selectedShots.length)) * 20),
+            message: `正在下载镜头视频（${i + 1}/${selectedShots.length}）…`,
         });
-        const blob = await downloadServerMedia(uniqueVideoKeys[i]);
-        if (blob && blob.size > 0) videoBlobMap.set(uniqueVideoKeys[i], blob);
+        let blob = shotBlobMap.get(cacheKey) || null;
+        if (!blob) {
+            blob = await fetchShotVideoBlob(shot, signal);
+            if (!blob) {
+                throw new Error(`无法下载镜头 #${shot.shotNumber ?? i + 1} 的视频文件，请稍后重试`);
+            }
+            shotBlobMap.set(cacheKey, blob);
+        }
+        const probeInput = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+        try {
+            const videoTrack = await probeInput.getPrimaryVideoTrack();
+            const computed = videoTrack ? await videoTrack.computeDuration() : 0;
+            const fallbackSec = Math.max(0.2, shot.durationMs / 1000);
+            shotDurationSecMap.set(shot.id, computed && Number.isFinite(computed) && computed > 0.05 ? computed : fallbackSec);
+        } finally {
+            probeInput.dispose();
+        }
     }
 
-    const totalDurationMs = selectedShots.reduce((sum, s) => sum + s.durationMs, 0);
-    const totalDurationSec = totalDurationMs / 1000;
-    const totalFrames = Math.max(1, Math.round(totalDurationSec * TARGET_FPS));
-
-    // 建立源时间轴到成片时间轴的映射表，用于字幕和配音对齐。
-    const mappedShots: Array<{ source: StoryboardExportSnapshot["shots"][number]; outputStartMs: number; frameCount: number }> = [];
+    // 按真实视频时长构建成片输出时间轴，避免规划时长与真实视频时长不一致造成截断或冻帧。
+    const mappedShots: Array<{
+        source: SynthesisSnapshotShot;
+        cacheKey: string;
+        durationSec: number;
+        outputStartMs: number;
+        frameCount: number;
+    }> = [];
     let outputCursorMs = 0;
     for (const shot of selectedShots) {
-        const frameCount = Math.max(1, Math.round((shot.durationMs / 1000) * TARGET_FPS));
-        mappedShots.push({ source: shot, outputStartMs: outputCursorMs, frameCount });
+        const durationSec = shotDurationSecMap.get(shot.id) || Math.max(0.2, shot.durationMs / 1000);
+        const frameCount = Math.max(1, Math.round(durationSec * TARGET_FPS));
+        mappedShots.push({
+            source: shot,
+            cacheKey: shot.storageKey || shot.url || shot.id,
+            durationSec,
+            outputStartMs: outputCursorMs,
+            frameCount,
+        });
         outputCursorMs += Math.round((frameCount / TARGET_FPS) * 1000);
     }
+    const totalFrames = mappedShots.reduce((sum, item) => sum + item.frameCount, 0);
 
-    // 2. 提前在 OfflineAudioContext 中混音全部镜头原声与重叠音频轨。
+    // 2. 提前在 OfflineAudioContext 中混音全部镜头原声与重叠配音/音乐轨。
     const overlappingAudio = (snapshot.audioTracks || []).filter((track) =>
         selectedShots.some((shot) => {
             const audioEnd = track.startMs + (track.trimEndMs - track.trimStartMs);
@@ -189,35 +250,27 @@ export async function exportStoryboardInBrowser(
         }
     }
 
-    const videoQuality = new Quality({ bitrate: 6_000_000 });
-    const audioQuality = new Quality({ bitrate: 128_000 });
-    if (!(await canEncodeVideo("avc", { width: outWidth, height: outHeight, frameRate: TARGET_FPS, quality: videoQuality }))) {
-        throw new Error(`当前浏览器不支持编码 ${outWidth}×${outHeight} H.264 视频`);
-    }
-    const canAudio = await canEncodeAudio("aac", {
-        numberOfChannels: DEFAULT_AUDIO_CHANNELS,
-        sampleRate: DEFAULT_AUDIO_SAMPLE_RATE,
-        quality: audioQuality,
-    });
-
     let mixedAudio: AudioBuffer | null = null;
-    if (canAudio && (videoBlobMap.size > 0 || audioBlobMap.size > 0)) {
+    if (canAudio && (shotBlobMap.size > 0 || audioBlobMap.size > 0)) {
         assertNotAborted();
-        onProgress?.({ percent: 22, message: "正在混音视频原声与配音轨…" });
+        onProgress?.({ percent: 24, message: "正在混音视频原声与配音轨…" });
         const frameTotal = Math.max(1, Math.round((outputCursorMs / 1000) * DEFAULT_AUDIO_SAMPLE_RATE));
         const offline = new OfflineAudioContext(DEFAULT_AUDIO_CHANNELS, frameTotal, DEFAULT_AUDIO_SAMPLE_RATE);
         let hasAnyAudio = false;
+        const decodedVideoAudioCache = new Map<string, AudioBuffer | null>();
 
         for (const ms of mappedShots) {
-            const key = ms.source.storageKey;
-            const blob = key ? videoBlobMap.get(key) : undefined;
+            const blob = shotBlobMap.get(ms.cacheKey);
             if (!blob) continue;
-            const decoded = await decodeAudioBlob(blob);
+            if (!decodedVideoAudioCache.has(ms.cacheKey)) {
+                decodedVideoAudioCache.set(ms.cacheKey, await decodeAudioBlob(blob));
+            }
+            const decoded = decodedVideoAudioCache.get(ms.cacheKey);
             if (!decoded || decoded.duration <= 0) continue;
             const node = offline.createBufferSource();
             node.buffer = decoded;
             node.connect(offline.destination);
-            const durSec = Math.min(decoded.duration, ms.source.durationMs / 1000);
+            const durSec = Math.min(decoded.duration, ms.durationSec);
             node.start(ms.outputStartMs / 1000, 0, durSec);
             hasAnyAudio = true;
         }
@@ -277,39 +330,14 @@ export async function exportStoryboardInBrowser(
 
         for (let i = 0; i < mappedShots.length; i += 1) {
             const ms = mappedShots[i];
-            const blob = ms.source.storageKey ? videoBlobMap.get(ms.source.storageKey) : undefined;
-            if (!blob) {
-                for (let f = 0; f < ms.frameCount; f += 1) {
-                    assertNotAborted();
-                    ctx.fillStyle = "#000000";
-                    ctx.fillRect(0, 0, outWidth, outHeight);
-                    const originalTimeMs = ms.source.startMs + Math.round((f / TARGET_FPS) * 1000);
-                    drawTextOverlays(ctx, outWidth, outHeight, snapshot.texts || [], originalTimeMs);
-                    if (!cover && globalFrame === 0) cover = await captureCoverFromCanvas(canvas);
-                    await videoSource.add(globalFrame / TARGET_FPS, 1 / TARGET_FPS);
-                    globalFrame += 1;
-                }
-                continue;
-            }
+            const blob = shotBlobMap.get(ms.cacheKey);
+            if (!blob) continue;
             const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
             try {
                 const videoTrack = await input.getPrimaryVideoTrack();
-                if (!videoTrack) {
-                    for (let f = 0; f < ms.frameCount; f += 1) {
-                        assertNotAborted();
-                        ctx.fillStyle = "#000000";
-                        ctx.fillRect(0, 0, outWidth, outHeight);
-                        const originalTimeMs = ms.source.startMs + Math.round((f / TARGET_FPS) * 1000);
-                        drawTextOverlays(ctx, outWidth, outHeight, snapshot.texts || [], originalTimeMs);
-                        if (!cover && globalFrame === 0) cover = await captureCoverFromCanvas(canvas);
-                        await videoSource.add(globalFrame / TARGET_FPS, 1 / TARGET_FPS);
-                        globalFrame += 1;
-                    }
-                    continue;
-                }
+                if (!videoTrack) continue;
                 const sink = new VideoSampleSink(videoTrack);
-                const srcDurationSec = (await videoTrack.computeDuration()) || ms.source.durationMs / 1000;
-                const maxTs = Math.max(0, srcDurationSec - 0.001);
+                const maxTs = Math.max(0, ms.durationSec - 0.001);
                 const timestamps = Array.from({ length: ms.frameCount }, (_, idx) => Math.min(maxTs, idx / TARGET_FPS));
                 let localFrame = 0;
                 for await (const sample of sink.samplesAtTimestamps(timestamps)) {
@@ -330,9 +358,9 @@ export async function exportStoryboardInBrowser(
                     localFrame += 1;
                     globalFrame += 1;
                     if (globalFrame % 6 === 0 || globalFrame === totalFrames) {
-                        const pct = 25 + Math.round((globalFrame / Math.max(1, totalFrames)) * 60);
+                        const pct = 26 + Math.round((globalFrame / Math.max(1, totalFrames)) * 64);
                         onProgress?.({
-                            percent: Math.min(85, pct),
+                            percent: Math.min(90, pct),
                             message: `正在合成成片画面与字幕（${i + 1}/${mappedShots.length}）…`,
                         });
                         await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -344,7 +372,7 @@ export async function exportStoryboardInBrowser(
         }
 
         if (audioSource && mixedAudio) {
-            onProgress?.({ percent: 88, message: "正在写入混音音轨…" });
+            onProgress?.({ percent: 92, message: "正在写入混音音轨…" });
             await pushAudioBufferInChunks(audioSource, mixedAudio);
         }
 
@@ -353,45 +381,86 @@ export async function exportStoryboardInBrowser(
         await output.finalize();
 
         const buffer = output.target.buffer;
-        if (!buffer?.byteLength) throw new Error("浏览器端成片导出未生成有效数据");
+        if (!buffer?.byteLength) throw new Error("浏览器端成片合成未生成有效数据");
 
         assertNotAborted();
-        onProgress?.({ percent: 92, message: "正在上传导出成片…" });
-        let coverStorageKey: string | undefined;
-        if (cover) {
-            const uploadedCover = await uploadServerMedia(
-                cover.blob,
-                { kind: "image", mimeType: "image/jpeg", width: cover.width, height: cover.height },
-                `storyboard-cover-${task.id}.jpg`,
-            ).catch(() => null);
-            coverStorageKey = uploadedCover?.storageKey;
-        }
-        const durationMs = Math.round((globalFrame / TARGET_FPS) * 1000);
-        const uploaded = await uploadServerMedia(
-            new Blob([buffer], { type: "video/mp4" }),
-            {
-                kind: "video",
-                mimeType: "video/mp4",
-                width: outWidth,
-                height: outHeight,
-                durationMs,
-                ...(coverStorageKey ? { metadata: { coverStorageKey } } : {}),
-            },
-            `storyboard-export-${task.id}.mp4`,
-        );
-
-        onProgress?.({ percent: 99, message: "正在保存导出结果…" });
-        return await completeComicDramaExportVideo({
-            taskId: task.id,
-            storageKey: uploaded.storageKey,
+        const blob = new Blob([buffer], { type: "video/mp4" });
+        const blobUrl = URL.createObjectURL(blob);
+        const durationMs = Math.max(1, Math.round((globalFrame / TARGET_FPS) * 1000));
+        onProgress?.({ percent: 100, message: "本地合成完成，可直接预览或上传保存" });
+        return {
+            blob,
+            blobUrl,
+            cover,
             width: outWidth,
             height: outHeight,
             durationMs,
-        });
+            includedShotCount: mappedShots.length,
+            resolution,
+        };
     } catch (error) {
         if (output.state !== "finalized") {
             await output.cancel().catch(() => undefined);
         }
         throw error;
     }
+}
+
+/**
+ * 将用户预览确认后的本地合成成片上传至媒体存储并按分集保存到服务端。
+ */
+export async function uploadSynthesizedEpisodeVideo(params: {
+    projectId: string;
+    episodeId: string | null;
+    synthesized: SynthesizedEpisodeVideo;
+    onProgress?: (progress: StoryboardExportProgress) => void;
+}): Promise<VideoCompositionTask> {
+    const { projectId, episodeId, synthesized, onProgress } = params;
+    const epTag = episodeId && episodeId !== "all" ? episodeId : "all";
+    onProgress?.({ percent: 15, message: "正在上传成片封面…" });
+    let coverStorageKey: string | undefined;
+    if (synthesized.cover) {
+        const uploadedCover = await uploadServerMedia(
+            synthesized.cover.blob,
+            {
+                kind: "image",
+                mimeType: "image/jpeg",
+                width: synthesized.cover.width,
+                height: synthesized.cover.height,
+            },
+            `episode-cover-${epTag}-${Date.now()}.jpg`,
+        ).catch(() => null);
+        coverStorageKey = uploadedCover?.storageKey;
+    }
+
+    onProgress?.({ percent: 45, message: "正在上传 MP4 成片至服务端…" });
+    const uploaded = await uploadServerMedia(
+        synthesized.blob,
+        {
+            kind: "video",
+            mimeType: "video/mp4",
+            width: synthesized.width,
+            height: synthesized.height,
+            durationMs: synthesized.durationMs,
+            ...(coverStorageKey ? { metadata: { coverStorageKey } } : {}),
+        },
+        `episode-export-${epTag}-${Date.now()}.mp4`,
+    );
+
+    onProgress?.({ percent: 90, message: "正在保存本集成片记录…" });
+    const saved = await saveComicDramaExportVideo({
+        projectId,
+        episodeId: episodeId && episodeId !== "all" ? episodeId : null,
+        storageKey: uploaded.storageKey,
+        width: synthesized.width,
+        height: synthesized.height,
+        durationMs: synthesized.durationMs,
+    });
+    onProgress?.({ percent: 100, message: "已保存到服务端" });
+    return saved;
+}
+
+/** 零服务端流量直接触发浏览器下载本地合成的 MP4 Blob。 */
+export function downloadBlobAsMp4(blob: Blob, fileName: string): void {
+    saveAs(blob, fileName.endsWith(".mp4") ? fileName : `${fileName}.mp4`);
 }

@@ -3,7 +3,7 @@
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { useSpaceBrand } from "@/features/team/use-space-brand";
-import { getMyImagePass } from "@/services/api/server";
+import { getMyImagePass } from "@/services/api/server-credits";
 
 export const MY_IMAGE_PASS_QUERY_KEY = ["my-image-pass"] as const;
 

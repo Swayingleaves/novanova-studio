@@ -9,7 +9,7 @@ import { ArrowLeft, ReceiptText, ShoppingCart } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import { listCreditOrders, type ServerCreditOrderItem } from "@/services/api/server";
+import { listCreditOrders, type ServerCreditOrderItem } from "@/services/api/server-credits";
 import Link from "@/shared/lib/team-navigation";
 
 import { formatCreditTime } from "../credit-page-utils";

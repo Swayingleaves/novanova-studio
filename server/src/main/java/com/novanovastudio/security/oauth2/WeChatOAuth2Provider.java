@@ -1,5 +1,6 @@
 package com.novanovastudio.security.oauth2;
 
+import static com.novanovastudio.common.TextUtils.truncate;
 import com.novanovastudio.service.OAuthProviderConfigService;
 import java.net.URI;
 import lombok.RequiredArgsConstructor;
@@ -186,14 +187,4 @@ public class WeChatOAuth2Provider implements ThirdPartyOAuth2Provider {
         return value instanceof String stringValue ? stringValue.trim() : "";
     }
 
-    /**
-     * 按最大长度截断文本，避免超长昵称阻塞登录。
-     *
-     * @param value String 原始文本
-     * @param maxLength int 最大长度
-     * @return String 截断后的文本
-     */
-    private String truncate(String value, int maxLength) {
-        return value.length() <= maxLength ? value : value.substring(0, maxLength);
-    }
 }

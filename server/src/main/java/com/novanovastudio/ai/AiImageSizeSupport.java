@@ -132,4 +132,15 @@ public final class AiImageSizeSupport {
         mappings.put("9:21", Map.of("1K", "576x1344", "2K", "864x2016", "4K", "1632x3808"));
         return Collections.unmodifiableMap(mappings);
     }
+
+    /**
+     * 把 `宽:高` 比例换算成宽高比数值。
+     *
+     * @param ratio String 比例文本，例如 16:9
+     * @return double 宽高比
+     */
+    public static double ratioValue(String ratio) {
+        String[] parts = ratio.split(":");
+        return Double.parseDouble(parts[0]) / Double.parseDouble(parts[1]);
+    }
 }

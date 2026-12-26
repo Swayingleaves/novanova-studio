@@ -6,7 +6,7 @@ import { useState } from "react";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
 import { useTranslation } from "@/features/locale/use-translation";
 import { getStorageCapacitySettings, saveStorageCapacityPackage, saveStorageCapacitySettings, type StorageCapacityPackage } from "@/services/api/storage";
-import { serverGet, serverPost } from "@/services/api/server";
+import { serverGet, serverPost } from "@/services/api/server-request";
 import { listAvailableResources } from "@/services/api/team";
 import { creditText } from "@/shared/lib/credit-amounts";
 import { formatStorageGigabytes } from "@/features/storage/capacity-format";

@@ -1,6 +1,6 @@
 import type { ReferenceImage } from "@/features/generation/types/image";
 import type { AiConfig } from "@/features/settings/stores/use-config-store";
-import type { GenerationStyleSnapshot } from "@/services/api/server";
+import type { GenerationStyleSnapshot } from "@/services/api/server-content";
 import { imageReferenceAttachments } from "@/features/generation/lib/reference-attachments";
 
 type ImageRoundRegenerateInput = {

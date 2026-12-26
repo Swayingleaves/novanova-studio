@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNod
 import { Button, Input, Modal, Popover, Skeleton, Tooltip } from "antd";
 import { Check, ImageOff, Palette, Search, X } from "lucide-react";
 
-import { getGenerationStyleCoverPreview, getGenerationStyleThumbnail, listGenerationStyles, type GenerationStyleOption, type GenerationStyleType } from "@/services/api/server";
+import { getGenerationStyleCoverPreview, getGenerationStyleThumbnail, listGenerationStyles, type GenerationStyleOption, type GenerationStyleType } from "@/services/api/server-content";
 import { ALL_GENERATION_STYLE_CATEGORY, collectGenerationStyleCategories, filterGenerationStyles, isGenerationStyleSelected, MAX_GENERATION_STYLE_SELECTION_COUNT, usesGenerationStyleDefaultCover } from "@/features/generation/lib/generation-style-library";
 
 export type GenerationStyleSelection = GenerationStyleOption;

@@ -8,7 +8,6 @@ import { Alert, App, Badge, Button, Drawer, Dropdown, Modal, Progress, Select, S
 import {
     ArrowLeft,
     CheckCircle2,
-    Download,
     ExternalLink,
     Film,
     History,
@@ -25,10 +24,10 @@ import {
 import {
     cancelComicDramaPipeline,
     getLatestComicDramaPipeline,
+    getLatestComicDramaVideoExport,
     readComicDramaMediaUrl,
     resumeComicDramaPipeline,
 } from "@/services/api/comic-drama";
-import { downloadComicDramaExportVideo } from "@/services/api/server";
 import { resolveComicDramaMissingGuide, useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import { useVideoExportSettingsStore } from "../stores/use-video-export-settings-store";
@@ -75,11 +74,13 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
     const discardPendingTimelineChanges = useComicDramaStore((state) => state.discardPendingTimelineChanges);
     const timelineSaving = useComicDramaStore((state) => state.timelineSaving);
     const timelineSaveError = useComicDramaStore((state) => state.timelineSaveError);
+    const episodeExports = useComicDramaStore((state) => state.episodeExports);
+    const setEpisodeExport = useComicDramaStore((state) => state.setEpisodeExport);
+    const requestEpisodeExportView = useComicDramaStore((state) => state.requestEpisodeExportView);
 
     const [oneClickOpen, setOneClickOpen] = useState(false);
     const [pipeline, setPipeline] = useState<ComicDramaEpisodePipeline | null>(null);
     const [pipelineActionLoading, setPipelineActionLoading] = useState(false);
-    const [downloadingExport, setDownloadingExport] = useState(false);
     const [shotFilterRequest, setShotFilterRequest] = useState<"all" | "missingVideo" | "failed" | undefined>(undefined);
     const [routeLeaveAction, setRouteLeaveAction] = useState<(() => void) | null>(null);
     const [settingsTab, setSettingsTab] = useState<"settings" | "readiness" | "sound">("settings");
@@ -177,6 +178,26 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
         return () => { cancelled = true; };
     }, [projectId, workspace?.projectId, effectiveEpisodeId]);
 
+    // 按分集加载服务端已保存的最新成片（防切集竞态）
+    useEffect(() => {
+        if (!workspace?.projectId || workspace.projectId !== projectId) return;
+        let cancelled = false;
+        getLatestComicDramaVideoExport(workspace.projectId, effectiveEpisodeId)
+            .then((res) => {
+                if (!cancelled) {
+                    setEpisodeExport(effectiveEpisodeId, res.task ?? null);
+                }
+            })
+            .catch(() => {
+                if (!cancelled) {
+                    setEpisodeExport(effectiveEpisodeId, null);
+                }
+            });
+        return () => { cancelled = true; };
+    }, [projectId, workspace?.projectId, effectiveEpisodeId, setEpisodeExport]);
+
+    const savedEpisodeExport = episodeExports[effectiveEpisodeId || "all"] ?? null;
+
     // 流水线运行中时自动轮询状态并同步工作区镜头/媒体
     useEffect(() => {
         if (!workspace?.projectId || workspace.projectId !== projectId || !pipeline || pipeline.status !== "running") return;
@@ -225,7 +246,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                 .map((m) => m.targetId),
         );
         const videoReadyCount = episodeShots.filter((s) => completedVideoShotIds.has(s.id)).length;
-        const exported = pipeline?.status === "completed" && Boolean(pipeline.progress?.exportTaskId);
+        const exported = savedEpisodeExport?.status === "succeeded";
         return {
             shotCount: episodeShots.length,
             usedAssetCount: usedAssetVersionIds.length,
@@ -234,7 +255,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
             videoReadyCount,
             exported,
         };
-    }, [workspace, episodeShots, pipeline]);
+    }, [workspace, episodeShots, savedEpisodeExport]);
 
     const matchesProject = workspace?.projectId === projectId;
 
@@ -267,7 +288,6 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
     const episodes = workspace.scriptProject?.episodes || [];
     const pipelineProgressPercent = Number(pipeline?.progress?.percent || 0);
     const pipelineMessage = String(pipeline?.progress?.message || "");
-    const exportTaskId = typeof pipeline?.progress?.exportTaskId === "string" ? pipeline.progress.exportTaskId : "";
 
     const handleResumePipeline = async () => {
         if (!pipeline) return;
@@ -297,24 +317,6 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
         }
     };
 
-    const handleDownloadPipelineExport = async () => {
-        if (!exportTaskId || downloadingExport) return;
-        setDownloadingExport(true);
-        try {
-            const blob = await downloadComicDramaExportVideo(exportTaskId);
-            const url = URL.createObjectURL(blob);
-            const link = document.createElement("a");
-            link.href = url;
-            link.download = `${projectTitle}-成片.mp4`;
-            link.click();
-            URL.revokeObjectURL(url);
-        } catch (err) {
-            message.error(err instanceof Error ? err.message : "下载成片失败");
-        } finally {
-            setDownloadingExport(false);
-        }
-    };
-
     const allEpisodeReady = episodeStats.shotCount > 0
         && episodeStats.readyUsedAssets === episodeStats.usedAssetCount
         && episodeStats.promptReadyCount === episodeStats.shotCount
@@ -325,7 +327,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
         { key: "assets", idx: 2, label: "资产图", value: `${episodeStats.readyUsedAssets}/${episodeStats.usedAssetCount}`, done: episodeStats.shotCount > 0 && episodeStats.readyUsedAssets === episodeStats.usedAssetCount, onClick: () => setActiveDrawer("assets") },
         { key: "prompts", idx: 3, label: "提示词", value: `${episodeStats.promptReadyCount}/${episodeStats.shotCount}`, done: episodeStats.shotCount > 0 && episodeStats.promptReadyCount === episodeStats.shotCount, onClick: () => setOneClickOpen(true) },
         { key: "videos", idx: 4, label: "视频", value: `${episodeStats.videoReadyCount}/${episodeStats.shotCount}`, done: episodeStats.shotCount > 0 && episodeStats.videoReadyCount === episodeStats.shotCount, onClick: () => setShotFilterRequest("missingVideo") },
-        { key: "export", idx: 5, label: "成片", value: episodeStats.exported ? "已出" : "待导", done: episodeStats.exported, onClick: () => setOneClickOpen(true) },
+        { key: "export", idx: 5, label: "成片", value: episodeStats.exported ? "已存" : "待合", done: episodeStats.exported, onClick: () => requestEpisodeExportView(effectiveEpisodeId, !episodeStats.exported) },
     ];
 
     const moreMenuItems = [
@@ -438,8 +440,14 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                         size="small"
                         type="primary"
                         loading={pipeline?.status === "running"}
-                        icon={<Sparkles className="size-3.5" />}
-                        onClick={() => setOneClickOpen(true)}
+                        icon={allEpisodeReady ? <Film className="size-3.5" /> : <Sparkles className="size-3.5" />}
+                        onClick={() => {
+                            if (allEpisodeReady) {
+                                requestEpisodeExportView(effectiveEpisodeId, true);
+                            } else {
+                                setOneClickOpen(true);
+                            }
+                        }}
                     >
                         {pipeline?.status === "running"
                             ? "出集中…"
@@ -510,9 +518,9 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                                 <span className="font-medium text-[var(--studio-ink)]">{pipelineMessage || "本集一键出集已完成"}</span>
                             </div>
                             <div className="flex items-center gap-2">
-                                {exportTaskId ? (
-                                    <Button size="small" type="primary" icon={<Download className="size-3.5" />} loading={downloadingExport} onClick={() => void handleDownloadPipelineExport()}>
-                                        下载本集 MP4
+                                {episodeStats.videoReadyCount > 0 ? (
+                                    <Button size="small" type="primary" icon={<Film className="size-3.5" />} onClick={() => requestEpisodeExportView(effectiveEpisodeId, true)}>
+                                        前往合成成片
                                     </Button>
                                 ) : null}
                                 <Button size="small" type="text" onClick={() => setPipeline(null)}>关闭提示</Button>

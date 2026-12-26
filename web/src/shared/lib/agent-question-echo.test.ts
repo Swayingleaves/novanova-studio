@@ -3,7 +3,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import type { AgentTimelineItem, SuspendedQuestionPayload } from "@/features/canvas/api/agent";
+import type { AgentTimelineItem, SuspendedQuestionPayload } from "@/services/api/canvas-agent";
 import { translateMessage } from "@/features/locale/translate";
 import {
     AgentQuestionEchoView,

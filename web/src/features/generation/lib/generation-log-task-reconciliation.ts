@@ -1,6 +1,6 @@
 
 import { translateMessage as translate } from "@/features/locale/translate";
-import { getAiTaskInfo, type ServerAiTask, type ServerAiTaskStatus } from "@/services/api/server";
+import { getAiTaskInfo, type ServerAiTask, type ServerAiTaskStatus } from "@/services/api/server-ai-task";
 
 type GenerationLogType = "image" | "video";
 

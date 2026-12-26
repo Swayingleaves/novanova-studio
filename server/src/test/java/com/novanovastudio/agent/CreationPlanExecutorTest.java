@@ -1,5 +1,6 @@
 package com.novanovastudio.agent;
 
+import com.novanovastudio.service.ProjectAssetService;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -61,6 +62,8 @@ class CreationPlanExecutorTest {
     /** 生成记录持久化服务 */
     private PersistenceService persistenceService;
 
+    private ProjectAssetService projectAssetService;
+
     /**
      * 初始化计划执行测试依赖。
      */
@@ -72,7 +75,8 @@ class CreationPlanExecutorTest {
         frontendToolExecutor = mock(AgentTaskOrchestrator.class);
         promptOptimizationService = mock(PromptOptimizationService.class);
         persistenceService = mock(PersistenceService.class);
-        when(persistenceService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any()))
+        projectAssetService = mock(ProjectAssetService.class);
+        when(projectAssetService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any()))
                 .thenReturn(Mono.empty());
         when(planRepository.updateCreationAgentPlanStatus(anyString(), anyString(), anyString())).thenReturn(Mono.empty());
         when(planRepository.updateTask(anyString(), anyString(), anyString(), anyString(), anyString(), any(), anyString()))
@@ -90,6 +94,7 @@ class CreationPlanExecutorTest {
                 new CreationRecoveryPlanValidator(new CreationPlanValidator(new AgentToolRegistry())),
                 mock(SkillService.class));
         executor.setPersistenceService(persistenceService);
+        executor.setProjectAssetService(projectAssetService);
     }
 
     /**
@@ -122,7 +127,7 @@ class CreationPlanExecutorTest {
         save.block();
 
         ArgumentCaptor<com.alibaba.fastjson2.JSONObject> roundCaptor = ArgumentCaptor.forClass(com.alibaba.fastjson2.JSONObject.class);
-        verify(persistenceService).saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), roundCaptor.capture());
+        verify(projectAssetService).saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), roundCaptor.capture());
         com.alibaba.fastjson2.JSONObject round = roundCaptor.getValue();
         Assertions.assertEquals("镜头从近景平稳拉远至地平线", round.getString("prompt"));
         Assertions.assertEquals("镜头从近景平稳拉远至地平线", round.getString("generationPrompt"));

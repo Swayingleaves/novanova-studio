@@ -7,7 +7,7 @@ import { usePathname } from "@/shared/lib/team-navigation";
 import { useTranslation } from "@/features/locale/use-translation";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { useSpaceBrand } from "@/features/team/use-space-brand";
-import { completeCreationTour, completeOnboarding } from "@/services/api/server";
+import { completeCreationTour, completeOnboarding } from "@/services/api/server-auth";
 
 import {
     CREATION_TOUR_STEPS,

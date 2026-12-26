@@ -6,6 +6,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.*;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.dto.AiTaskDtos;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -79,10 +80,22 @@ public class AnthropicProviderAdapter implements AiProviderAdapter {
      * @return Mono<JSONObject> 文本结果，结构为 {"content": "完整文本"}
      */
     private Mono<JSONObject> executeTextTask(AiTaskExecutionContext context) {
-        // 解析参考图片为base64，用于Anthropic图片理解输入。
-        return Flux.fromIterable(AiTaskParameterReader.safeReferences(context.request().references()))
-                .concatMap(reference -> mediaSupport.resolveReferenceBinary(context.task().getUserId(), reference, "image/png")
-                        .map(binary -> buildAnthropicImageBlock(binary.data(), binary.mimeType())))
+        // 解析参考图片为base64，并在名称非空时插入图文交错角色标签。
+        List<AiTaskDtos.AiTaskMediaReference> references = AiTaskParameterReader.safeReferences(context.request().references());
+        return Flux.range(0, references.size())
+                .concatMap(index -> {
+                    AiTaskDtos.AiTaskMediaReference reference = references.get(index);
+                    return mediaSupport.resolveReferenceBinary(context.task().getUserId(), reference, "image/png")
+                            .map(binary -> {
+                                List<Map<String, Object>> entry = new java.util.ArrayList<>();
+                                if (StringUtils.hasText(reference.name())) {
+                                    entry.add(Map.of("type", "text", "text", "[图" + (index + 1) + ": " + reference.name().trim() + "]"));
+                                }
+                                entry.add(buildAnthropicImageBlock(binary.data(), binary.mimeType()));
+                                return entry;
+                            });
+                })
+                .flatMapIterable(items -> items)
                 .collectList()
                 .flatMap(imageBlocks -> {
                     // 构建Anthropic Messages API消息内容。

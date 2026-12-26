@@ -8,7 +8,7 @@ import { SkillMarketSectionNav } from "@/features/skill-market/components/skill-
 import { useTranslation } from "@/features/locale/use-translation";
 import { useRouter } from "@/shared/lib/team-navigation";
 import { cn } from "@/shared/lib/utils";
-import { favoriteSkill, listMarketSkills, unfavoriteSkill, type SkillMarketCard } from "@/services/api/server";
+import { favoriteSkill, listMarketSkills, unfavoriteSkill, type SkillMarketCard } from "@/services/api/server-content";
 
 const categories = ["all", "image", "video", "ecommerce", "portrait", "viralReplica"] as const;
 

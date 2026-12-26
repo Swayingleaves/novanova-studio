@@ -268,7 +268,7 @@ test("根据输入内容自动切换视频生成模式", () => {
         "reference-to-video",
     );
 
-    // 3. 含视频参考切换到全能参考；图+音默认保留/切到图生视频，若仅全能参考支持音频则切到全能参考
+    // 3. 仅视频参考切换到全能参考；图+音始终切到/保持图生视频；仅音频保持当前模式（音频与全能参考解绑）
     assert.equal(
         resolveVideoModeForInput({ currentMode: "text-to-video", imageCount: 0, videoCount: 1, audioCount: 0, hasText: true }),
         "reference-to-video",
@@ -283,7 +283,7 @@ test("根据输入内容自动切换视频生成模式", () => {
     );
     assert.equal(
         resolveVideoModeForInput({ currentMode: "image-to-video", imageCount: 1, videoCount: 0, audioCount: 1, hasText: true, audioSupportedModes: ["reference-to-video"] }),
-        "reference-to-video",
+        "image-to-video",
     );
     assert.equal(
         resolveVideoModeForInput({ currentMode: "image-to-video", imageCount: 1, videoCount: 0, audioCount: 1, hasText: true, audioSupportedModes: ["image-to-video"] }),
@@ -292,6 +292,14 @@ test("根据输入内容自动切换视频生成模式", () => {
     assert.equal(
         resolveVideoModeForInput({ currentMode: "text-to-video", imageCount: 0, videoCount: 0, audioCount: 1, hasText: true, audioSupportedModes: ["text-to-video"] }),
         "text-to-video",
+    );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "text-to-video", imageCount: 0, videoCount: 0, audioCount: 1, hasText: true, audioSupportedModes: ["reference-to-video"] }),
+        "text-to-video",
+    );
+    assert.equal(
+        resolveVideoModeForInput({ currentMode: "image-to-video", imageCount: 0, videoCount: 0, audioCount: 1, hasText: true }),
+        "image-to-video",
     );
     assert.equal(
         resolveVideoModeForInput({ currentMode: "first-last-frame-to-video", imageCount: 2, videoCount: 1, audioCount: 0, hasText: true, manualModeLocked: true }),

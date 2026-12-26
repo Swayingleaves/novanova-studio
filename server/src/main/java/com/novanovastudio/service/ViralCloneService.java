@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.AiTaskSources;
 import com.novanovastudio.ai.AiTaskTypes;
 import com.novanovastudio.ai.VideoAudioSupport;
@@ -12,6 +13,7 @@ import com.novanovastudio.dto.AiTaskDtos.CreateAiTaskRequest;
 import com.novanovastudio.dto.PersistenceDtos.MediaAccessItem;
 import com.novanovastudio.dto.PersistenceDtos.UploadedMediaResponse;
 import com.novanovastudio.dto.ViralCloneDtos.*;
+import com.novanovastudio.repository.ViralCloneBlueprintRepository;
 import com.novanovastudio.repository.ViralCloneRepository;
 import com.novanovastudio.repository.ViralCloneRepository.JobRow;
 import com.novanovastudio.repository.ViralCloneRepository.JobSummaryRow;
@@ -48,6 +50,7 @@ import reactor.core.publisher.Mono;
 public class ViralCloneService {
 
     private final ViralCloneRepository repository;
+    private final ViralCloneBlueprintRepository blueprintRepository;
     private final CurrentUserProvider users;
     private final AiTaskService tasks;
     private final PersistenceService media;
@@ -106,7 +109,7 @@ public class ViralCloneService {
                 return Mono.error(invalid("效果模板标识不能重复"));
             }
             Mono<Void> checkAnalysis = StringUtils.hasText(s.analysisModel())
-                    ? tasks.requireTextModel(s.analysisModel())
+                    ? tasks.requireVisionTextModel(s.analysisModel())
                     : Mono.empty();
             List<String> imageChecks = !s.imageModels().isEmpty()
                     ? s.imageModels()
@@ -216,8 +219,9 @@ public class ViralCloneService {
             }
             int maxShotDurationSec = com.novanovastudio.task.ViralCloneMediaProcessor
                     .normalizeMaxShotDurationSeconds(input.maxShotDurationSeconds());
-            int estimatedShots = estimateShotCount(ctx.sourceVideo(), ctx.tool().settings(), maxShotDurationSec);
-            int shotDuration = estimatePerShotDuration(ctx.sourceVideo(), estimatedShots, ctx.videoProfile());
+            List<Integer> shotDurations = resolveQuoteShotDurations(input, ctx.sourceVideo(), ctx.tool().settings(),
+                    maxShotDurationSec, ctx.videoProfile());
+            int estimatedShots = shotDurations.size();
 
             CreateAiTaskRequest analysisReq = new CreateAiTaskRequest(
                     AiTaskTypes.TEXT, "视频拆解参考报价", ctx.analysisModel(), Map.of(),
@@ -232,32 +236,37 @@ public class ViralCloneService {
             String videoMode = ctx.videoProfile().preferredMode();
             boolean useRefTrack = VideoGenerationMode.REFERENCE_TO_VIDEO.equals(videoMode);
             String audioOutput = useRefTrack ? ctx.videoProfile().referenceAudioOutput() : ctx.videoProfile().imageAudioOutput();
-            Map<String, Object> videoParams = new LinkedHashMap<>();
-            videoParams.put("size", "auto");
-            videoParams.put("resolution", ctx.videoProfile().resolvedResolution());
-            videoParams.put("seconds", String.valueOf(shotDuration));
-            if (VideoAudioSupport.SWITCHABLE.equals(audioOutput)) {
-                videoParams.put(VideoAudioSupport.PARAMETER, "native".equals(input.audioStrategy()));
-            }
             AiTaskMediaReference dummyImg = new AiTaskMediaReference("quote-img", "首帧", "image/png", "image:quote", "https://example.com/q.png",
                     VideoGenerationMode.IMAGE_TO_VIDEO.equals(videoMode) ? "first_frame" : "reference_image");
             List<AiTaskMediaReference> dummyVideoRefs = useRefTrack
                     ? List.of(new AiTaskMediaReference("quote-vid", "参考片段", "video/mp4", "video:quote", "https://example.com/q.mp4"))
                     : List.of();
-            CreateAiTaskRequest videoReq = new CreateAiTaskRequest(
-                    AiTaskTypes.VIDEO, "视频生成参考报价", ctx.videoProfile().model(), videoParams,
-                    List.of(dummyImg), dummyVideoRefs, AiTaskSources.VIRAL_CLONE,
-                    null, null, videoMode, List.of());
+            Mono<BigDecimal> videosQuote = Flux.fromIterable(shotDurations)
+                    .concatMap(sec -> {
+                        Map<String, Object> videoParams = new LinkedHashMap<>();
+                        videoParams.put("size", "auto");
+                        videoParams.put("resolution", ctx.videoProfile().resolvedResolution());
+                        videoParams.put("seconds", String.valueOf(sec));
+                        if (VideoAudioSupport.SWITCHABLE.equals(audioOutput)) {
+                            videoParams.put(VideoAudioSupport.PARAMETER, "native".equals(input.audioStrategy()));
+                        }
+                        CreateAiTaskRequest videoReq = new CreateAiTaskRequest(
+                                AiTaskTypes.VIDEO, "视频生成参考报价", ctx.videoProfile().model(), videoParams,
+                                List.of(dummyImg), dummyVideoRefs, AiTaskSources.VIRAL_CLONE,
+                                null, null, videoMode, List.of());
+                        return tasks.quoteTaskCredits(videoReq).map(CreditAmounts::of);
+                    })
+                    .reduce(BigDecimal.ZERO, (a, b) -> CreditAmounts.of(a.add(b)));
 
             return Mono.zip(
                     tasks.quoteTaskCredits(analysisReq).onErrorReturn(BigDecimal.ZERO),
                     tasks.quoteTaskCredits(frameReq),
-                    tasks.quoteTaskCredits(videoReq),
+                    videosQuote,
                     tasks.isTextModelTokenBilled(ctx.analysisModel()).onErrorReturn(false))
                     .map(tuple -> {
                         BigDecimal analysis = CreditAmounts.of(tuple.getT1());
                         BigDecimal frames = CreditAmounts.multiply(tuple.getT2(), estimatedShots);
-                        BigDecimal videos = CreditAmounts.multiply(tuple.getT3(), estimatedShots);
+                        BigDecimal videos = CreditAmounts.of(tuple.getT3());
                         BigDecimal total = CreditAmounts.of(analysis.add(frames).add(videos));
                         return new QuoteResponse(analysis, frames, videos, estimatedShots, total, videoMode, Boolean.TRUE.equals(tuple.getT4()));
                     });
@@ -303,16 +312,19 @@ public class ViralCloneService {
                             request.input().sourceWidth(),
                             request.input().sourceHeight(),
                             request.input().sourceDurationMs(),
-                            request.input().preparedShots());
+                            request.input().preparedShots(),
+                            request.input().estimatedSegments(),
+                            request.input().autoRoute());
                     JobRow row = new JobRow(
                             jobId, o.teamId(), o.userId(), null, request.requestId(),
                             normalizedInput.toolKey(), isDirect ? "generatingVideos" : "pending",
                             normalizedInput.pauseAtCheckpoints(),
                             normalizedInput.audioStrategy(), normalizedInput, null,
-                            new AnalysisSummary("", "", "", "", isDirect ? 1 : 0),
+                            new AnalysisSummary("", "", "", "", isDirect ? 1 : 0, 1),
                             new ResultData(null, null, null, null, null, null, null, null, normalizedInput.audioStrategy()),
                             isDirect ? 10 : 0, "", null, null);
-                    return repository.insertJob(row)
+                    return validatePreparedShots(normalizedInput.preparedShots())
+                            .then(repository.insertJob(row))
                             .filter(count -> count == 1)
                             .switchIfEmpty(Mono.error(invalid("模式配置已更新，请刷新后重试")))
                             .then(jobQueue.enqueue(jobId))
@@ -370,22 +382,32 @@ public class ViralCloneService {
                         return Mono.error(invalid("当前任务状态不支持确认脚本"));
                     }
                     return repository.listShots(job.id()).collectMap(ShotRow::shotIndex)
-                            .flatMap(existingMap -> Flux.fromIterable(request.shots())
-                                    .concatMap(patch -> {
-                                        ShotRow cur = existingMap.get(patch.shotIndex());
-                                        if (cur == null) {
-                                            return Mono.error(invalid("分镜序号不存在: " + patch.shotIndex()));
-                                        }
-                                        ShotScriptData updated = new ShotScriptData(
-                                                firstNonEmpty(patch.title(), cur.scriptData() == null ? "镜头" + patch.shotIndex() : cur.scriptData().title()),
-                                                firstNonEmpty(patch.cameraMotion(), cur.scriptData() == null ? "" : cur.scriptData().cameraMotion()),
-                                                firstNonEmpty(patch.actionDescription(), cur.scriptData() == null ? "" : cur.scriptData().actionDescription()),
-                                                patch.dialogue() == null ? "" : patch.dialogue().trim(),
-                                                patch.imagePrompt().trim(),
-                                                patch.videoPrompt().trim());
-                                        return repository.updateShotScript(job.id(), patch.shotIndex(), updated);
-                                    })
-                                    .then())
+                            .flatMap(existingMap -> {
+                                Mono<Void> updateAnchor = Mono.empty();
+                                if (request.anchorShotIndex() != null) {
+                                    if (!existingMap.containsKey(request.anchorShotIndex())) {
+                                        return Mono.error(invalid("指定的锚点镜头不存在: " + request.anchorShotIndex()));
+                                    }
+                                    updateAnchor = repository.updateAnchorShotIndex(job.id(), request.anchorShotIndex()).then();
+                                }
+                                return updateAnchor.thenMany(Flux.fromIterable(request.shots())
+                                        .concatMap(patch -> {
+                                            ShotRow cur = existingMap.get(patch.shotIndex());
+                                            if (cur == null) {
+                                                return Mono.error(invalid("分镜序号不存在: " + patch.shotIndex()));
+                                            }
+                                            ShotScriptData updated = new ShotScriptData(
+                                                    firstNonEmpty(patch.title(), cur.scriptData() == null ? "镜头" + patch.shotIndex() : cur.scriptData().title()),
+                                                    firstNonEmpty(patch.cameraMotion(), cur.scriptData() == null ? "" : cur.scriptData().cameraMotion()),
+                                                    firstNonEmpty(patch.actionDescription(), cur.scriptData() == null ? "" : cur.scriptData().actionDescription()),
+                                                    patch.dialogue() == null ? "" : patch.dialogue().trim(),
+                                                    patch.imagePrompt().trim(),
+                                                    patch.videoPrompt().trim(),
+                                                    cur.scriptData() == null ? "" : cur.scriptData().visualOverlayText());
+                                            return repository.updateShotScript(job.id(), patch.shotIndex(), updated);
+                                        }))
+                                        .then();
+                            })
                             .then(repository.updateJobState(job.id(), "generatingFrames", 35, "", true))
                             .then(jobQueue.enqueue(job.id()))
                             .then(getJob(job.id()));
@@ -419,11 +441,16 @@ public class ViralCloneService {
                                     ShotScriptData s = shot.scriptData();
                                     ShotScriptData updated = new ShotScriptData(
                                             s.title(), s.cameraMotion(), s.actionDescription(), s.dialogue(),
-                                            request.imagePrompt().trim(), s.videoPrompt());
+                                            request.imagePrompt().trim(), s.videoPrompt(), s.visualOverlayText());
                                     patchPrompt = repository.updateShotScript(job.id(), request.shotIndex(), updated).then();
                                 }
+                                Mono<Void> cascade = Boolean.TRUE.equals(request.cascadeOtherShots())
+                                        && request.shotIndex() == job.anchorShotIndex()
+                                        ? repository.resetNonAnchorShotsForCascade(job.id(), job.anchorShotIndex()).then()
+                                        : Mono.empty();
                                 return patchPrompt
                                         .then(repository.resetShotForFrameRegeneration(job.id(), request.shotIndex()))
+                                        .then(cascade)
                                         .then(repository.updateJobState(job.id(), "generatingFrames", 40, "", true))
                                         .then(jobQueue.enqueue(job.id()))
                                         .then(getJob(job.id()));
@@ -479,7 +506,7 @@ public class ViralCloneService {
                                     ShotScriptData s = shot.scriptData();
                                     ShotScriptData updated = new ShotScriptData(
                                             s.title(), s.cameraMotion(), s.actionDescription(), s.dialogue(),
-                                            s.imagePrompt(), request.videoPrompt().trim());
+                                            s.imagePrompt(), request.videoPrompt().trim(), s.visualOverlayText());
                                     patchPrompt = repository.updateShotScript(job.id(), request.shotIndex(), updated).then();
                                 }
                                 return patchPrompt
@@ -534,13 +561,62 @@ public class ViralCloneService {
                                     null,
                                     primaryTrack,
                                     request.audioStrategy());
-                            return repository.completeJobComposition(job.id(), request.audioStrategy(), resultData)
+                            return repository.completeJobComposition(job.id(), request.audioStrategy(), resultData,
+                                            request.compositionVersion())
+                                    .filter(rows -> rows > 0)
+                                    .switchIfEmpty(Mono.error(invalid("包装配置已更新，请重新合成")))
                                     .doOnNext(rows -> log.info(
-                                            "保存客户端爆款复刻合片成功: jobId={}, audioStrategy={}, width={}, height={}, durationMs={}, hasCover={}",
+                                            "保存客户端爆款复刻合片成功: jobId={}, audioStrategy={}, width={}, height={}, durationMs={}, hasCover={}, compVer={}",
                                             job.id(), request.audioStrategy(),
-                                            request.width(), request.height(), request.durationMs(), coverKey != null))
+                                            request.width(), request.height(), request.durationMs(),
+                                            coverKey != null, request.compositionVersion()))
+                                    .then(job.batchId() != null
+                                            ? blueprintRepository.refreshBatchStatus(job.batchId()).then()
+                                            : Mono.empty())
                                     .then(getJob(job.id()));
                         });
+                    });
+                }));
+    }
+
+    /**
+     * 仅续跑失败或缺失的分镜（保留已成功镜头产物，不重复扣费）。
+     *
+     * @param request RetryFailedShotsRequest 续跑请求
+     * @return Mono<JobDetail> 更新后的任务详情
+     */
+    public Mono<JobDetail> retryFailedShots(RetryFailedShotsRequest request) {
+        return owner().flatMap(o -> repository.findOwnedJob(o.teamId(), o.userId(), request.jobId())
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "爆款复刻任务不存在")))
+                .flatMap(job -> {
+                    if ("canceled".equals(job.status())) {
+                        return Mono.error(invalid("已取消的任务不支持续跑"));
+                    }
+                    boolean isDirect = isDirectClone(job.inputs());
+                    return repository.listShots(job.id()).collectList().flatMap(shots -> {
+                        if (shots.isEmpty()) {
+                            return repository.resetJobForAnalyzeRetry(job.id())
+                                    .then(jobQueue.enqueue(job.id()))
+                                    .then(getJob(job.id()));
+                        }
+                        boolean missingScript = !isDirect && shots.stream()
+                                .anyMatch(s -> s.scriptData() == null || !StringUtils.hasText(s.scriptData().imagePrompt()));
+                        if (missingScript) {
+                            return repository.resetJobForAnalyzeRetry(job.id())
+                                    .then(jobQueue.enqueue(job.id()))
+                                    .then(getJob(job.id()));
+                        }
+                        boolean missingFrame = !isDirect && shots.stream()
+                                .anyMatch(s -> !StringUtils.hasText(s.frameStorageKey()));
+                        String targetStage = missingFrame ? "frame" : "video";
+                        if (!missingFrame && shots.stream().allMatch(s -> StringUtils.hasText(s.videoStorageKey()))) {
+                            return repository.updateJobState(job.id(), "composing", 90, "", true)
+                                    .then(getJob(job.id()));
+                        }
+                        return repository.resetFailedShotsForRetry(job.id(), targetStage)
+                                .doOnNext(ignored -> log.info("爆款复刻发起失败镜头续跑: jobId={}, stage={}", job.id(), targetStage))
+                                .then(jobQueue.enqueue(job.id()))
+                                .then(getJob(job.id()));
                     });
                 }));
     }
@@ -591,6 +667,55 @@ public class ViralCloneService {
     }
 
     /**
+     * 更新全片视觉包装配置与单镜字幕/高亮词/角标（递增 composition_version，0 积分触发重新合片）。
+     *
+     * @param request UpdateCompositionSpecRequest 包装配置更新请求
+     * @return Mono<JobDetail> 更新后的任务详情
+     */
+    public Mono<JobDetail> updateCompositionSpec(UpdateCompositionSpecRequest request) {
+        return owner().flatMap(o -> repository.findOwnedJob(o.teamId(), o.userId(), request.jobId())
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "爆款复刻任务不存在")))
+                .flatMap(job -> {
+                    if (!Set.of("waitingScript", "waitingFrames", "composing", "success", "failed").contains(job.status())) {
+                        return Mono.error(invalid("当前任务正在生成中，请完成后再修改字幕与包装"));
+                    }
+                    JSONObject specJson = new JSONObject();
+                    specJson.put("subtitleStyle", request.compositionSpec().subtitleStyle());
+                    specJson.put("transition", request.compositionSpec().transition());
+                    if (request.compositionSpec().hookBanner() != null) {
+                        HookBannerSpec hb = request.compositionSpec().hookBanner();
+                        JSONObject hbJson = new JSONObject();
+                        hbJson.put("enabled", hb.enabled());
+                        hbJson.put("text", hb.text() == null ? "" : hb.text().trim());
+                        hbJson.put("durationMs", hb.durationMs() == null ? 2800 : hb.durationMs());
+                        specJson.put("hookBanner", hbJson);
+                    }
+                    Mono<Void> patchShots = (request.shots() == null || request.shots().isEmpty())
+                            ? Mono.empty()
+                            : repository.listShots(job.id()).collectMap(ShotRow::shotIndex)
+                                    .flatMap(existingMap -> Flux.fromIterable(request.shots())
+                                            .concatMap(patch -> {
+                                                ShotRow cur = existingMap.get(patch.shotIndex());
+                                                if (cur == null) return Mono.empty();
+                                                JSONObject merged = cur.overlayData() == null
+                                                        ? new JSONObject()
+                                                        : new JSONObject(cur.overlayData());
+                                                merged.put("captionText", patch.captionText() == null ? "" : patch.captionText().trim());
+                                                merged.put("highlightWords", patch.highlightWords() == null ? List.of() : patch.highlightWords());
+                                                merged.put("badgeText", patch.badgeText() == null ? "" : patch.badgeText().trim());
+                                                return repository.updateShotOverlay(job.id(), patch.shotIndex(), merged);
+                                            })
+                                            .then());
+                    return repository.updateCompositionSpec(job.id(), specJson)
+                            .switchIfEmpty(Mono.error(invalid("当前任务状态不支持修改包装")))
+                            .then(patchShots)
+                            .doOnSuccess(ignored -> log.info("更新爆款复刻包装配置成功: jobId={}, style={}, transition={}",
+                                    job.id(), request.compositionSpec().subtitleStyle(), request.compositionSpec().transition()))
+                            .then(getJob(job.id()));
+                }));
+    }
+
+    /**
      * 取消爆款复刻工作流，不再触发后续计费步骤。
      *
      * @param request CancelJobRequest 取消请求
@@ -601,6 +726,9 @@ public class ViralCloneService {
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "爆款复刻任务不存在")))
                 .flatMap(job -> repository.cancelOwnedJob(o.teamId(), o.userId(), job.id())
                         .then(cancelRunningChildTasks(o.userId(), job))
+                        .then(job.batchId() != null
+                                ? blueprintRepository.refreshBatchStatus(job.batchId()).then()
+                                : Mono.empty())
                         .then(getJob(job.id()))));
     }
 
@@ -690,7 +818,13 @@ public class ViralCloneService {
                 });
     }
 
-    private Mono<List<JobSummary>> signJobSummaries(List<JobSummaryRow> rows) {
+    /**
+     * 批量签发作品摘要列表中涉及的媒体预览与封面地址。
+     *
+     * @param rows List<JobSummaryRow> 任务摘要行列表
+     * @return Mono<List<JobSummary>> 已签名摘要列表
+     */
+    public Mono<List<JobSummary>> signJobSummaries(List<JobSummaryRow> rows) {
         if (rows.isEmpty()) return Mono.just(List.of());
         Set<String> mediaKeys = new LinkedHashSet<>();
         Set<String> coverVideoKeys = new LinkedHashSet<>();
@@ -740,6 +874,7 @@ public class ViralCloneService {
         for (ShotRow shot : shots) {
             if (StringUtils.hasText(shot.sourceFrameKey())) keys.add(shot.sourceFrameKey());
             if (StringUtils.hasText(shot.sourceClipKey())) keys.add(shot.sourceClipKey());
+            if (StringUtils.hasText(shot.contactSheetKey())) keys.add(shot.contactSheetKey());
             if (StringUtils.hasText(shot.frameStorageKey())) keys.add(shot.frameStorageKey());
             if (StringUtils.hasText(shot.videoStorageKey())) keys.add(shot.videoStorageKey());
         }
@@ -765,6 +900,8 @@ public class ViralCloneService {
                     s.shotIndex(), s.startMs(), s.endMs(), s.durationSeconds(),
                     s.sourceFrameKey(), urls.get(s.sourceFrameKey()),
                     s.sourceClipKey(), urls.get(s.sourceClipKey()),
+                    s.contactSheetKey(), urls.get(s.contactSheetKey()),
+                    s.overlayData() == null ? new JSONObject() : s.overlayData(),
                     s.scriptData(),
                     s.frameTaskId(), s.frameStorageKey(), urls.get(s.frameStorageKey()), s.frameAttempt(),
                     s.videoTaskId(), s.videoStorageKey(), urls.get(s.videoStorageKey()), s.videoMode(), s.videoAttempt(),
@@ -773,6 +910,7 @@ public class ViralCloneService {
                     job.id(), job.toolKey(), job.status(), job.progress(),
                     job.pauseAtCheckpoints(), job.audioStrategy(),
                     input, sourceVideoUrl, characterUrls, productUrls,
+                    job.anchorShotIndex(), job.compositionVersion(), job.compositionSpec(),
                     job.analysisSummary(), signedResult, shotViews,
                     job.errorMessage(), job.createdAt(), job.updatedAt());
         });
@@ -828,10 +966,60 @@ public class ViralCloneService {
         return input != null && "direct".equals(input.cloneMode());
     }
 
+    private Mono<Void> validatePreparedShots(List<PreparedShot> preparedShots) {
+        if (preparedShots == null || preparedShots.isEmpty()) {
+            return Mono.empty();
+        }
+        return Flux.fromIterable(preparedShots)
+                .concatMap(shot -> {
+                    if (shot.startMs() >= shot.endMs()) {
+                        return Mono.error(invalid("镜头 " + shot.shotIndex() + " 起止时间无效"));
+                    }
+                    Mono<Void> checkFrame = requireOwnedImage(shot.frameStorageKey(),
+                            "镜头 " + shot.shotIndex() + " 首帧图").then();
+                    Mono<Void> checkSheet = StringUtils.hasText(shot.contactSheetStorageKey())
+                            ? requireOwnedImage(shot.contactSheetStorageKey(),
+                                    "镜头 " + shot.shotIndex() + " 关键帧网格图").then()
+                            : Mono.empty();
+                    Mono<Void> checkClip = StringUtils.hasText(shot.clipStorageKey())
+                            ? media.getMediaInfo(shot.clipStorageKey())
+                                    .switchIfEmpty(Mono.error(invalid("镜头 " + shot.shotIndex() + " 参考片段不存在或已清理")))
+                                    .doOnNext(info -> {
+                                        if (info.mimeType() == null || !info.mimeType().startsWith("video/")) {
+                                            throw invalid("镜头 " + shot.shotIndex() + " 参考片段必须是视频素材");
+                                        }
+                                    }).then()
+                            : Mono.empty();
+                    return checkFrame.then(checkSheet).then(checkClip);
+                })
+                .then();
+    }
+
+    private static List<Integer> resolveQuoteShotDurations(CloneInput input, UploadedMediaResponse sourceVideo,
+                                                           ToolSettings settings, int maxShotDurationSec,
+                                                           AiTaskService.VideoCloneModelProfile profile) {
+        boolean useRef = profile.supportsReferenceToVideo();
+        int minSec = useRef ? profile.referenceMinSeconds() : profile.imageMinSeconds();
+        int maxSec = useRef ? profile.referenceMaxSeconds() : profile.imageMaxSeconds();
+        if (input.preparedShots() != null && !input.preparedShots().isEmpty()) {
+            return input.preparedShots().stream()
+                    .map(s -> Math.max(minSec, Math.min(maxSec, s.durationSeconds())))
+                    .toList();
+        }
+        if (input.estimatedSegments() != null && !input.estimatedSegments().isEmpty()) {
+            return input.estimatedSegments().stream()
+                    .map(s -> Math.max(minSec, Math.min(maxSec, s.durationSeconds())))
+                    .toList();
+        }
+        int count = estimateShotCount(sourceVideo, settings, maxShotDurationSec);
+        int perShot = estimatePerShotDuration(sourceVideo, count, profile);
+        return java.util.Collections.nCopies(count, perShot);
+    }
+
     private static int estimateShotCount(UploadedMediaResponse sourceVideo, ToolSettings settings, int maxShotDurationSec) {
         if (settings.maxShots() <= 1) return 1;
         long durationMs = sourceVideo.durationMs() == null ? 10000L : sourceVideo.durationMs();
-        long unitMs = Math.max(5, maxShotDurationSec) * 1000L;
+        long unitMs = Math.max(4, maxShotDurationSec) * 1000L;
         if (durationMs <= unitMs) return 1;
         int approx = (int) Math.ceil((double) durationMs / unitMs);
         return Math.max(1, Math.min(settings.maxShots(), approx));

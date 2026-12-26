@@ -16,21 +16,17 @@ RUN corepack install
 RUN --mount=type=cache,id=novanova-studio-pnpm,target=/app/web/.pnpm-store pnpm install --frozen-lockfile
 
 COPY web/ ./
+# 文档页构建期与运行期都从 ../docs 读取 Markdown。
 COPY docs/ /app/docs/
-RUN printf '%s\n' "${NEXT_PUBLIC_APP_VERSION}" > /app/VERSION \
-    && printf '# Changelog\n\n## Unreleased\n' > /app/CHANGELOG.md \
-    && pnpm run build
-
-FROM node:22-bookworm AS node-certs
+RUN pnpm run build
 
 # 运行镜像：只启动 Next.js standalone server。
 FROM node:22-bookworm-slim
 
 WORKDIR /app/web
 
-COPY --from=node-certs /etc/ssl/certs /etc/ssl/certs
-COPY --from=web-build /app/VERSION /app/VERSION
-COPY --from=web-build /app/CHANGELOG.md /app/CHANGELOG.md
+# slim 镜像不带 CA 证书，直接复用构建阶段（同为 bookworm）的证书目录。
+COPY --from=web-build /etc/ssl/certs /etc/ssl/certs
 COPY --from=web-build /app/web/public ./public
 COPY --from=web-build /app/web/.next/standalone ./
 COPY --from=web-build /app/web/.next/static ./.next/static

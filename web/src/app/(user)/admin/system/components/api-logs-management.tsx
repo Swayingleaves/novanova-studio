@@ -9,7 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Button, Drawer, Input, Pagination, Select, Space, Table, Tag, type TableProps } from "antd";
 import { RefreshCw, ShieldBan } from "lucide-react";
 
-import { listAdminApiLogs, type ServerApiLog } from "@/services/api/server";
+import { listAdminApiLogs, type ServerApiLog } from "@/services/api/server-auth";
 import { IpBlacklistRuleModal } from "./ip-blacklist-management";
 
 const PAGE_SIZE = 20;

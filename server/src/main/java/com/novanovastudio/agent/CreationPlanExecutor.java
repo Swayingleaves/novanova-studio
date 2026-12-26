@@ -1,5 +1,7 @@
 package com.novanovastudio.agent;
 
+import com.novanovastudio.service.ProjectAssetService;
+import com.novanovastudio.service.ChannelModelConfigService;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSON;
@@ -99,6 +101,10 @@ public class CreationPlanExecutor {
     private final SkillService skillService;
     /** 生成记录持久化服务。 */
     private PersistenceService persistenceService;
+
+    private ProjectAssetService projectAssetService;
+
+    private ChannelModelConfigService channelModelConfigService;
     /** 视频技能工作流注册表。 */
     private VideoWorkflowRegistry videoWorkflowRegistry;
     /** 视频技能工作流上下文仓储。 */
@@ -135,6 +141,26 @@ public class CreationPlanExecutor {
     @Autowired
     void setPersistenceService(PersistenceService service) {
         this.persistenceService = service;
+    }
+
+    /**
+     * 注入项目资产与生成记录持久化服务。
+     *
+     * @param service ProjectAssetService 项目资产服务
+     */
+    @Autowired
+    void setProjectAssetService(ProjectAssetService service) {
+        this.projectAssetService = service;
+    }
+
+    /**
+     * 注入渠道与模型配置服务。
+     *
+     * @param service ChannelModelConfigService 渠道模型配置服务
+     */
+    @Autowired
+    void setChannelModelConfigService(ChannelModelConfigService service) {
+        this.channelModelConfigService = service;
     }
 
     /**
@@ -1373,7 +1399,7 @@ public class CreationPlanExecutor {
         if (!StringUtils.hasText(selectedModel)) {
             return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.videoModelIsNotConfiguredForThisWorkflow")));
         }
-        return persistenceService.getPlatformModelConfigs().map(configs -> configs.stream()
+        return channelModelConfigService.getPlatformModelConfigs().map(configs -> configs.stream()
                 .filter(config -> selectedModel.equals(config.channelId() + "::" + config.modelName()) || selectedModel.equals(config.modelName()))
                 .findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.videoModelCapabilitiesNotFound")))
@@ -1899,7 +1925,7 @@ public class CreationPlanExecutor {
      */
     private Mono<Void> saveWorkflowRound(Long userId, String sessionId, CreationPlan plan, AgentChatRequest request,
                                          String workflowStatus, String error, List<TaskExecutionResult> results) {
-        if (!StringUtils.hasText(plan.workflowType()) || persistenceService == null) {
+        if (!StringUtils.hasText(plan.workflowType()) || projectAssetService == null) {
             return Mono.empty();
         }
         Map<String, TaskExecutionResult> resultByTaskId = new LinkedHashMap<>();
@@ -1968,7 +1994,7 @@ public class CreationPlanExecutor {
         round.put("outputs", outputs);
         round.put("results", legacyResults);
         String title = request.message().length() > 30 ? request.message().substring(0, 30) : request.message();
-        return persistenceService.saveOrUpdateGenerationRound(userId, sessionId, "video", title, round);
+        return projectAssetService.saveOrUpdateGenerationRound(userId, sessionId, "video", title, round);
     }
 
     /**

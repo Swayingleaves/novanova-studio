@@ -1,6 +1,6 @@
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import type { TokenUsageSummary } from "@/shared/lib/token-billing";
-import type { AgentTimelineItem, SuspendedQuestionPayload } from "@/features/canvas/api/agent";
+import type { AgentTimelineItem, SuspendedQuestionPayload } from "@/services/api/canvas-agent";
 import type { EpisodeDetail, EpisodeSummary, ProductionReadiness, ScriptCharacter, ScriptLocation, ScriptProjectDetail, ScriptScene } from "@/features/script/types";
 
 /** 漫剧生产阶段。 */

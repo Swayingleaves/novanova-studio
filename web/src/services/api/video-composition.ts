@@ -1,4 +1,6 @@
-import { getAiTaskPollingIntervalMilliseconds, serverPost, type ServerMediaInfo, type ServerSystemMessage } from "./server";
+import { getAiTaskPollingIntervalMilliseconds, type ServerSystemMessage } from "./server-ai-task";
+import { type ServerMediaInfo } from "./server-media";
+import { serverPost } from "./server-request";
 
 /** 视频合成任务状态。 */
 export type VideoCompositionTaskStatus = "pending" | "pendingBrowserExport" | "running" | "succeeded" | "failed" | "canceled";

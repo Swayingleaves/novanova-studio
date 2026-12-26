@@ -246,10 +246,6 @@ novanova:
       # 单次合成允许的源视频总时长，默认10分钟
       maximum-total-duration-seconds: ${AI_VIDEO_COMPOSITION_MAXIMUM_TOTAL_DURATION_SECONDS:600}
       # FFmpeg 执行超时在管理后台「超时设置」中配置
-      # Redis活动任务租约，任务执行期间会按下方间隔自动续约
-      active-lease-seconds: ${AI_VIDEO_COMPOSITION_ACTIVE_LEASE_SECONDS:180}
-      # Redis活动任务租约续期间隔
-      lease-renew-seconds: ${AI_VIDEO_COMPOSITION_LEASE_RENEW_SECONDS:60}
     # ----------------------------------------------------------
     # AI 任务消费配置
     # 基于 Redis Stream + Consumer Group 实现，不是队列也不是栈。
@@ -278,8 +274,6 @@ novanova:
       page-request-concurrency: ${AI_PAGE_REQUEST_CONCURRENCY:16}
       # Pending 列表中的消息空闲超过该时间（秒）后，通过 XCLAIM 转移给当前消费者重新执行
       pending-claim-idle-seconds: ${AI_TASK_PENDING_CLAIM_IDLE_SECONDS:300}
-      # 服务启动时，running 状态超过该时间（秒）的任务视为异常，重置为 pending 并重新入队
-      running-recover-seconds: ${AI_TASK_RUNNING_RECOVER_SECONDS:900}
 
 # ============================================================
 # 注意事项

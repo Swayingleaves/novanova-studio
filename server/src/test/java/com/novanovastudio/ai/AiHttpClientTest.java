@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Mono;
 
 /**
  * @title        AiHttpClientTest.java
@@ -19,6 +20,11 @@ import org.junit.jupiter.api.Test;
  * @createTime   2026-07-15 10:00:00
  */
 class AiHttpClientTest {
+
+    /** 读取渠道模型名称列表。 */
+    private static Mono<List<String>> fetchModels(AiHttpClient client, String baseUrl, String apiKey, String apiFormat) {
+        return client.fetchChannelModelList(baseUrl, apiKey, apiFormat).map(AiHttpClient.ChannelModelsResult::models);
+    }
 
     /** 验证 Pixel Router 的 data 数组和版本化模型地址。 */
     @Test
@@ -112,7 +118,7 @@ class AiHttpClientTest {
         HttpServer server = startJsonServer(200, "{\"data\":[{\"id\":\"agnes-image-2.1-flash\"}]}",
                 exchange -> authorization.set(exchange.getRequestHeaders().getFirst("Authorization")));
         try {
-            List<String> models = new AiHttpClient().fetchChannelModels(baseUrl(server), "agnes-key", "agnes").block();
+            List<String> models = fetchModels(new AiHttpClient(), baseUrl(server), "agnes-key", "agnes").block();
 
             Assertions.assertEquals(List.of("agnes-image-2.1-flash"), models);
             Assertions.assertEquals("Bearer agnes-key", authorization.get());
@@ -135,7 +141,7 @@ class AiHttpClientTest {
             path.set(exchange.getRequestURI().getPath());
         });
         try {
-            List<String> models = new AiHttpClient().fetchChannelModels(baseUrl(server) + "/v1", "evolink-key", "evolink").block();
+            List<String> models = fetchModels(new AiHttpClient(), baseUrl(server) + "/v1", "evolink-key", "evolink").block();
 
             Assertions.assertEquals(List.of("kling-v2.1"), models);
             Assertions.assertEquals("Bearer evolink-key", authorization.get());
@@ -165,7 +171,7 @@ class AiHttpClientTest {
                     path.set(exchange.getRequestURI().getPath());
                 });
         try {
-            List<String> models = new AiHttpClient().fetchChannelModels(
+            List<String> models = fetchModels(new AiHttpClient(), 
                     baseUrl(server) + "/api/v3", "seedance-key", "seedance").block();
 
             Assertions.assertEquals(List.of("doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128"), models);
@@ -192,8 +198,8 @@ class AiHttpClientTest {
                     path.set(exchange.getRequestURI().getPath());
                 });
         try {
-            List<String> models = new AiHttpClient().fetchChannelModels(baseUrl(server), "minimax-key", "minimax").block();
-            List<String> versioned = new AiHttpClient().fetchChannelModels(baseUrl(server) + "/v1", "minimax-key", "minimax").block();
+            List<String> models = fetchModels(new AiHttpClient(), baseUrl(server), "minimax-key", "minimax").block();
+            List<String> versioned = fetchModels(new AiHttpClient(), baseUrl(server) + "/v1", "minimax-key", "minimax").block();
 
             Assertions.assertEquals(List.of("MiniMax-H3", "MiniMax-M3", "speech-2.8-hd"), models);
             Assertions.assertEquals(models, versioned);
@@ -218,7 +224,7 @@ class AiHttpClientTest {
             path.set(exchange.getRequestURI().getPath());
         });
         try {
-            List<String> models = new AiHttpClient().fetchChannelModels(baseUrl(server), "gemini-key", "gemini").block();
+            List<String> models = fetchModels(new AiHttpClient(), baseUrl(server), "gemini-key", "gemini").block();
 
             Assertions.assertEquals(List.of("gemini-2.5-pro"), models);
             Assertions.assertEquals("gemini-key", apiKey.get());
@@ -244,7 +250,7 @@ class AiHttpClientTest {
             path.set(exchange.getRequestURI().getPath());
         });
         try {
-            List<String> models = new AiHttpClient().fetchChannelModels(baseUrl(server) + "/v1", "anthropic-key", "anthropic").block();
+            List<String> models = fetchModels(new AiHttpClient(), baseUrl(server) + "/v1", "anthropic-key", "anthropic").block();
 
             Assertions.assertEquals(List.of("claude-sonnet-4"), models);
             Assertions.assertEquals("anthropic-key", apiKey.get());
@@ -265,7 +271,7 @@ class AiHttpClientTest {
         HttpServer server = startJsonServer(401, "{\"error\":{\"message\":\"密钥无效: wrong-key\"}}", exchange -> { });
         try {
             BusinessException exception = Assertions.assertThrows(BusinessException.class,
-                    () -> new AiHttpClient().fetchChannelModels(baseUrl(server), "wrong-key", "openai").block());
+                    () -> fetchModels(new AiHttpClient(), baseUrl(server), "wrong-key", "openai").block());
 
             Assertions.assertTrue(exception.getMessage().contains("HTTP 401"));
             Assertions.assertTrue(exception.getMessage().contains("密钥无效"));
@@ -286,7 +292,7 @@ class AiHttpClientTest {
         HttpServer invalidServer = startJsonServer(200, "not-json", exchange -> { });
         try {
             BusinessException invalidJson = Assertions.assertThrows(BusinessException.class,
-                    () -> new AiHttpClient().fetchChannelModels(baseUrl(invalidServer), "key", "openai").block());
+                    () -> fetchModels(new AiHttpClient(), baseUrl(invalidServer), "key", "openai").block());
             Assertions.assertTrue(invalidJson.getMessage().contains("合法JSON"));
         } finally {
             invalidServer.stop(0);
@@ -295,7 +301,7 @@ class AiHttpClientTest {
         HttpServer emptyServer = startJsonServer(200, "{\"data\":[]}", exchange -> { });
         try {
             BusinessException emptyModels = Assertions.assertThrows(BusinessException.class,
-                    () -> new AiHttpClient().fetchChannelModels(baseUrl(emptyServer), "key", "openai").block());
+                    () -> fetchModels(new AiHttpClient(), baseUrl(emptyServer), "key", "openai").block());
             Assertions.assertTrue(emptyModels.getMessage().contains("没有返回可用模型"));
         } finally {
             emptyServer.stop(0);
@@ -309,10 +315,10 @@ class AiHttpClientTest {
     void shouldValidateModelRefreshConfiguration() {
         AiHttpClient client = new AiHttpClient();
 
-        Assertions.assertTrue(assertBusinessMessage(() -> client.fetchChannelModels("", "key", "openai").block()).contains("Base URL"));
-        Assertions.assertTrue(assertBusinessMessage(() -> client.fetchChannelModels("https://example.com/v1", "", "openai").block()).contains("API Key"));
-        Assertions.assertTrue(assertBusinessMessage(() -> client.fetchChannelModels("file:///tmp", "key", "openai").block()).contains("HTTP或HTTPS"));
-        Assertions.assertTrue(assertBusinessMessage(() -> client.fetchChannelModels("https://example.com", "key", "unknown").block()).contains("不支持"));
+        Assertions.assertTrue(assertBusinessMessage(() -> fetchModels(client, "", "key", "openai").block()).contains("Base URL"));
+        Assertions.assertTrue(assertBusinessMessage(() -> fetchModels(client, "https://example.com/v1", "", "openai").block()).contains("API Key"));
+        Assertions.assertTrue(assertBusinessMessage(() -> fetchModels(client, "file:///tmp", "key", "openai").block()).contains("HTTP或HTTPS"));
+        Assertions.assertTrue(assertBusinessMessage(() -> fetchModels(client, "https://example.com", "key", "unknown").block()).contains("不支持"));
     }
 
     /**
@@ -409,7 +415,7 @@ class AiHttpClientTest {
         });
         server.start();
         try {
-            List<String> models = new AiHttpClient().fetchChannelModels(baseUrl(server) + "/api/v1", "ds-secret", "dashscope").block();
+            List<String> models = fetchModels(new AiHttpClient(), baseUrl(server) + "/api/v1", "ds-secret", "dashscope").block();
 
             Assertions.assertNotNull(models);
             Assertions.assertEquals(101, models.size());

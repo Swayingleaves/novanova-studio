@@ -448,14 +448,7 @@ export function createTaskCompletionCoordinator(deps: CoordinatorDeps) {
         }
     };
 
-    const handleCompletedTask = (task: TaskCompletionCandidate, previousStatus?: string) => {
-        if (!task?.id || task.status !== "success" || previousStatus === "success") return;
-        if (task.taskType !== "image" && task.taskType !== "video") return;
-
-        const generationSource = extractGenerationSource(task.requestData);
-        // 爆款复刻的图片和视频属于工作流中间子任务，不代表最终成片完成，避免逐镜刷屏提醒。
-        if (generationSource === "viralClone") return;
-
+    const enqueueCompletedEntry = (entry: CompletedMediaTaskEntry) => {
         const userId = deps.getUserId();
         const storage = deps.getStorage();
         const settings = readTaskNotificationSettings(userId, storage);
@@ -463,16 +456,10 @@ export function createTaskCompletionCoordinator(deps: CoordinatorDeps) {
 
         const now = deps.now();
         pruneLocalSeen(now);
-        if (localSeen.has(task.id)) return;
-
-        const entry: CompletedMediaTaskEntry = {
-            id: task.id,
-            taskType: task.taskType,
-            generationSource,
-        };
+        if (localSeen.has(entry.id)) return;
 
         if (!storage) {
-            localSeen.set(task.id, now);
+            localSeen.set(entry.id, now);
             if (settings.soundEnabled) deps.playSound();
             if (settings.browserNotificationEnabled && deps.getPermission() === "granted" && deps.isPageBackground()) {
                 deps.showNotification(formatCompletionNotification([entry]));
@@ -482,12 +469,12 @@ export function createTaskCompletionCoordinator(deps: CoordinatorDeps) {
 
         const seenKey = scopedKey(SEEN_TASKS_KEY_PREFIX, userId);
         const seen = pruneSeenMap(readJson<Record<string, number>>(storage, seenKey), now);
-        if (seen[task.id]) {
-            localSeen.set(task.id, seen[task.id]);
+        if (seen[entry.id]) {
+            localSeen.set(entry.id, seen[entry.id]);
             return;
         }
-        seen[task.id] = now;
-        localSeen.set(task.id, now);
+        seen[entry.id] = now;
+        localSeen.set(entry.id, now);
         writeJson(storage, seenKey, seen);
 
         const batchKey = scopedKey(BATCH_QUEUE_KEY_PREFIX, userId);
@@ -520,12 +507,37 @@ export function createTaskCompletionCoordinator(deps: CoordinatorDeps) {
         scheduleFlush(BATCH_MERGE_WINDOW_MS);
     };
 
+    const handleCompletedTask = (task: TaskCompletionCandidate, previousStatus?: string) => {
+        if (!task?.id || task.status !== "success" || previousStatus === "success") return;
+        if (task.taskType !== "image" && task.taskType !== "video") return;
+
+        const generationSource = extractGenerationSource(task.requestData);
+        // 爆款复刻的图片和视频属于工作流中间子任务，不代表最终成片完成，避免逐镜刷屏提醒。
+        if (generationSource === "viralClone") return;
+
+        enqueueCompletedEntry({
+            id: task.id,
+            taskType: task.taskType,
+            generationSource,
+        });
+    };
+
+    const handleCompletedViralCloneJob = (jobId: string) => {
+        const trimmed = jobId.trim();
+        if (!trimmed) return;
+        enqueueCompletedEntry({
+            id: `viral-clone:${trimmed}`,
+            taskType: "video",
+            generationSource: "viralClone",
+        });
+    };
+
     const reset = () => {
         clearTimer();
         localSeen.clear();
     };
 
-    return { handleCompletedTask, flush, reset };
+    return { handleCompletedTask, handleCompletedViralCloneJob, flush, reset };
 }
 
 const defaultCoordinator = createTaskCompletionCoordinator({
@@ -546,6 +558,11 @@ const defaultCoordinator = createTaskCompletionCoordinator({
 /** 处理实时收到的 AI 生成任务完成事件（仅图片/视频成功状态触发）。 */
 export function handleCompletedAiTask(task: TaskCompletionCandidate, previousStatus?: string): void {
     defaultCoordinator.handleCompletedTask(task, previousStatus);
+}
+
+/** 处理爆款复刻最终成片完成事件（跨标签页按 jobId 去重，复用全局提示音与桌面通知设置）。 */
+export function notifyCompletedViralCloneJob(jobId: string): void {
+    defaultCoordinator.handleCompletedViralCloneJob(jobId);
 }
 
 /** 退出登录时清理尚未冲刷的本地批次定时器与内存缓存。 */

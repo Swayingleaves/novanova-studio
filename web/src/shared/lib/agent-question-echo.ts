@@ -5,7 +5,7 @@ import type {
     AgentQuestionOption,
     AgentTimelineItem,
     SuspendedQuestionPayload,
-} from "@/features/canvas/api/agent";
+} from "@/services/api/canvas-agent";
 import { partitionTimelineByAssistantMessage } from "./agent-timeline.ts";
 
 export type AgentQuestionAnswerEntry = {

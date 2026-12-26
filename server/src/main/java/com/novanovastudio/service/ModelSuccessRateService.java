@@ -1,11 +1,11 @@
 package com.novanovastudio.service;
 
+import com.novanovastudio.security.AdminGuard;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.ModelStatsDtos;
 import com.novanovastudio.repository.ModelStatsSettingsRepository;
 import com.novanovastudio.security.CurrentUserProvider;
-import com.novanovastudio.security.TeamScope;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -312,11 +312,7 @@ public class ModelSuccessRateService {
      * @return Mono<Void> 权限校验通过信号
      */
     private Mono<Void> requirePlatformAdministrator() {
-        return currentUserProvider.currentUser().flatMap(user -> TeamScope.current()
-                .filter(scope -> scope.teamId() == 0 && "admin".equals(user.role()))
-                .switchIfEmpty(Mono.error(new BusinessException(
-                        ErrorCode.PERMISSION_DENIED, "仅平台管理员可管理模型成功率统计配置")))
-                .then());
+        return AdminGuard.requirePlatformAdministrator(currentUserProvider, "仅平台管理员可管理模型成功率统计配置").then();
     }
 
     /**

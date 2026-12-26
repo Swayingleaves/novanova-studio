@@ -154,16 +154,6 @@
             seedance2.0、wan3.0 渠道超低折扣；官链返回~
           </td>
         </tr>
-        <tr>
-          <td align="center" width="33%">
-            <img src="github_images/sponsor/notoken.png" alt="notoken" width="220" />
-          </td>
-          <td align="left" width="67%">
-            <a href="https://notoken.pro/">https://notoken.pro/</a><br>
-            <b>让每一次调用 都释放创造力</b><br>
-            seedance 渠道超低折扣
-          </td>
-        </tr>
   </tbody>
 </table>
 
@@ -333,7 +323,7 @@ Docker 部署会自动执行 Flyway 迁移：
         <img src="github_images/wechat-group4.png" alt="Novanova Studio 交流群二维码" width="200" />
       </td>
       <td align="center" width="33%">
-        <img src="github_images/wx_4g.png" alt="Novanova Studio 交流群二维码2" width="200" />
+        <img src="github_images/wc-g-5.png" alt="Novanova Studio 交流群二维码2" width="200" />
       </td>
     </tr>
   </tbody>

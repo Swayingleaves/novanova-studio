@@ -6,6 +6,8 @@
  */
 package com.novanovastudio.agent;
 
+import com.novanovastudio.service.ProjectAssetService;
+import com.novanovastudio.service.ChannelModelConfigService;
 import com.novanovastudio.security.TeamScope;
 import com.novanovastudio.common.SystemMessage;
 
@@ -25,7 +27,9 @@ import com.novanovastudio.ai.AiErrorDetails;
 import com.novanovastudio.ai.AiProviderAdapterRegistry;
 import com.novanovastudio.ai.AiRequestBodySupport;
 import com.novanovastudio.ai.AiTaskSources;
+import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AiTaskTypes;
+import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.ai.ThinkingEffortSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
@@ -48,6 +52,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -91,9 +96,14 @@ public class AgentTaskOrchestrator {
     private final AgentEventEmitter eventEmitter;
     // AiTaskService 依赖本编排器（AiTaskService 注入 AgentTaskOrchestrator），形成构造器循环依赖，用 @Lazy 打破。
     private final AiTaskService aiTaskService;
-    private final PersistenceService persistenceService;
+    /** 项目、素材与生成记录服务。 */
+    private final ProjectAssetService projectAssetService;
+    /** AI渠道与模型配置服务。 */
+    private final ChannelModelConfigService channelModelConfigService;
     /** Agent 会话执行登记 */
     private final AgentExecutionRegistry executionRegistry;
+    /** 服务配置（用于对齐前端生成工具等待超时与平台视频任务超时配置） */
+    private NovanovaProperties properties;
     /** Profile 列表，按 name() 路由 */
     private final List<AgentLoopProfile> profiles;
 
@@ -120,17 +130,28 @@ public class AgentTaskOrchestrator {
      */
     public AgentTaskOrchestrator(AiHttpClient aiHttpClient, AiProviderAdapterRegistry adapterRegistry, AgentToolRegistry toolRegistry,
                                  AgentSessionService sessionService, AgentEventEmitter eventEmitter, @Lazy AiTaskService aiTaskService,
-                                 PersistenceService persistenceService, List<AgentLoopProfile> profiles,
-                                 AgentExecutionRegistry executionRegistry) {
+                                 ProjectAssetService projectAssetService, ChannelModelConfigService channelModelConfigService,
+                                 List<AgentLoopProfile> profiles, AgentExecutionRegistry executionRegistry) {
         this.aiHttpClient = aiHttpClient;
         this.adapterRegistry = adapterRegistry;
         this.toolRegistry = toolRegistry;
         this.sessionService = sessionService;
         this.eventEmitter = eventEmitter;
         this.aiTaskService = aiTaskService;
-        this.persistenceService = persistenceService;
+        this.projectAssetService = projectAssetService;
+        this.channelModelConfigService = channelModelConfigService;
         this.profiles = profiles != null ? profiles : List.of();
         this.executionRegistry = executionRegistry;
+    }
+
+    /**
+     * 注入服务端配置属性，使画布前端生成工具超时与平台任务等待超时保持一致。
+     *
+     * @param properties NovanovaProperties 服务端配置属性（单元测试未注入时可为空）
+     */
+    @Autowired(required = false)
+    public void setProperties(NovanovaProperties properties) {
+        this.properties = properties;
     }
 
 
@@ -283,7 +304,7 @@ public class AgentTaskOrchestrator {
      * @return Mono<Void> 保存结果
      */
     private Mono<Void> saveInitialVideoRound(Long userId, String sessionId, InitialVideoRound initialVideoRound) {
-        return persistenceService.saveOrUpdateGenerationRound(
+        return projectAssetService.saveOrUpdateGenerationRound(
                 userId, sessionId, "video", initialVideoRound.title(), initialVideoRound.round());
     }
 
@@ -338,7 +359,7 @@ public class AgentTaskOrchestrator {
      */
     private Mono<Void> saveCanceledTaskRound(Long userId, String sessionId, AgentExecutionRegistry.AgentTaskRegistration task) {
         JSONObject round = JSON.parseObject(JSON.toJSONString(task.canceledRound()));
-        return persistenceService.saveOrUpdateGenerationRound(userId, sessionId, task.logType(), task.title(), round);
+        return projectAssetService.saveOrUpdateGenerationRound(userId, sessionId, task.logType(), task.title(), round);
     }
 
     /**
@@ -363,7 +384,7 @@ public class AgentTaskOrchestrator {
         result.put("status", "canceled");
         result.put("progress", 100);
         result.put("error", "已停止生成");
-        return persistenceService.saveOrUpdateGenerationRound(userId, sessionId, "video", initialVideoRound.title(), round);
+        return projectAssetService.saveOrUpdateGenerationRound(userId, sessionId, "video", initialVideoRound.title(), round);
     }
 
     /**
@@ -837,7 +858,7 @@ public class AgentTaskOrchestrator {
         round.put("createdAt", System.currentTimeMillis());
 
         String title = prompt.length() > 30 ? prompt.substring(0, 30) : prompt;
-        return persistenceService.saveOrUpdateGenerationRound(userId, sessionId, logType, title, round);
+        return projectAssetService.saveOrUpdateGenerationRound(userId, sessionId, logType, title, round);
     }
 
     /**
@@ -1096,16 +1117,34 @@ public class AgentTaskOrchestrator {
 
     /**
      * 按工具类型选择前端执行等待时间。
+     * <p>
+     * 生成类工具超时对齐平台视频/常规任务等待超时上限并预留轮询缓冲，避免视频仍在服务端正常生成时
+     * 提前发出超时取消信号导致前端中断监听、画布节点不回显。
      *
      * @param toolName String 工具名称
      * @param args Map<String, Object> 工具参数
-     * @return Duration 生成工具十二分钟，普通工具三十秒
+     * @return Duration 生成工具对齐平台视频任务等待超时（至少 15 分钟），普通工具 30 秒
      */
     private Duration frontendToolTimeout(String toolName, Map<String, Object> args) {
         boolean autoGenerationFlow = "canvas_create_generation_flow".equals(toolName)
                 && Boolean.TRUE.equals(args.get("autoRun"));
-        return CANVAS_GENERATION_TOOLS.contains(toolName) || autoGenerationFlow
-                ? Duration.ofMinutes(12) : Duration.ofSeconds(30);
+        if (!CANVAS_GENERATION_TOOLS.contains(toolName) && !autoGenerationFlow) {
+            return Duration.ofSeconds(30);
+        }
+        Duration minTimeout = Duration.ofMinutes(15);
+        if (properties != null && properties.timeoutSettings() != null) {
+            Duration videoTimeout = AiTaskPollingSupport.taskWaitTimeout(properties, AiTaskTypes.VIDEO);
+            Duration regularTimeout = AiTaskPollingSupport.taskWaitTimeout(properties, AiTaskTypes.IMAGE);
+            Duration maxTaskWait = videoTimeout.compareTo(regularTimeout) >= 0 ? videoTimeout : regularTimeout;
+            Duration pollingBuffer = AiTaskPollingSupport.pollingInterval(properties).multipliedBy(2).plusSeconds(30);
+            Duration configured = maxTaskWait.plus(pollingBuffer);
+            return configured.compareTo(minTimeout) >= 0 ? configured : minTimeout;
+        }
+        NovanovaProperties.RuntimeTimeouts defaults = NovanovaProperties.RuntimeTimeouts.defaults();
+        long maxTaskWaitSeconds = Math.max(defaults.videoTaskWaitTimeoutSeconds(), defaults.taskWaitTimeoutSeconds());
+        Duration fallback = Duration.ofSeconds(maxTaskWaitSeconds)
+                .plusSeconds(defaults.aiTaskPollingIntervalSeconds() * 2L + 30L);
+        return fallback.compareTo(minTimeout) >= 0 ? fallback : minTimeout;
     }
 
     /**
@@ -1716,7 +1755,7 @@ public class AgentTaskOrchestrator {
      * @return Mono<ResolvedTextModel> 文本模型配置
      */
     private Mono<ResolvedTextModel> resolveChannel(String capability) {
-        return persistenceService.getPlatformModelConfigs()
+        return channelModelConfigService.getPlatformModelConfigs()
                 .flatMap(configs -> configs.stream()
                         .filter(config -> capability.equals(config.modelType()) && Boolean.TRUE.equals(config.defaultModel()))
                         .findFirst()
@@ -1733,7 +1772,7 @@ public class AgentTaskOrchestrator {
      */
     private Mono<ResolvedTextModel> resolveChannelByModel(String modelHint) {
         // 先校验模型在全站文本模型目录中启用，再读取对应的完整渠道连接信息。
-        return Mono.zip(persistenceService.getPlatformModelConfigs(), persistenceService.getPlatformAiChannels())
+        return Mono.zip(channelModelConfigService.getPlatformModelConfigs(), channelModelConfigService.getPlatformAiChannels())
                 .flatMap(tuple -> {
                     List<PersistenceDtos.ModelConfig> textModels = tuple.getT1().stream()
                             .filter(config -> AiTaskTypes.TEXT.equals(config.modelType()))

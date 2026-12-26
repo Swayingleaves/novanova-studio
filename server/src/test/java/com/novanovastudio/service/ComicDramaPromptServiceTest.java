@@ -60,7 +60,7 @@ class ComicDramaPromptServiceTest {
         when(repository.refreshProjectProductionStatus("project")).thenReturn(Mono.empty());
         when(transaction.transactional(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
         service = new ComicDramaService(currentUserProvider, repository, mock(ScriptService.class),
-                storyboardAgentService, aiTaskService, mock(PersistenceService.class), transaction, new NovanovaProperties(),
+                storyboardAgentService, aiTaskService, mock(PersistenceService.class), mock(ProjectAssetService.class), transaction, new NovanovaProperties(),
                 com.novanovastudio.MediaAccessTestSupport.echo());
     }
 

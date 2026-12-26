@@ -48,7 +48,7 @@ type CanvasAgentCommonFields = {
     mode?: CanvasGenerationMode;
     prompt?: string;
     recovery?: boolean;
-    generationStyleSnapshots?: import("@/services/api/server").GenerationStyleSnapshot[];
+    generationStyleSnapshots?: import("@/services/api/server-content").GenerationStyleSnapshot[];
 };
 
 export type CanvasAgentOp = CanvasAgentCommonFields &
@@ -103,6 +103,19 @@ export function summarizeCanvasAgentOps(ops?: CanvasAgentOp[]): string {
     return Array.from(counts.entries())
         .map(([type, count]) => `${OPERATION_LABELS[type]} ${count}`)
         .join("，");
+}
+
+export function materializeCanvasAgentOpIds(ops?: CanvasAgentOp[]): CanvasAgentOp[] {
+    return normalizeOps(ops).map((op) => {
+        if (op.type === "add_node" && !op.id) {
+            const kind = readNodeKind(op.nodeType);
+            return kind ? { ...op, id: `${kind}-${nanoid()}` } : op;
+        }
+        if (op.type === "connect_nodes" && !op.id) {
+            return { ...op, id: nanoid() };
+        }
+        return op;
+    });
 }
 
 export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasAgentOp[]): CanvasAgentSnapshot {

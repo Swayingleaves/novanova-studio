@@ -1,4 +1,4 @@
-import { serverGet, serverPost } from "./server";
+import { serverGet, serverPost } from "./server-request";
 import type { TeamSummary } from "@/features/team/stores/use-team-store";
 
 export type ManagedTeam = TeamSummary & { administratorEmail: string | null; administratorUsername: string | null; administratorUserId: number | null; administratorNickname: string | null; memberCount: number; memberLimit: number };

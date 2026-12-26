@@ -45,12 +45,22 @@ public final class VideoCompositionDtos {
     public record ExportStoryboardVideoRequest(@NotBlank String projectId, String episodeId) {
     }
 
-    /** 查询项目最近导出任务。 */
-    public record LatestStoryboardExportRequest(@NotBlank String projectId) {
+    /** 查询项目或指定分集最近已保存的导出成片。 */
+    public record LatestStoryboardExportRequest(@NotBlank String projectId, String episodeId) {
     }
 
     /** 最近任务可能不存在时的查询响应。 */
     public record LatestStoryboardExportResponse(VideoCompositionTaskResponse task) {
+    }
+
+    /** 浏览器端本地合成并预览确认后直接上传保存分镜成片。 */
+    public record SaveStoryboardExportRequest(
+            @NotBlank String projectId,
+            String episodeId,
+            @NotBlank String storageKey,
+            @jakarta.validation.constraints.Positive int width,
+            @jakarta.validation.constraints.Positive int height,
+            @jakarta.validation.constraints.Positive int durationMs) {
     }
 
     /** 浏览器端完成分镜导出后回传结果。 */

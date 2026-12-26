@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adminCreateUser, loginByAccount, resetServerUserPassword } from "./server";
+import { adminCreateUser, loginByAccount, resetServerUserPassword } from "./server-auth";
 import { resetMemberPassword, resendInvitation, updateMemberRole } from "./team";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
 

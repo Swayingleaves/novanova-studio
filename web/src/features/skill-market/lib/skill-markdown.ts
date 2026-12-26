@@ -1,4 +1,4 @@
-import type { SkillMode, SkillType } from "@/services/api/server";
+import type { SkillMode, SkillType } from "@/services/api/server-content";
 
 export type ParsedSkillMarkdown = {
     name: string;

@@ -7,7 +7,7 @@ import { useMemo, useState } from "react";
 import { createVideoGenerationCapabilityOptions } from "@/features/generation/lib/video-billing";
 import { useTranslation } from "@/features/locale/use-translation";
 import type { VideoGenerationMode } from "@/features/settings/stores/use-config-store";
-import type { ServerModelConfig } from "@/services/api/server";
+import type { ServerModelConfig } from "@/services/api/server-channels";
 
 import { applyCustomConfigAutoFill, planCustomConfigAutoFill } from "./model-config-copy";
 import type { CustomConfigAutoFillRow, CustomGroupField } from "./model-config-copy";

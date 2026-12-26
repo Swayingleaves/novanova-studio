@@ -12,6 +12,7 @@ import com.novanovastudio.agent.dto.AgentSession;
 import com.novanovastudio.agent.dto.AgentTimelineItem;
 import com.novanovastudio.agent.dto.AgentWorkspaceDoc;
 import com.novanovastudio.common.SystemMessage;
+import com.novanovastudio.service.ChannelModelConfigService;
 import com.novanovastudio.service.PersistenceService;
 import com.novanovastudio.service.PromptTemplateType;
 import com.novanovastudio.service.SkillPromptAssembler;
@@ -119,6 +120,16 @@ public class CanvasAgenticRunner {
     @Autowired(required = false)
     public void setPersistenceService(PersistenceService persistenceService) {
         loopRunner.setPersistenceService(persistenceService);
+    }
+
+    /**
+     * 注入渠道模型配置服务，用于读取当前项目已启用的渠道与生成模型目录。
+     *
+     * @param channelModelConfigService ChannelModelConfigService 渠道模型配置服务（单元测试未注入时可为空）
+     */
+    @Autowired(required = false)
+    public void setChannelModelConfigService(ChannelModelConfigService channelModelConfigService) {
+        loopRunner.setChannelModelConfigService(channelModelConfigService);
     }
 
     /** 执行常规画布对话回合，返回运行结果（completed / waiting_user / canceled / failed）。 */
