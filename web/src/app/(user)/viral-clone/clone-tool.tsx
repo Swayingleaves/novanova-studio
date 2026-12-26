@@ -7,7 +7,6 @@ import {
     ChevronDown,
     ImagePlus,
     Loader2,
-    PackageOpen,
     Scissors,
     Sparkles,
     Trash2,
@@ -1270,13 +1269,11 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                 </div>
                             </div>
 
-                            <details open={toolKey === "productPromo" || productPhotos.length > 0} className="border-t border-[var(--studio-line)] pt-2">
-                                <summary className="flex cursor-pointer items-center justify-between text-xs font-medium text-[var(--studio-title)]">
-                                    <span className="flex items-center gap-1.5">
-                                        <PackageOpen size={14} />替换商品参考图（可选{productPhotos.length ? ` · 已选 ${productPhotos.length} 张` : ""}）
-                                    </span>
-                                </summary>
-                                <div className="mt-2.5 space-y-2">
+                            <div className="border-t border-[var(--studio-line)] pt-3">
+                                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                                    <h3 className="studio-title text-sm font-semibold">
+                                        3. 替换商品参考图（可选{productPhotos.length ? ` · 已选 ${productPhotos.length} 张` : ""}）
+                                    </h3>
                                     {productsQuery.data && productsQuery.data.length > 0 && (
                                         <select
                                             aria-label="从电商我的商品选择"
@@ -1286,7 +1283,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                                 if (found) void applyProduct(found);
                                                 else setSelectedProduct(null);
                                             }}
-                                            className="w-full rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2.5 py-1.5 text-xs"
+                                            className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2 py-1 text-xs"
                                         >
                                             <option value="">联动电商「我的商品」一键填入…</option>
                                             {productsQuery.data.map((p) => (
@@ -1296,74 +1293,74 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                             ))}
                                         </select>
                                     )}
-                                    <div className="flex flex-wrap items-center gap-2">
-                                        <Popover
-                                            trigger="hover"
-                                            placement="topLeft"
-                                            mouseEnterDelay={0.1}
-                                            mouseLeaveDelay={0.15}
-                                            content={
-                                                <RecentReferenceAssetPicker
-                                                    assets={recentReferenceAssets.filter((item) => item.kind === "image")}
-                                                    selectedUrls={productPhotos.map((p) => p.url)}
-                                                    selectedStorageKeys={productPhotos.map((p) => p.storageKey)}
-                                                    disabled={busy || productPhotos.length >= 3}
-                                                    onSelect={(asset) => void handleSelectRecentImage(asset, "product")}
-                                                />
-                                            }
-                                        >
-                                            <label className="flex size-16 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-[var(--studio-line-strong)] text-xs hover:border-[var(--studio-action)]">
-                                                {uploadingImageTarget === "product" ? (
-                                                    <>
-                                                        <Loader2 size={16} className="animate-spin text-[var(--studio-action)]" />
-                                                        <span className="text-[11px] text-[var(--studio-action)]">上传中</span>
-                                                    </>
-                                                ) : (
-                                                    <>
-                                                        <ImagePlus size={16} />
-                                                        <span className="text-[11px]">商品图</span>
-                                                    </>
-                                                )}
-                                                <input
-                                                    type="file"
-                                                    multiple
-                                                    disabled={busy}
-                                                    accept="image/png,image/jpeg,image/webp"
-                                                    className="sr-only"
-                                                    onChange={(e) => {
-                                                        void handleImageUpload(Array.from(e.target.files || []), "product");
-                                                        e.target.value = "";
-                                                    }}
-                                                />
-                                            </label>
-                                        </Popover>
-                                        <button
-                                            type="button"
-                                            disabled={productPhotos.length >= 3 || busy}
-                                            onClick={() => setPickerMode("product")}
-                                            className="cursor-pointer rounded-lg bg-[var(--studio-surface-raised)] px-3 py-2 text-xs! disabled:opacity-40"
-                                        >
-                                            资产库选商品
-                                        </button>
-                                        {productPhotos.map((photo) => (
-                                            <div key={photo.storageKey} className="relative">
-                                                <img src={photo.url} alt="商品参考图" className="size-16 rounded-lg object-cover" />
-                                                <button
-                                                    type="button"
-                                                    aria-label="移除商品图"
-                                                    onClick={() => {
-                                                        setProductPhotos((prev) => prev.filter((p) => p !== photo));
-                                                        setSelectedProduct(null);
-                                                    }}
-                                                    className="absolute -top-1 -right-1 cursor-pointer rounded-full bg-[var(--studio-panel)] p-0.5 shadow"
-                                                >
-                                                    <X size={12} />
-                                                </button>
-                                            </div>
-                                        ))}
-                                    </div>
                                 </div>
-                            </details>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <Popover
+                                        trigger="hover"
+                                        placement="topLeft"
+                                        mouseEnterDelay={0.1}
+                                        mouseLeaveDelay={0.15}
+                                        content={
+                                            <RecentReferenceAssetPicker
+                                                assets={recentReferenceAssets.filter((item) => item.kind === "image")}
+                                                selectedUrls={productPhotos.map((p) => p.url)}
+                                                selectedStorageKeys={productPhotos.map((p) => p.storageKey)}
+                                                disabled={busy || productPhotos.length >= 3}
+                                                onSelect={(asset) => void handleSelectRecentImage(asset, "product")}
+                                            />
+                                        }
+                                    >
+                                        <label className="flex size-16 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-[var(--studio-line-strong)] text-xs hover:border-[var(--studio-action)]">
+                                            {uploadingImageTarget === "product" ? (
+                                                <>
+                                                    <Loader2 size={16} className="animate-spin text-[var(--studio-action)]" />
+                                                    <span className="text-[11px] text-[var(--studio-action)]">上传中</span>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <ImagePlus size={16} />
+                                                    <span className="text-[11px]">商品图</span>
+                                                </>
+                                            )}
+                                            <input
+                                                type="file"
+                                                multiple
+                                                disabled={busy}
+                                                accept="image/png,image/jpeg,image/webp"
+                                                className="sr-only"
+                                                onChange={(e) => {
+                                                    void handleImageUpload(Array.from(e.target.files || []), "product");
+                                                    e.target.value = "";
+                                                }}
+                                            />
+                                        </label>
+                                    </Popover>
+                                    <button
+                                        type="button"
+                                        disabled={productPhotos.length >= 3 || busy}
+                                        onClick={() => setPickerMode("product")}
+                                        className="cursor-pointer rounded-lg bg-[var(--studio-surface-raised)] px-3 py-2 text-xs! disabled:opacity-40"
+                                    >
+                                        资产库选商品
+                                    </button>
+                                    {productPhotos.map((photo) => (
+                                        <div key={photo.storageKey} className="relative">
+                                            <img src={photo.url} alt="商品参考图" className="size-16 rounded-lg object-cover" />
+                                            <button
+                                                type="button"
+                                                aria-label="移除商品图"
+                                                onClick={() => {
+                                                    setProductPhotos((prev) => prev.filter((p) => p !== photo));
+                                                    setSelectedProduct(null);
+                                                }}
+                                                className="absolute -top-1 -right-1 cursor-pointer rounded-full bg-[var(--studio-panel)] p-0.5 shadow"
+                                            >
+                                                <X size={12} />
+                                            </button>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
                         </section>
                     </div>
 
@@ -1371,7 +1368,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                     <div className="workbench-composer">
                         <div className="workbench-inputs space-y-2">
                             <div className="flex items-center justify-between gap-2 text-xs text-[var(--studio-muted)]">
-                                <span>3. 补充改动要求（可选，输入 @ 引用素材）</span>
+                                <span>4. 补充改动要求（可选，输入 @ 引用素材）</span>
                                 <span className="inline-flex items-center gap-1.5">
                                     <span>共 {notes.length} 字</span>
                                     <PromptExpandButton
@@ -1399,10 +1396,10 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                             </div>
 
                             {/* 折叠高级设置区（默认收起，保持主流程极简） */}
-                            <details className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-3 py-2">
-                                <summary className="flex cursor-pointer list-none items-center justify-between text-xs font-medium text-[var(--studio-title)]">
+                            <details className="group rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-3 py-2">
+                                <summary className="flex! cursor-pointer list-none! items-center justify-between gap-2 text-xs font-medium text-[var(--studio-title)] [&::-webkit-details-marker]:hidden">
                                     <span>高级设置（路由：{isDirectMode ? "直出复刻" : "首帧精控"} · 音频：{AUDIO_STRATEGY_OPTIONS.find((o) => o.value === audioStrategy)?.label}）</span>
-                                    <ChevronDown size={14} className="text-[var(--studio-muted)]" />
+                                    <ChevronDown size={14} className="shrink-0 text-[var(--studio-muted)] transition-transform group-open:rotate-180" />
                                 </summary>
                                 <div className="mt-3 space-y-2.5 border-t border-[var(--studio-line)] pt-2.5">
                                     <div className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--studio-surface-raised)] p-1" role="group" aria-label="复刻路由模式">
