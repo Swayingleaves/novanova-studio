@@ -140,16 +140,6 @@
         Discounted official-link access for Seedance 2.0 and Wan 3.0 channels
       </td>
     </tr>
-    <tr>
-      <td align="center" width="33%">
-        <img src="github_images/sponsor/notoken.png" alt="notoken" width="220" />
-      </td>
-      <td align="left" width="67%">
-        <a href="https://notoken.pro/">https://notoken.pro/</a><br>
-        <b>Unleash creativity in every API call</b><br>
-        Low-discount Seedance API channels
-      </td>
-    </tr>
   </tbody>
 </table>
 
@@ -303,7 +293,7 @@ Once running, open `http://127.0.0.1:5554` (update default admin credentials, `A
         <img src="github_images/wechat-group4.png" alt="WeChat Community Group QR Code" width="200" />
       </td>
       <td align="center" width="33%">
-        <img src="github_images/wx_4g.png" alt="Novanova Studio 交流群二维码2" width="200" />
+        <img src="github_images/wc-g-5.png" alt="Novanova Studio 交流群二维码2" width="200" />
       </td>
     </tr>
   </tbody>
