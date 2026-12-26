@@ -281,3 +281,53 @@ test("更换单视频来源不会重排已生成或正在生成的结果", () =>
     target.content.source = "video:stored";
     assert.equal(synchronizeVideoNodeGenerationModes(nodes, connections).nodes, nodes);
 });
+
+test("音频与图片同时接入时始终切换为图生视频，不再自动切到全能参考", () => {
+    const image = createImageWithSource("image-a");
+    const audio = createAudioWithSource("audio-a");
+    const video = createTargetVideo("video-img-audio", "text-to-video");
+    const nodes: CanvasNode[] = [image, audio, video];
+    const connections = [image, audio].map((node) => createCanvasConnection(`conn-${node.id}`, node.id, video.id));
+
+    const result = synchronizeVideoNodeGenerationModes(nodes, connections);
+    assert.equal(readVideoMode(result.nodes, "video-img-audio"), "image-to-video");
+});
+
+test("音频与图片并存时保留用户在图生视频与全能参考之间的手动切换", () => {
+    const image = createImageWithSource("image-m");
+    const audio = createAudioWithSource("audio-m");
+    const imgModeVideo = createTargetVideo("video-keep-i2v", "image-to-video");
+    const refModeVideo = createTargetVideo("video-keep-r2v", "reference-to-video");
+
+    const i2vResult = synchronizeVideoNodeGenerationModes(
+        [image, audio, imgModeVideo],
+        [createCanvasConnection("c1", image.id, imgModeVideo.id), createCanvasConnection("c2", audio.id, imgModeVideo.id)],
+    );
+    assert.equal(readVideoMode(i2vResult.nodes, "video-keep-i2v"), "image-to-video");
+
+    const r2vResult = synchronizeVideoNodeGenerationModes(
+        [image, audio, refModeVideo],
+        [createCanvasConnection("c3", image.id, refModeVideo.id), createCanvasConnection("c4", audio.id, refModeVideo.id)],
+    );
+    assert.equal(readVideoMode(r2vResult.nodes, "video-keep-r2v"), "reference-to-video");
+});
+
+test("仅接入音频时保持当前模式不切全能参考，仅视频参考才切到全能参考", () => {
+    const audio = createAudioWithSource("audio-only");
+    const textVideo = createTargetVideo("video-audio-text", "text-to-video");
+    const imgVideo = createTargetVideo("video-audio-img", "image-to-video");
+
+    const textResult = synchronizeVideoNodeGenerationModes([audio, textVideo], [createCanvasConnection("ca1", audio.id, textVideo.id)]);
+    assert.equal(readVideoMode(textResult.nodes, "video-audio-text"), "text-to-video");
+
+    const imgResult = synchronizeVideoNodeGenerationModes([audio, imgVideo], [createCanvasConnection("ca2", audio.id, imgVideo.id)]);
+    assert.equal(readVideoMode(imgResult.nodes, "video-audio-img"), "image-to-video");
+
+    const sourceVideo = createVideoWithSource("video-src");
+    const vidAudioTarget = createTargetVideo("video-vid-audio", "image-to-video");
+    const vidAudioResult = synchronizeVideoNodeGenerationModes(
+        [sourceVideo, audio, vidAudioTarget],
+        [createCanvasConnection("cv1", sourceVideo.id, vidAudioTarget.id), createCanvasConnection("cv2", audio.id, vidAudioTarget.id)],
+    );
+    assert.equal(readVideoMode(vidAudioResult.nodes, "video-vid-audio"), "reference-to-video");
+});

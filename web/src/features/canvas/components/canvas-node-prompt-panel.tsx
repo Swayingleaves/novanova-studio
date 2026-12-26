@@ -28,7 +28,7 @@ import { modelCreditBalance } from "@/features/team/credit-balance";
 import { CreditCostDisplay, requestCreditCost } from "@/features/generation/constants/credits";
 import { availableVideoModelsForMode, quoteVideoGeneration, reconcileVideoSettingsForModel } from "@/features/generation/lib/video-billing";
 import { probeVideoDurationSeconds } from "@/features/generation/lib/video-duration";
-import { audioSupportedModesForVideoModel, isSingleVideoMode, readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
+import { isSingleVideoMode, readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
 import { uploadImage } from "@/features/storage/services/image-storage";
 import { isAudioFile, uploadAudioFile } from "@/features/storage/services/audio-storage";
 import { activateCanvasAudio, releaseCanvasAudio } from "../services/canvas-audio-playback";
@@ -230,22 +230,8 @@ export function CanvasNodePromptPanel({
                   taskCount: normalizeVideoGenerationCount(config.count),
               });
     const modelSupportsAudio = mode === "video" && !singleVideoMode && Boolean(config.modelCapabilities.find((item) => item.model === config.model)?.capabilities.includes("audio-input"));
-    const audioSupportedModes = useMemo(
-        () => (mode === "video" ? audioSupportedModesForVideoModel(config, config.model) : []),
-        [config, mode],
-    );
     const visiblePendingReferences = mode === "image" || mode === "video" ? pendingReferences : [];
     const canAddReference = mode === "video" && (singleVideoMode ? videoReferenceCounts.videos === 0 : modelSupportsAudio || config.videoGenerationMode === "image-to-video" || config.videoGenerationMode === "reference-to-video");
-    const audioModeAllowed = !singleVideoMode && audioSupportedModes.includes(config.videoGenerationMode);
-    const preferredAudioMode = audioSupportedModes.includes("reference-to-video") ? "reference-to-video" : audioSupportedModes[0];
-    const previousAudioCountRef = useRef(0);
-    useEffect(() => {
-        const audioCountIncreased = videoReferenceCounts.audios > previousAudioCountRef.current;
-        previousAudioCountRef.current = videoReferenceCounts.audios;
-        if (mode === "video" && audioCountIncreased && modelSupportsAudio && !audioModeAllowed && preferredAudioMode) {
-            onConfigChange(node.id, { videoGenerationMode: preferredAudioMode });
-        }
-    }, [audioModeAllowed, mode, modelSupportsAudio, node.id, onConfigChange, preferredAudioMode, videoReferenceCounts.audios]);
     const queryClient = useQueryClient();
     const spaceBrand = useSpaceBrand();
     const myPassQuery = useMyImagePass();
@@ -380,9 +366,6 @@ export function CanvasNodePromptPanel({
         }
         const isAssociatedMedia = mode === "image" || mode === "video";
         if (!isAssociatedMedia && (!onMentionSelect || !onMentionSelect(reference))) return;
-        if (reference.kind === "audio" && !audioModeAllowed && preferredAudioMode) {
-            onConfigChange(node.id, { videoGenerationMode: preferredAudioMode });
-        }
         if (isAssociatedMedia) {
             // 图片和视频节点的候选已经关联，可立即替换查询并恢复光标，方便连续插入。
             promptEditorRef.current?.replaceTextRange(mentionRange.start, mentionRange.end, reference.label);
@@ -493,13 +476,11 @@ export function CanvasNodePromptPanel({
                     return;
                 }
             }
-            let addedAudio = false;
             for (const file of Array.from(files)) {
                 if (isAudioFile(file)) {
                     if (!modelSupportsAudio) throw new Error(translate("canvas.audioInputIsUnsupportedByThisModelOrMode"));
                     const audio = await uploadAudioFile(file);
                     audioReferences.push({ id: audio.storageKey, name: file.name, type: audio.mimeType, url: audio.url, storageKey: audio.storageKey, durationMs: audio.durationMs, bytes: audio.bytes, objectStorage: audio.objectStorage });
-                    addedAudio = true;
                 } else if (file.type.startsWith("video/")) {
                     if (config.videoGenerationMode === "text-to-video") throw new Error(translate("canvas.textToVideoCannotIncludeImageOrVideoReferences"));
                     const uploaded = await uploadMediaFile(file, "video");
@@ -518,7 +499,6 @@ export function CanvasNodePromptPanel({
                 videoReferences,
                 videoReferenceObjectStorages: videoStorages,
                 audioReferences: mergeAudioReferences(audioReferences),
-                ...(addedAudio && !isCustomVideoModel ? { videoGenerationMode: "reference-to-video" as const } : {}),
             });
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("canvas.failedToUploadReference"));
@@ -799,7 +779,7 @@ export function CanvasNodePromptPanel({
             ) : null}
 
             <div className="mt-2 flex min-w-0 items-center gap-2">
-                <div className="flex min-w-0 flex-1 items-center gap-2">
+                <div className="@container flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
                     <CanvasPromptPicker onChoose={applyPromptFromLibrary} />
                     {mode === "image" || mode === "video" ? (
                         <GenerationStyleMenu
@@ -841,13 +821,14 @@ export function CanvasNodePromptPanel({
                                 }}
                                 capability="image"
                                 showChannel={false}
-                                className="!h-10 !min-w-0 !max-w-[180px] flex-1"
+                                collapseToIconWhenNarrow
+                                className="size-10! @[460px]:w-auto! @[460px]:max-w-[180px]!"
                                 onMissingConfig={() => onMissingConfig("image")}
                             />
                             <CanvasImageSettingsPopover
                                 config={config}
                                 placement="topLeft"
-                                buttonClassName="h-10! w-auto! max-w-[260px]! justify-start! rounded-full! px-3!"
+                                buttonClassName="h-10! min-w-0! max-w-full! justify-start! overflow-hidden rounded-full! px-3!"
                                 onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: normalizeImageGenerationCount(value) } : { [key]: value })}
                                 onOpenChange={onImageSettingsOpenChange}
                             />
@@ -871,13 +852,14 @@ export function CanvasNodePromptPanel({
                                 }}
                                 capability="video"
                                 showChannel={false}
-                                className="!h-10 !min-w-0 !max-w-[180px] flex-1"
+                                collapseToIconWhenNarrow
+                                className="size-10! @[460px]:w-auto! @[460px]:max-w-[180px]!"
                                 onMissingConfig={() => onMissingConfig("video")}
                             />
                             <CanvasVideoSettingsPopover
                                 config={config}
                                 upscaleVideoDurationSeconds={sourceVideoSeconds}
-                                buttonClassName="h-10! w-auto! max-w-[260px]! justify-start! rounded-full! px-3!"
+                                buttonClassName="h-10! min-w-0! max-w-full! justify-start! overflow-hidden rounded-full! px-3!"
                                 onConfigChange={(key, value) => {
                                     const basePatch = videoConfigPatch(key, value);
                                     if (key === "videoGenerationMode") {
@@ -919,7 +901,7 @@ export function CanvasNodePromptPanel({
                         <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="text" showChannel={false} className="!h-10 !min-w-0 !max-w-[180px] flex-1" onMissingConfig={() => onMissingConfig("text")} />
                     )}
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex shrink-0 items-center gap-1.5">
                     {mode === "image" || mode === "video" ? (
                         <>
                             <Tooltip
@@ -945,7 +927,7 @@ export function CanvasNodePromptPanel({
                             <Tooltip title={translate("canvas.optimizePromptWithAI")}>
                                 <Button
                                     type="text"
-                                    className="!size-10 shrink-0 !rounded-full !p-0"
+                                    className="size-10! shrink-0 rounded-full! p-0!"
                                     icon={<Sparkles className="size-3.5" />}
                                     loading={isPromptGenerating}
                                     disabled={isRunning || isPromptGenerating || !prompt.trim()}

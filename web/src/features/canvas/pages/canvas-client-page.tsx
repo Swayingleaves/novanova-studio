@@ -918,7 +918,7 @@ function CanvasWorkspacePage() {
         setNodes((currentNodes) => synchronizeVideoCompositionInputs(currentNodes, connections));
     }, [connections, projectLoaded]);
 
-    // 视频节点按实际接入的参考内容自动切换生成模式：仅图片→图生视频，含视频或音频→全能参考，参考被移除后回落文生视频。
+    // 视频节点按实际接入的参考内容自动切换生成模式：仅视频→全能参考，图片/图片+音频优先图生视频（音频与全能参考解绑），参考被移除后回落文生视频。
     useEffect(() => {
         if (!projectLoaded) return;
         const previousCounts = previousVideoConnectedMediaCountRef.current;
@@ -1132,7 +1132,10 @@ function CanvasWorkspacePage() {
             const next = buildNodeGenerationContext(node.id, nextNodes, nextConnections, "", { assets: liveAssets, supportsAudioInput });
             if (next.imageCount <= previous.imageCount && next.videoCount <= previous.videoCount && next.audioCount <= previous.audioCount) continue;
             // 连线补齐参考内容后会按新的参考组合切换模式，校验必须使用切换后的模式，否则自定义模型会按旧模式拒绝接入。
-            const mode = resolveVideoNodeGenerationMode(node.generation.videoGenerationMode || "text-to-video", readCanvasVideoNodeReferenceCounts(node, nextNodes, nextConnections, { assets: liveAssets, supportsAudioInput: videoNodeSupportsAudio }));
+            const mode = resolveVideoNodeGenerationMode(
+                node.generation.videoGenerationMode || "text-to-video",
+                readCanvasVideoNodeReferenceCounts(node, nextNodes, nextConnections, { assets: liveAssets, supportsAudioInput: videoNodeSupportsAudio }),
+            );
             const issue = readVideoGenerationConstraintIssue({ config, mode, imageCount: next.imageCount, videoCount: next.videoCount, audioCount: next.audioCount, addingReferences: true });
             if (issue) return issue;
         }
@@ -1246,11 +1249,19 @@ function CanvasWorkspacePage() {
                       aspectRatio: settingGraphSkill.aspectRatio || "16:9",
                   } satisfies CanvasSettingGraphSkillSnapshot)
                 : undefined;
+            // 仅接入视频参考时才预设全能参考，图片预设图生视频；音频不再强制切换模式。
+            const initialVideoMode = type !== "video"
+                ? undefined
+                : sourceNodes.some(isVideoNode)
+                    ? ("reference-to-video" as const)
+                    : sourceNodes.some(isImageNode)
+                        ? ("image-to-video" as const)
+                        : undefined;
             const initialNode = {
                 ...createCanvasNode(type, pending.position, {
                     ...(defaultStoryboardModel ? { model: defaultStoryboardModel } : {}),
                     ...(defaultAudioVideoModel ? { model: defaultAudioVideoModel } : {}),
-                    ...(hasAudioSource ? { videoGenerationMode: "reference-to-video" as const } : {}),
+                    ...(initialVideoMode ? { videoGenerationMode: initialVideoMode } : {}),
                     ...(settingGraph ? { settingGraph, size: settingGraph.aspectRatio, count: 1 } : {}),
                 }, effectiveConfig.size),
                 ...(settingGraphSkill ? { title: translate("canvas.referenceSheet_39d23c", { value0: settingGraphSkill.name }) } : {}),

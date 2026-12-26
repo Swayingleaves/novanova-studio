@@ -296,9 +296,9 @@ export type VideoModeAutoSwitchInput = {
 /**
  * 根据当前输入内容自动推导视频生成模式：
  * 1. 首尾帧/超分/动捕属于用户显式选择的专用模式，不参与自动切换；
- * 2. 含视频参考：自动切换到「全能参考」；
- * 3. 含图片（含图+音）：未显式锁定全能参考时优先使用「图生视频」；若同时含音频且模型仅在全能参考支持音频，则切换到「全能参考」；
- * 4. 仅有音频：优先「全能参考」，若仅文生视频支持音频则切换到「文生视频」；
+ * 2. 仅含视频参考时自动切换到「全能参考」（音频与全能参考解绑，不触发自动切换）；
+ * 3. 含图片（含图+音）：未显式锁定全能参考时切换到「图生视频」；
+ * 4. 仅有音频：保持当前模式，由用户自由选择；
  * 5. 仅有文字且无会话历史参考素材：自动回落到「文生视频」。
  */
 export function resolveVideoModeForInput(input: VideoModeAutoSwitchInput): VideoGenerationMode {
@@ -308,25 +308,16 @@ export function resolveVideoModeForInput(input: VideoModeAutoSwitchInput): Video
     const imageCount = Math.max(0, input.imageCount);
     const videoCount = Math.max(0, input.videoCount);
     const audioCount = Math.max(0, input.audioCount ?? 0);
-    const audioModes = input.audioSupportedModes;
 
     if (videoCount > 0) {
         return "reference-to-video";
     }
     if (imageCount > 0) {
         if (input.manualModeLocked && input.currentMode === "reference-to-video") return input.currentMode;
-        if (audioCount > 0 && audioModes?.length) {
-            if (audioModes.includes("image-to-video")) return "image-to-video";
-            if (audioModes.includes("reference-to-video")) return "reference-to-video";
-        }
         return "image-to-video";
     }
     if (audioCount > 0) {
-        if (audioModes?.length) {
-            if (audioModes.includes("reference-to-video")) return "reference-to-video";
-            if (audioModes.includes("text-to-video")) return "text-to-video";
-        }
-        return "reference-to-video";
+        return input.currentMode;
     }
     if (input.hasInheritedReferences) {
         return input.currentMode;

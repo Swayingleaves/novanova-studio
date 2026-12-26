@@ -71,7 +71,7 @@ export function SettingsPopoverShell({ summary, icon, buttonClassName, placement
 
     return (
         <>
-            <span ref={anchorRef} className="inline-flex min-w-0">
+            <span ref={anchorRef} className="inline-flex min-w-0 max-w-full">
                 <Button
                     type="text"
                     size="small"
@@ -80,7 +80,7 @@ export function SettingsPopoverShell({ summary, icon, buttonClassName, placement
                     icon={icon}
                     onClick={toggle}
                 >
-                    <span className="truncate">{summary}</span>
+                    <span className="min-w-0 truncate">{summary}</span>
                 </Button>
             </span>
             {active && anchorRect ? (

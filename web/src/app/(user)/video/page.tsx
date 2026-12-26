@@ -1088,7 +1088,7 @@ export default function VideoPage() {
         () => audioSupportedModesForVideoModel(effectiveConfig, model),
         [effectiveConfig, model],
     );
-    // 按当前输入内容推导视频生成模式：有视频 → 全能参考；有图（含图+音）→ 优先图生视频；仅音频 → 按模型支持模式选择。
+    // 按当前输入内容推导视频生成模式：有视频 → 全能参考；有图（含图+音）→ 图生视频；仅音频保持当前模式（音频与全能参考解绑）。
     // 返回本次应使用的模式交给调用方继续做上限校验、报价和提交，避免沿用切换前的旧模式把刚选的素材判为"模式不对"。
     const resolveModeForReferences = (addedImages: number, addedVideos: number, addedAudios = 0): VideoGenerationMode =>
         resolveVideoModeForInput({
