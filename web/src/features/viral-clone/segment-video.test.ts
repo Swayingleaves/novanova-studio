@@ -40,3 +40,21 @@ test("computeViralCloneSegments splits segments exceeding maxShotDuration and en
     assert.equal(capped[0].startMs, 0);
     assert.equal(capped[3].endMs, 20000);
 });
+
+test("computeViralCloneSegments packs cuts for fixed billing and splits 25s into 3 at max=10", () => {
+    const packed = computeViralCloneSegments(14000, [3500, 7000, 10500], true, 12, 15, {
+        minShotDurationSeconds: 4,
+        packForFixedBilling: true,
+    });
+    assert.equal(packed.length, 1);
+    assert.deepEqual([packed[0].startMs, packed[0].endMs, packed[0].durationSeconds], [0, 14000, 14]);
+
+    const split25 = computeViralCloneSegments(25000, [], true, 12, 10);
+    assert.equal(split25.length, 3);
+    assert.equal(split25[0].startMs, 0);
+    assert.equal(split25[2].endMs, 25000);
+
+    const singleCap = computeViralCloneSegments(25000, [5000, 10000, 15000, 20000], true, 1, 10);
+    assert.equal(singleCap.length, 1);
+    assert.deepEqual([singleCap[0].startMs, singleCap[0].endMs], [0, 25000]);
+});

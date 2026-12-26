@@ -1019,7 +1019,7 @@ public class ViralCloneService {
     private static int estimateShotCount(UploadedMediaResponse sourceVideo, ToolSettings settings, int maxShotDurationSec) {
         if (settings.maxShots() <= 1) return 1;
         long durationMs = sourceVideo.durationMs() == null ? 10000L : sourceVideo.durationMs();
-        long unitMs = Math.max(5, maxShotDurationSec) * 1000L;
+        long unitMs = Math.max(4, maxShotDurationSec) * 1000L;
         if (durationMs <= unitMs) return 1;
         int approx = (int) Math.ceil((double) durationMs / unitMs);
         return Math.max(1, Math.min(settings.maxShots(), approx));

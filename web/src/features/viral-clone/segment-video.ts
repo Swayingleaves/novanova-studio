@@ -8,14 +8,10 @@ import {
     type BrowserVideoProbe,
 } from "@/features/media/browser-media";
 import { uploadServerMedia } from "@/services/api/server-media";
+import { packSegmentsForFixedBilling, type SegmentRange } from "./billing-segment-policy";
 import { getOrDownloadSourceBlob } from "./source-blob-cache";
 
-export type SegmentRange = {
-    shotIndex: number;
-    startMs: number;
-    endMs: number;
-    durationSeconds: number;
-};
+export type { SegmentRange } from "./billing-segment-policy";
 
 export type PreparedViralCloneShot = SegmentRange & {
     frameStorageKey: string;
@@ -39,15 +35,22 @@ export type PreparedViralCloneBreakdown = {
 const MIN_SHOT_DURATION_MS = 1500;
 export const DEFAULT_MAX_SHOT_DURATION_SECONDS = 15;
 
-function clampDurationSeconds(durationMs: number, maxDurationSec: number): number {
-    return Math.max(4, Math.min(maxDurationSec, Math.round(durationMs / 1000)));
+function clampDurationSeconds(durationMs: number, minDurationSec: number, maxDurationSec: number): number {
+    return Math.max(minDurationSec, Math.min(maxDurationSec, Math.round(durationMs / 1000)));
 }
+
+export type ComputeViralCloneSegmentsOptions = {
+    /** 最小建议时长（秒），用于按条计费合并短段与时长钳制，默认 4。 */
+    minShotDurationSeconds?: number;
+    /** 是否按条计费模式启用 DP 最小段数合并，默认 false。 */
+    packForFixedBilling?: boolean;
+};
 
 /**
  * 与服务端 ViralCloneMediaProcessor.computeSegments 保持一致的真实转场分段算法：
  * - 仅合并 < 1.5s 的噪点短片段（并入较短相邻镜）；
  * - 等分拆分超单镜时长上限的长镜；
- * - 保留真实快剪节奏，不再贪心合并到 15s。
+ * - 按需（按条计费）使用 DP 将相邻短镜合并至最优段数后再受 maxShots 约束。
  */
 export function computeViralCloneSegments(
     totalDurationMs: number,
@@ -55,14 +58,23 @@ export function computeViralCloneSegments(
     multiShot: boolean,
     maxShots: number,
     maxShotDurationSeconds = DEFAULT_MAX_SHOT_DURATION_SECONDS,
+    options?: ComputeViralCloneSegmentsOptions,
 ): SegmentRange[] {
     const safeTotal = Math.max(1000, Math.round(totalDurationMs));
     const cap = Math.max(1, maxShots);
-    const maxDurationSec = Math.max(5, maxShotDurationSeconds);
+    const maxDurationSec = Math.max(4, maxShotDurationSeconds);
+    const minDurationSec = Math.max(1, Math.min(maxDurationSec, Math.floor(options?.minShotDurationSeconds ?? 4)));
     const maxShotDurationMs = maxDurationSec * 1000;
 
     if (!multiShot || cap === 1) {
-        return [{ shotIndex: 1, startMs: 0, endMs: safeTotal, durationSeconds: clampDurationSeconds(safeTotal, maxDurationSec) }];
+        return [
+            {
+                shotIndex: 1,
+                startMs: 0,
+                endMs: safeTotal,
+                durationSeconds: clampDurationSeconds(safeTotal, minDurationSec, maxDurationSec),
+            },
+        ];
     }
 
     const points: number[] = [0];
@@ -119,6 +131,16 @@ export function computeViralCloneSegments(
         }
     }
 
+    if (options?.packForFixedBilling && split.length > 1) {
+        const rawSegments: SegmentRange[] = split.map(([startMs, endMs], i) => ({
+            shotIndex: i + 1,
+            startMs,
+            endMs,
+            durationSeconds: clampDurationSeconds(endMs - startMs, minDurationSec, maxDurationSec),
+        }));
+        return packSegmentsForFixedBilling(rawSegments, maxShotDurationMs, minDurationSec, cap);
+    }
+
     while (split.length > cap && split.length > 1) {
         let bestIdx = 0;
         let bestCombined = Number.MAX_SAFE_INTEGER;
@@ -137,7 +159,7 @@ export function computeViralCloneSegments(
         shotIndex: i + 1,
         startMs,
         endMs,
-        durationSeconds: clampDurationSeconds(endMs - startMs, maxDurationSec),
+        durationSeconds: clampDurationSeconds(endMs - startMs, minDurationSec, maxDurationSec),
     }));
 }
 
@@ -150,6 +172,8 @@ export async function analyzeVideoSegmentsLocally(options: {
     maxDurationSeconds: number;
     maxShots: number;
     maxShotDurationSeconds: number;
+    minShotDurationSeconds?: number;
+    packForFixedBilling?: boolean;
     onProgress?: (message: string) => void;
 }): Promise<LocalSegmentAnalysis> {
     options.onProgress?.("正在读取原视频进行本地切点分析…");
@@ -171,6 +195,10 @@ export async function analyzeVideoSegmentsLocally(options: {
         multiShot,
         options.maxShots,
         options.maxShotDurationSeconds,
+        {
+            minShotDurationSeconds: options.minShotDurationSeconds,
+            packForFixedBilling: options.packForFixedBilling,
+        },
     );
     return { probe, cutsMs, segments };
 }
@@ -183,8 +211,11 @@ export async function prepareViralCloneBreakdownInBrowser(options: {
     maxDurationSeconds: number;
     maxShots: number;
     maxShotDurationSeconds: number;
+    minShotDurationSeconds?: number;
+    packForFixedBilling?: boolean;
     includeClips: boolean;
     precomputed?: LocalSegmentAnalysis | null;
+    segmentsOverride?: SegmentRange[] | null;
     onProgress?: (message: string) => void;
 }): Promise<PreparedViralCloneBreakdown> {
     const sourceBlob = await getOrDownloadSourceBlob(options.sourceVideoKey);
@@ -195,10 +226,16 @@ export async function prepareViralCloneBreakdownInBrowser(options: {
             maxDurationSeconds: options.maxDurationSeconds,
             maxShots: options.maxShots,
             maxShotDurationSeconds: options.maxShotDurationSeconds,
+            minShotDurationSeconds: options.minShotDurationSeconds,
+            packForFixedBilling: options.packForFixedBilling,
             onProgress: options.onProgress,
         }));
 
-    const { probe, segments } = analysis;
+    const probe = analysis.probe;
+    const segments =
+        options.segmentsOverride && options.segmentsOverride.length > 0
+            ? options.segmentsOverride
+            : analysis.segments;
     const extracted = await extractShotsFramesAndSheetsInBrowser(sourceBlob, segments, options.onProgress);
     const extractedMap = new Map(extracted.map((item) => [item.shotIndex, item]));
 

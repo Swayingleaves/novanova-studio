@@ -1,7 +1,9 @@
 package com.novanovastudio.task;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.task.ViralCloneMediaProcessor.SegmentRange;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -72,5 +74,27 @@ class ViralCloneMediaProcessorTest {
         assertThat(capped).hasSize(4);
         assertThat(capped.getFirst().startMs()).isEqualTo(0);
         assertThat(capped.getLast().endMs()).isEqualTo(20000);
+    }
+
+    @Test
+    void shouldNormalizeContinuousShotDurationBoundsAndSplitAt4Seconds() {
+        assertThat(ViralCloneMediaProcessor.normalizeMaxShotDurationSeconds(null)).isEqualTo(15);
+        for (int sec : List.of(4, 8, 12, 20, 30, 60)) {
+            assertThat(ViralCloneMediaProcessor.normalizeMaxShotDurationSeconds(sec)).isEqualTo(sec);
+        }
+        assertThatThrownBy(() -> ViralCloneMediaProcessor.normalizeMaxShotDurationSeconds(3))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("4 ~ 60");
+        assertThatThrownBy(() -> ViralCloneMediaProcessor.normalizeMaxShotDurationSeconds(61))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("4 ~ 60");
+
+        // 12 秒无切点视频按 4 秒上限切分为 3 镜，按 60 秒上限保持 1 镜。
+        List<SegmentRange> split4 = ViralCloneMediaProcessor.computeSegments(12000L, List.of(), true, 12, 4);
+        assertThat(split4).hasSize(3);
+        assertThat(split4.get(0).endMs()).isEqualTo(4000);
+        assertThat(split4.get(1).endMs()).isEqualTo(8000);
+        assertThat(split4.get(2).endMs()).isEqualTo(12000);
+        assertThat(ViralCloneMediaProcessor.computeSegments(45000L, List.of(), true, 12, 60)).hasSize(1);
     }
 }

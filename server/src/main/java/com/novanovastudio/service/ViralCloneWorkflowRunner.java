@@ -1295,6 +1295,7 @@ public class ViralCloneWorkflowRunner {
         if (StringUtils.hasText(input.notes())) {
             sb.append("用户补充要求：").append(input.notes()).append('\n');
         }
+        sb.append("若某镜头目标时长较长（例如 >= 10s）且其 2×2 关键帧网格图呈现多个景别变化或画面切换，请在 videoPrompt 中按时间顺序编排多景别运镜与切换节奏，确保单次生成内完整覆盖起承转合。\n");
         sb.append("本批分镜列表（必须严格使用 s1, s2... 作为 shot 字段）：\n");
         for (StoredShotAsset s : shots) {
             sb.append("- shot=s").append(s.shot().shotIndex())

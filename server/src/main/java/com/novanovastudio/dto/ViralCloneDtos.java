@@ -167,7 +167,7 @@ public final class ViralCloneDtos {
      * @param pauseAtCheckpoints 是否在分镜脚本和首帧图节点暂停确认
      * @param imageQuality           可选首帧生图画质（low/medium/high）
      * @param imageResolution        可选首帧生图清晰度（1K/2K/4K/8K）
-     * @param maxShotDurationSeconds 可选单镜拆解时长上限（秒，支持 5/10/15/30/45，默认 15）
+     * @param maxShotDurationSeconds 可选单镜拆解时长上限（秒，支持 4~60，默认 15）
      * @param cloneMode              可选复刻生成模式（direct 直出复刻 / storyboard 首帧精控，历史记录为空按 storyboard 处理）
      */
     /**
@@ -230,7 +230,7 @@ public final class ViralCloneDtos {
             boolean pauseAtCheckpoints,
             @Pattern(regexp = "low|medium|high") String imageQuality,
             @Pattern(regexp = "1K|2K|4K|8K") String imageResolution,
-            @Min(5) @Max(45) Integer maxShotDurationSeconds,
+            @Min(4) @Max(60) Integer maxShotDurationSeconds,
             @Pattern(regexp = CLONE_MODES) String cloneMode,
             @Positive Integer sourceWidth,
             @Positive Integer sourceHeight,

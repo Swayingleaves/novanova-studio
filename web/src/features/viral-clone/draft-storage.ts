@@ -2,11 +2,12 @@ import localforage from "localforage";
 import { teamStorageKey } from "@/features/team/stores/use-team-store";
 import type { ProductDetails } from "@/services/api/ecommerce";
 import type { PersonaProfile, ViralCloneInput } from "@/services/api/viral-clone";
-import { DEFAULT_MAX_SHOT_DURATION_SECONDS, defaultCloneModeForTool, type AudioStrategy, type CloneMode, type RoutePreference, type ViralCloneKey } from "./modes";
+import { DEFAULT_MAX_SHOT_DURATION_SECONDS, defaultCloneModeForTool, type AudioStrategy, type CloneMode, type RoutePreference, type SegmentStrategy, type ViralCloneKey } from "./modes";
 
 export type ViralCloneDraft = {
     presetKey?: ViralCloneKey;
     routePreference?: RoutePreference;
+    segmentStrategy?: SegmentStrategy;
     sourceVideoKey?: string;
     trimRange?: { startSec: number; endSec: number };
     characterKeys: string[];
@@ -80,6 +81,7 @@ export async function loadViralCloneDraft(
                 stored?.routePreference === "direct" || stored?.routePreference === "storyboard" || stored?.routePreference === "auto"
                     ? stored.routePreference
                     : "auto",
+            segmentStrategy: stored?.segmentStrategy === "cut" || stored?.segmentStrategy === "auto" ? stored.segmentStrategy : "auto",
             pauseAtCheckpoints: Boolean(stored?.pauseAtCheckpoints),
             imageQuality: stored?.imageQuality || "medium",
             imageResolution: stored?.imageResolution || "2K",
@@ -143,6 +145,7 @@ export async function loadUnifiedViralCloneDraft(
                 stored?.routePreference === "direct" || stored?.routePreference === "storyboard" || stored?.routePreference === "auto"
                     ? stored.routePreference
                     : "auto",
+            segmentStrategy: stored?.segmentStrategy === "cut" || stored?.segmentStrategy === "auto" ? stored.segmentStrategy : "auto",
             sourceVideoKey: stored?.sourceVideoKey?.trim() || undefined,
             trimRange: stored?.trimRange,
             characterKeys: Array.isArray(stored?.characterKeys) ? stored.characterKeys.filter(Boolean) : [],
@@ -225,6 +228,7 @@ export function buildMultiShotTransferDraft(
         videoModel: existingTarget?.videoModel || current.videoModel,
         notes: current.notes.trim() ? current.notes : (existingTarget?.notes || ""),
         audioStrategy: current.audioStrategy,
+        segmentStrategy: current.segmentStrategy === "cut" || current.segmentStrategy === "auto" ? current.segmentStrategy : "auto",
         pauseAtCheckpoints: current.pauseAtCheckpoints,
         imageQuality: current.imageQuality,
         imageResolution: current.imageResolution,

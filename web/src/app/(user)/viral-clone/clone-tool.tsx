@@ -43,7 +43,12 @@ import {
     isWebCodecsSupported,
 } from "@/features/media/browser-media";
 import {
+    resolveVideoModelBillingPolicy,
+    type SegmentRange,
+} from "@/features/viral-clone/billing-segment-policy";
+import {
     analyzeVideoSegmentsLocally,
+    computeViralCloneSegments,
     prepareViralCloneBreakdownInBrowser,
     type LocalSegmentAnalysis,
 } from "@/features/viral-clone/segment-video";
@@ -62,12 +67,13 @@ import { listProducts, type Photo, type Product } from "@/services/api/ecommerce
 import { productsKey, restorePhoto } from "../ecommerce/product-library";
 import {
     AUDIO_STRATEGY_OPTIONS,
-    DEFAULT_MAX_SHOT_DURATION_SECONDS,
     ROUTE_PREFERENCE_OPTIONS,
+    SEGMENT_STRATEGY_OPTIONS,
     resolveBuiltinTemplateCover,
     type AudioStrategy,
     type CloneMode,
     type RoutePreference,
+    type SegmentStrategy,
     type ViralCloneKey,
 } from "@/features/viral-clone/modes";
 import {
@@ -98,7 +104,13 @@ type UploadedVideo = {
 };
 
 const VALID_ASPECT_RATIOS = new Set<string>(["auto", "9:16", "16:9", "1:1", "3:4", "4:3", "21:9"]);
-const DIRECT_R2V_FALLBACK_MAX_SECONDS = 15;
+
+const BILLING_UNIT_LABELS: Record<string, string> = {
+    generation: "按条计费",
+    second: "按秒计费",
+    token: "按 Token 计费",
+    unknown: "计费待同步",
+};
 
 export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
     const client = useQueryClient();
@@ -156,6 +168,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
     const [notes, setNotes] = useState("");
     const [audioStrategy, setAudioStrategy] = useState<AudioStrategy>("native");
     const [routePreference, setRoutePreference] = useState<RoutePreference>("auto");
+    const [segmentStrategy, setSegmentStrategy] = useState<SegmentStrategy>("auto");
     const [pauseAtCheckpoints, setPauseAtCheckpoints] = useState(false);
 
     // 阶段 1 本地切点分析结果（上传/选定后立即纯本地执行，0 上传）。
@@ -186,18 +199,64 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             : settings?.templates[0]?.key || "";
     const effectiveImageModel = imageModel || settings?.defaultImageModel || config.defaultImageModel || imageModels[0] || "";
     const effectiveVideoModel = videoModel || settings?.defaultVideoModel || config.defaultVideoModel || videoModels[0] || "";
-    const videoSupportsReference = useMemo(() => {
-        if (!effectiveVideoModel) return false;
-        const caps = config.modelCapabilities.find((item) => item.model === effectiveVideoModel)?.capabilities || [];
-        return caps.includes("reference-to-video");
-    }, [config.modelCapabilities, effectiveVideoModel]);
+    const billingPolicy = useMemo(
+        () => resolveVideoModelBillingPolicy(config, effectiveVideoModel, segmentStrategy),
+        [config, effectiveVideoModel, segmentStrategy],
+    );
+    const videoSupportsReference = billingPolicy.supportsReferenceToVideo;
 
     const maxAllowedDuration = settings?.maxDurationSeconds ?? 60;
     const maxAllowedShots = settings?.maxShots ?? 12;
     const durationSec = sourceVideo?.durationMs ? sourceVideo.durationMs / 1000 : 0;
-    const detectedShotCount = localAnalysis?.segments.length ?? 0;
+    const hasFreshAnalysis = Boolean(localAnalysis && localAnalysisKey === sourceVideo?.storageKey);
 
-    // 智能路由判定：单镜且支持全能参考且未超单镜上限时走 direct，否则走 storyboard。
+    const rawCutSegments = useMemo<SegmentRange[]>(() => {
+        if (!hasFreshAnalysis || !localAnalysis) return [];
+        return computeViralCloneSegments(
+            localAnalysis.probe.durationMs,
+            localAnalysis.cutsMs,
+            maxAllowedShots > 1,
+            maxAllowedShots,
+            billingPolicy.maxDurationSeconds,
+            { minShotDurationSeconds: billingPolicy.minDurationSeconds, packForFixedBilling: false },
+        );
+    }, [
+        billingPolicy.maxDurationSeconds,
+        billingPolicy.minDurationSeconds,
+        hasFreshAnalysis,
+        localAnalysis,
+        maxAllowedShots,
+    ]);
+
+    const effectiveSegments = useMemo<SegmentRange[]>(() => {
+        if (!hasFreshAnalysis || !localAnalysis) return [];
+        return computeViralCloneSegments(
+            localAnalysis.probe.durationMs,
+            localAnalysis.cutsMs,
+            maxAllowedShots > 1,
+            maxAllowedShots,
+            billingPolicy.maxDurationSeconds,
+            {
+                minShotDurationSeconds: billingPolicy.minDurationSeconds,
+                packForFixedBilling: billingPolicy.shouldPackByBilling,
+            },
+        );
+    }, [
+        billingPolicy.maxDurationSeconds,
+        billingPolicy.minDurationSeconds,
+        billingPolicy.shouldPackByBilling,
+        hasFreshAnalysis,
+        localAnalysis,
+        maxAllowedShots,
+    ]);
+
+    const rawCutCount = rawCutSegments.length;
+    const hasOversizedSegment = useMemo(
+        () => effectiveSegments.some((s) => s.endMs - s.startMs > (billingPolicy.maxDurationSeconds + 1) * 1000),
+        [billingPolicy.maxDurationSeconds, effectiveSegments],
+    );
+
+    // 智能路由判定：以 rawCutCount（原始转场数）判断单/多镜，避免合并成 1 段的多转场视频被误送直出跳过分析与首帧精控。
     const { effectiveCloneMode, routeReason } = useMemo<{ effectiveCloneMode: CloneMode; routeReason: string }>(() => {
         if (routePreference === "storyboard") {
             return { effectiveCloneMode: "storyboard", routeReason: "已手动指定「首帧精控」" };
@@ -206,24 +265,62 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             if (!videoSupportsReference) {
                 return { effectiveCloneMode: "storyboard", routeReason: "当前视频模型不支持全能参考，已自动切换为「首帧精控」" };
             }
-            if (durationSec > DIRECT_R2V_FALLBACK_MAX_SECONDS + 1) {
-                return { effectiveCloneMode: "storyboard", routeReason: `原视频超出单镜直出参考上限（${DIRECT_R2V_FALLBACK_MAX_SECONDS}s），已自动切换为「首帧精控」` };
+            if (durationSec > billingPolicy.referenceMaxSeconds + 1) {
+                return {
+                    effectiveCloneMode: "storyboard",
+                    routeReason: `原视频超出单镜直出参考上限（${billingPolicy.referenceMaxSeconds}s），已自动切换为「首帧精控」`,
+                };
             }
             return { effectiveCloneMode: "direct", routeReason: "已手动指定「直出复刻」" };
         }
         if (!videoSupportsReference) {
             return { effectiveCloneMode: "storyboard", routeReason: "当前视频模型仅支持图生视频，自动走「首帧精控」" };
         }
-        if (detectedShotCount > 1) {
-            return { effectiveCloneMode: "storyboard", routeReason: `检测到 ${detectedShotCount} 个转场镜头，自动匹配「多镜首帧精控」` };
+        if (localAnalysisError) {
+            return { effectiveCloneMode: "storyboard", routeReason: "本地切点分析失败，暂按「首帧精控」规划" };
         }
-        if (durationSec > DIRECT_R2V_FALLBACK_MAX_SECONDS + 1) {
-            return { effectiveCloneMode: "storyboard", routeReason: `视频超过 ${DIRECT_R2V_FALLBACK_MAX_SECONDS}s，自动匹配「多镜首帧精控」` };
+        if (!sourceVideo?.storageKey) {
+            return { effectiveCloneMode: "storyboard", routeReason: "上传视频后将自动检测切点并匹配最佳路由" };
+        }
+        if (!hasFreshAnalysis) {
+            return { effectiveCloneMode: "storyboard", routeReason: "正在准备本地切点分析，暂按「首帧精控」规划" };
+        }
+        if (rawCutCount > 1) {
+            if (billingPolicy.shouldPackByBilling && effectiveSegments.length < rawCutCount) {
+                return {
+                    effectiveCloneMode: "storyboard",
+                    routeReason: `检测到 ${rawCutCount} 个转场（按条计费已智能合并为 ${effectiveSegments.length} 段），走「首帧精控」`,
+                };
+            }
+            return { effectiveCloneMode: "storyboard", routeReason: `检测到 ${rawCutCount} 个转场镜头，自动匹配「多镜首帧精控」` };
+        }
+        if (durationSec > billingPolicy.referenceMaxSeconds + 1) {
+            return {
+                effectiveCloneMode: "storyboard",
+                routeReason: `视频超过 ${billingPolicy.referenceMaxSeconds}s，自动匹配「多镜首帧精控」`,
+            };
         }
         return { effectiveCloneMode: "direct", routeReason: "单镜短视频且模型支持全能参考，自动匹配「直出复刻 · 更省积分」" };
-    }, [detectedShotCount, durationSec, routePreference, videoSupportsReference]);
+    }, [
+        billingPolicy.referenceMaxSeconds,
+        billingPolicy.shouldPackByBilling,
+        durationSec,
+        effectiveSegments.length,
+        hasFreshAnalysis,
+        localAnalysisError,
+        rawCutCount,
+        routePreference,
+        sourceVideo?.storageKey,
+        videoSupportsReference,
+    ]);
 
     const isDirectMode = effectiveCloneMode === "direct";
+    const isBillingPacked =
+        !isDirectMode &&
+        billingPolicy.shouldPackByBilling &&
+        hasFreshAnalysis &&
+        rawCutCount > effectiveSegments.length &&
+        effectiveSegments.length > 0;
 
     // 与服务端传参顺序保持一致，供 @ 引用视频与参考图。
     const promptReferences = useMemo<PromptImageReference[]>(() => {
@@ -312,7 +409,8 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             sourceVideoKey: key,
             maxDurationSeconds: maxAllowedDuration,
             maxShots: maxAllowedShots,
-            maxShotDurationSeconds: DEFAULT_MAX_SHOT_DURATION_SECONDS,
+            // 仅做一次性 probe + cutsMs 扫描，具体分段策略随计费规则在 useMemo 中实时重算。
+            maxShotDurationSeconds: Math.max(4, Math.min(60, maxAllowedDuration)),
         })
             .then((result) => {
                 if (!active) return;
@@ -354,6 +452,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                     if (draft.notes) setNotes(draft.notes);
                     if (draft.audioStrategy) setAudioStrategy(draft.audioStrategy);
                     if (draft.routePreference) setRoutePreference(draft.routePreference);
+                    setSegmentStrategy(draft.segmentStrategy === "cut" ? "cut" : "auto");
                     setPauseAtCheckpoints(Boolean(draft.pauseAtCheckpoints));
                     if (draft.trimRange && !urlSourceVideoKey) {
                         skipNextTrimReset.current = true;
@@ -435,6 +534,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         () => ({
             presetKey: toolKey,
             routePreference,
+            segmentStrategy,
             sourceVideoKey: sourceVideo?.storageKey,
             trimRange,
             characterKeys: characterPhotos.map((p) => p.storageKey),
@@ -453,13 +553,14 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             notes,
             audioStrategy,
             pauseAtCheckpoints,
-            maxShotDurationSeconds: DEFAULT_MAX_SHOT_DURATION_SECONDS,
+            maxShotDurationSeconds: billingPolicy.maxDurationSeconds,
             cloneMode: effectiveCloneMode,
             updatedAt: 0,
         }),
         [
             aspectRatio,
             audioStrategy,
+            billingPolicy.maxDurationSeconds,
             characterPhotos,
             effectiveCloneMode,
             imageModel,
@@ -470,6 +571,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             productPhotos,
             resolution,
             routePreference,
+            segmentStrategy,
             selectedPersona,
             selectedProduct,
             sourceVideo?.storageKey,
@@ -525,14 +627,14 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
 
     const estimatedSegments = useMemo(
         () =>
-            localAnalysis && localAnalysisKey === sourceVideo?.storageKey && !isDirectMode
-                ? localAnalysis.segments.map((s) => ({
+            hasFreshAnalysis && !isDirectMode && effectiveSegments.length > 0
+                ? effectiveSegments.map((s) => ({
                       startMs: s.startMs,
                       endMs: s.endMs,
                       durationSeconds: s.durationSeconds,
                   }))
                 : undefined,
-        [isDirectMode, localAnalysis, localAnalysisKey, sourceVideo?.storageKey],
+        [effectiveSegments, hasFreshAnalysis, isDirectMode],
     );
 
     const inputPayload: ViralCloneInput | null = useMemo(() => {
@@ -557,7 +659,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             pauseAtCheckpoints: isDirectMode ? false : pauseAtCheckpoints,
             imageQuality,
             imageResolution,
-            maxShotDurationSeconds: DEFAULT_MAX_SHOT_DURATION_SECONDS,
+            maxShotDurationSeconds: billingPolicy.maxDurationSeconds,
             cloneMode: effectiveCloneMode,
             estimatedSegments,
             autoRoute: routePreference === "auto",
@@ -565,6 +667,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
     }, [
         aspectRatio,
         audioStrategy,
+        billingPolicy.maxDurationSeconds,
         characterPhotos,
         effectiveCloneMode,
         effectiveImageModel,
@@ -602,6 +705,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
               audioStrategy: inputPayload.audioStrategy,
               imageQuality: inputPayload.imageQuality,
               imageResolution: inputPayload.imageResolution,
+              maxShotDurationSeconds: inputPayload.maxShotDurationSeconds,
               cloneMode: inputPayload.cloneMode,
               estimatedSegments: inputPayload.estimatedSegments,
           })
@@ -807,6 +911,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         setNotes("");
         setAudioStrategy("native");
         setRoutePreference("auto");
+        setSegmentStrategy("auto");
         setPauseAtCheckpoints(false);
         setError("");
         await clearViralCloneDraft(userId, toolKey);
@@ -910,6 +1015,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                         ? prev.cloneMode
                         : "auto",
             );
+            setSegmentStrategy("auto");
             setPauseAtCheckpoints(prev.pauseAtCheckpoints);
         } catch (reason) {
             setError((reason as Error).message);
@@ -929,14 +1035,18 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         try {
             let finalInput = inputPayload;
             if (inputPayload.cloneMode !== "direct" && settings) {
+                const useFreshSegments = hasFreshAnalysis && effectiveSegments.length > 0;
                 const prepared = await prepareViralCloneBreakdownInBrowser({
                     sourceVideoKey: inputPayload.sourceVideoKey,
                     maxDurationSeconds: settings.maxDurationSeconds,
                     maxShots: settings.maxShots,
-                    maxShotDurationSeconds: DEFAULT_MAX_SHOT_DURATION_SECONDS,
+                    maxShotDurationSeconds: billingPolicy.maxDurationSeconds,
+                    minShotDurationSeconds: billingPolicy.minDurationSeconds,
+                    packForFixedBilling: billingPolicy.shouldPackByBilling,
                     // 直接依据本地模型能力判定是否裁剪 R2V 切片，避免报价防抖竞态漏切。
-                    includeClips: videoSupportsReference,
-                    precomputed: localAnalysisKey === inputPayload.sourceVideoKey ? localAnalysis : null,
+                    includeClips: billingPolicy.supportsReferenceToVideo,
+                    precomputed: useFreshSegments ? localAnalysis : null,
+                    segmentsOverride: useFreshSegments ? effectiveSegments : null,
                     onProgress: (msg) => setBreakdownProgress(msg),
                 });
                 finalInput = {
@@ -1136,6 +1246,16 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                             </span>
                                         )}
                                     </div>
+                                    {isBillingPacked && (
+                                        <p className="rounded-lg bg-[var(--studio-primary-soft)] px-3 py-1.5 text-xs text-[var(--studio-action)]">
+                                            按条计费（单条上限 {billingPolicy.maxDurationSeconds}s），已将 {rawCutCount} 个转场智能合并为 {effectiveSegments.length} 段省费
+                                        </p>
+                                    )}
+                                    {!isDirectMode && hasFreshAnalysis && hasOversizedSegment && (
+                                        <p className="rounded-lg border border-[var(--studio-line-strong)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs text-[var(--studio-muted)]">
+                                            存在单段时长超出当前模型上限（{billingPolicy.maxDurationSeconds}s）的片段，建议裁剪原视频或切换更长时长的视频模型。
+                                        </p>
+                                    )}
                                     {overDurationLimit && (
                                         <div className="space-y-2 rounded-lg border border-[var(--studio-action)] bg-[var(--studio-primary-soft)] p-3 text-xs">
                                             <p className="font-medium text-[var(--studio-action)]">
@@ -1431,6 +1551,30 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                         ))}
                                     </div>
                                     {!isDirectMode && (
+                                        <div className="space-y-1.5">
+                                            <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--studio-muted)]">
+                                                <span>分段策略</span>
+                                                <span>
+                                                    {BILLING_UNIT_LABELS[billingPolicy.billingUnit] || "计费待同步"} · 单段上限 {billingPolicy.maxDurationSeconds}s
+                                                </span>
+                                            </div>
+                                            <div className="grid grid-cols-2 gap-1 rounded-lg bg-[var(--studio-surface-raised)] p-1" role="group" aria-label="分段策略">
+                                                {SEGMENT_STRATEGY_OPTIONS.map((opt) => (
+                                                    <button
+                                                        key={opt.value}
+                                                        type="button"
+                                                        title={opt.hint}
+                                                        aria-pressed={segmentStrategy === opt.value}
+                                                        onClick={() => setSegmentStrategy(opt.value)}
+                                                        className="cursor-pointer rounded-md py-1 text-xs! aria-pressed:bg-[var(--studio-panel)] aria-pressed:font-medium aria-pressed:text-[var(--studio-action)]!"
+                                                    >
+                                                        {opt.label}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+                                    {!isDirectMode && (
                                         <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--studio-title)]">
                                             <input
                                                 type="checkbox"
@@ -1452,11 +1596,11 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                                 placeholder="选择视频模型"
                                                 onChange={(nextModel) => {
                                                     setVideoModel(nextModel);
-                                                    const caps =
-                                                        config.modelCapabilities.find((item) => item.model === nextModel)?.capabilities || [];
-                                                    const nextMode: VideoGenerationMode = caps.includes("reference-to-video")
-                                                        ? "reference-to-video"
-                                                        : "image-to-video";
+                                                    const nextMode: VideoGenerationMode = resolveVideoModelBillingPolicy(
+                                                        config,
+                                                        nextModel,
+                                                        segmentStrategy,
+                                                    ).preferredMode;
                                                     const patch = reconcileVideoSettingsForModel(
                                                         { ...config, vquality: resolution as VideoResolution },
                                                         nextModel,
@@ -1520,7 +1664,9 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                 <p className="text-xs text-[var(--studio-muted)]">
                                     {isDirectMode
                                         ? "直出复刻（1 镜整段直发 · 全能参考）"
-                                        : `首帧精控 · 真实切分 ${quote.data.estimatedShots} 镜 · 优先轨：${quote.data.videoMode === "reference-to-video" ? "全能参考" : "首帧图生视频"}`}
+                                        : isBillingPacked
+                                            ? `首帧精控 · 智能合并 ${quote.data.estimatedShots} 段（原 ${rawCutCount} 镜） · 优先轨：${quote.data.videoMode === "reference-to-video" ? "全能参考" : "首帧图生视频"}`
+                                            : `首帧精控 · 真实切分 ${quote.data.estimatedShots} 镜 · 优先轨：${quote.data.videoMode === "reference-to-video" ? "全能参考" : "首帧图生视频"}`}
                                     {quote.data.analysisTokenBilled
                                         ? ` · 首帧与视频参考约 ${quote.data.totalCredits} 积分（拆解按 Token 另计）`
                                         : ` · 参考总积分约 ${quote.data.totalCredits}`}

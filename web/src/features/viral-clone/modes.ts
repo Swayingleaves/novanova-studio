@@ -48,8 +48,13 @@ export function defaultCloneModeForTool(toolKey: ViralCloneKey): CloneMode {
 }
 
 export const DEFAULT_MAX_SHOT_DURATION_SECONDS = 15;
-export const MAX_SHOT_DURATION_OPTIONS = [5, 10, 15, 30, 45] as const;
-export type MaxShotDurationSeconds = (typeof MAX_SHOT_DURATION_OPTIONS)[number];
+
+export type SegmentStrategy = "auto" | "cut";
+
+export const SEGMENT_STRATEGY_OPTIONS: Array<{ value: SegmentStrategy; label: string; hint: string }> = [
+    { value: "auto", label: "智能按计费优化（推荐）", hint: "按条计费时自动合并相邻短镜省费，按秒/Token 计费保持逐镜精细拆解" },
+    { value: "cut", label: "按转场精细逐镜（画质优先）", hint: "保留原视频真实转场切点，逐镜独立生成" },
+];
 
 export const AUDIO_STRATEGY_OPTIONS: Array<{ value: AudioStrategy; label: string; hint: string }> = [
     { value: "native", label: "模型原生配音", hint: "由视频模型按台词与氛围生成声音" },
