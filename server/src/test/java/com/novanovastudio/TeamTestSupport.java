@@ -50,6 +50,8 @@ public final class TeamTestSupport {
     public static StorageBillingService storageBilling() {
         StorageBillingService service = mock(StorageBillingService.class, org.mockito.Mockito.withSettings().strictness(org.mockito.quality.Strictness.LENIENT));
         when(service.requireWritable(anyLong())).thenReturn(Mono.empty());
+        when(service.requireAccountWritable(anyLong())).thenReturn(Mono.empty());
+        when(service.hasStorageAvailable(anyLong())).thenReturn(Mono.just(true));
         when(service.registerObject(any(), anyString(), anyLong())).thenReturn(Mono.empty());
         when(service.requireObjectAvailable(anyLong(), anyString(), anyString())).thenReturn(Mono.empty());
         when(service.storeObject(any(), anyString(), anyLong(), any())).thenAnswer(invocation -> Mono.fromCallable(invocation.getArgument(3)));

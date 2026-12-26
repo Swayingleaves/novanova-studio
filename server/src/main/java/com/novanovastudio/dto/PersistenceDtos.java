@@ -855,17 +855,24 @@ public final class PersistenceDtos {
      * @param objectStorage ObjectStorageFile 对象存储信息
      * @param sourceUrl String 上游返回的原始链接，base64或二进制结果时为null
      * @param expiresAt String 预签名地址到期时间，公开地址或远程链接为空
+     * @param temporaryStorage Boolean 是否为未转存云存储的临时链接，已存云存储时为null
+     * @param storageQuotaExceeded Boolean 是否因云存储空间不足跳过云端保存，其他情况为null
      */
-    public record UploadedMediaResponse(String storageKey, String url, Long bytes, String mimeType, Integer width, Integer height, Integer durationMs, ObjectStorageFile objectStorage, String sourceUrl, String expiresAt) {
+    public record UploadedMediaResponse(String storageKey, String url, Long bytes, String mimeType, Integer width, Integer height, Integer durationMs, ObjectStorageFile objectStorage, String sourceUrl, String expiresAt, Boolean temporaryStorage, Boolean storageQuotaExceeded) {
 
         /** 保持旧调用方只传入8个参数，base64或二进制结果没有原始第三方链接。 */
         public UploadedMediaResponse(String storageKey, String url, Long bytes, String mimeType, Integer width, Integer height, Integer durationMs, ObjectStorageFile objectStorage) {
-            this(storageKey, url, bytes, mimeType, width, height, durationMs, objectStorage, null, null);
+            this(storageKey, url, bytes, mimeType, width, height, durationMs, objectStorage, null, null, null, null);
         }
 
         /** 保持旧调用方只传入9个参数，兼容没有预签名到期时间的远程媒体。 */
         public UploadedMediaResponse(String storageKey, String url, Long bytes, String mimeType, Integer width, Integer height, Integer durationMs, ObjectStorageFile objectStorage, String sourceUrl) {
-            this(storageKey, url, bytes, mimeType, width, height, durationMs, objectStorage, sourceUrl, null);
+            this(storageKey, url, bytes, mimeType, width, height, durationMs, objectStorage, sourceUrl, null, null, null);
+        }
+
+        /** 保持旧调用方只传入10个参数，兼容未携带临时链接标记的响应。 */
+        public UploadedMediaResponse(String storageKey, String url, Long bytes, String mimeType, Integer width, Integer height, Integer durationMs, ObjectStorageFile objectStorage, String sourceUrl, String expiresAt) {
+            this(storageKey, url, bytes, mimeType, width, height, durationMs, objectStorage, sourceUrl, expiresAt, null, null);
         }
     }
 

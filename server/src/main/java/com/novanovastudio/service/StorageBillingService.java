@@ -56,16 +56,48 @@ public class StorageBillingService {
      * @return 检查完成信号
      */
     public Mono<Void> requireWritable(long userId) {
+        return requireWritable(userId, 1L);
+    }
+
+    /**
+     * 仅检查账号欠费与团队成员状态，不检查云存储剩余容量，供 AI 生成任务准入使用。
+     *
+     * @param userId 文件所属用户
+     * @return 检查完成信号
+     */
+    public Mono<Void> requireAccountWritable(long userId) {
         return Mono.deferContextual(context -> {
-        if (context.getOrDefault(TeamScope.IN_FLIGHT_KEY, false)) return Mono.empty();
-        return TeamScope.current().flatMap(scope -> repository.hasDebt(userId, scope.teamId()).flatMap(debt -> {
-            if (debt) return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "存在未支付的存储账单，请补足对应钱包积分后重试"));
-            if (scope.teamId() == 0) return Mono.empty();
-            return teamRepository.findMembership(scope.teamId(), userId)
-                    .filter(member -> member.getBooleanValue("enabled") && "active".equals(member.getString("memberStatus")))
-                    .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED, "团队或成员已停用，不能新增文件"))).then();
-        })).then(capacityServiceProvider.getObject().requireAvailable(userId));
+            if (context.getOrDefault(TeamScope.IN_FLIGHT_KEY, false)) return Mono.empty();
+            return TeamScope.current().flatMap(scope -> repository.hasDebt(userId, scope.teamId()).flatMap(debt -> {
+                if (debt) return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "存在未支付的存储账单，请补足对应钱包积分后重试"));
+                if (scope.teamId() == 0) return Mono.empty();
+                return teamRepository.findMembership(scope.teamId(), userId)
+                        .filter(member -> member.getBooleanValue("enabled") && "active".equals(member.getString("memberStatus")))
+                        .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED, "团队或成员已停用，不能新增文件"))).then();
+            }));
         });
+    }
+
+    /**
+     * 判断用户云存储是否仍有可用空间，供 AI 生成结果决定是否尝试上传对象存储。
+     *
+     * @param userId 文件所属用户
+     * @return 是否有可用空间
+     */
+    public Mono<Boolean> hasStorageAvailable(long userId) {
+        return Mono.defer(() -> capacityServiceProvider.getObject().hasAvailable(userId, 1L));
+    }
+
+    /**
+     * 上传和会产生文件的生成任务开始前拒绝欠费、已移除成员或剩余空间不足的用户。
+     *
+     * @param userId 文件所属用户
+     * @param minimumBytes 至少需要可用的字节数
+     * @return 检查完成信号
+     */
+    public Mono<Void> requireWritable(long userId, long minimumBytes) {
+        return requireAccountWritable(userId)
+                .then(Mono.defer(() -> capacityServiceProvider.getObject().requireAvailable(userId, minimumBytes)));
     }
 
     /**

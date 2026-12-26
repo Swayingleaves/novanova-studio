@@ -2,7 +2,7 @@
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { App, Button, Image, Modal } from "antd";
+import { App, Button, Image, Modal, Tag, Tooltip } from "antd";
 import { Cloud, Copy, Download, Link2, PanelRightClose, PanelRightOpen } from "lucide-react";
 import { cloneElement, useId, useRef, useState, type CSSProperties, type ReactElement } from "react";
 
@@ -14,6 +14,7 @@ import { ShareResultButton } from "@/features/shared-work/components/share-resul
 import { WatermarkBadge } from "@/features/watermark/components/watermark-badge";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
+import { isTemporaryMediaItem } from "@/features/storage/storage-quota-notice";
 
 /** 详情弹窗左侧展示的媒体信息 */
 export type ResultDetailMedia = {
@@ -174,6 +175,13 @@ export function ResultDetailDialog({ detail, onClose }: { detail: ResultDetail |
                             {hasBytes ? <span>{formatBytes(media.bytes!)}</span> : null}
                             {hasDuration ? <span>{formatDuration(media.durationMs!)}</span> : null}
                             {media.mimeType ? <span>{media.mimeType}</span> : null}
+                            {!media.ossUrl && isTemporaryMediaItem({ url: media.url }) ? (
+                                <Tooltip title={translate("storage.temporaryLinkTooltip")}>
+                                    <Tag className="m-0! text-[10px]!" color="warning">
+                                        {translate("storage.temporaryLinkBadge")}
+                                    </Tag>
+                                </Tooltip>
+                            ) : null}
                         </div>
                         <div className="flex items-center gap-1.5">
                             <ShareResultButton mediaId={media.id} storageKey={media.storageKey} />

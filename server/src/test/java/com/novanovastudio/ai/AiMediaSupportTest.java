@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.common.StorageQuotaException;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.PersistenceDtos;
@@ -164,6 +165,72 @@ class AiMediaSupportTest {
         Assertions.assertEquals(sourceUrl, response.sourceUrl());
         Assertions.assertNotNull(temporaryFile.get());
         Assertions.assertFalse(Files.exists(temporaryFile.get()));
+    }
+
+    /**
+     * 验证云存储剩余空间不足时清理临时文件并回退登记标记为临时外链的原始地址，不使生成任务失败。
+     */
+    @Test
+    void shouldFallbackToTemporaryUrlAndCleanTempFileWhenStorageQuotaExceeded() {
+        String sourceUrl = "https://provider.example/quota-full.mp4";
+        AtomicReference<Path> temporaryFile = new AtomicReference<>();
+        when(persistenceService.hasStorageAvailable(1L)).thenReturn(Mono.just(true));
+        when(aiHttpClient.downloadRemoteMediaToFile(eq(sourceUrl), eq("video/mp4"), any(Path.class), anyLong()))
+                .thenAnswer(invocation -> {
+                    Path target = invocation.getArgument(2);
+                    temporaryFile.set(target);
+                    return Mono.just(new AiHttpClient.RemoteMediaFile(3L, "video/mp4"));
+                });
+        when(persistenceService.storeGeneratedMediaFileForUser(eq(1L), eq(AiTaskTypes.VIDEO), eq("generated.mp4"), eq("video/mp4"),
+                any(Path.class), isNull(), isNull(), eq(5000), eq(sourceUrl)))
+                .thenReturn(Mono.error(new StorageQuotaException("云存储剩余空间不足以保存该文件，请删除文件或购买永久扩容套餐")));
+        when(persistenceService.registerRemoteMediaForUser(eq(1L), any(PersistenceDtos.RegisterRemoteMediaRequest.class)))
+                .thenReturn(Mono.just(new PersistenceDtos.UploadedMediaResponse("video:temp", sourceUrl, 0L, "video/mp4",
+                        null, null, 5000, null, sourceUrl, null, Boolean.TRUE, Boolean.TRUE)));
+
+        PersistenceDtos.UploadedMediaResponse response = service.storeGeneratedMediaUrl(
+                1L, AiTaskTypes.VIDEO, sourceUrl, "video/mp4", null, null, 5000).block();
+
+        Assertions.assertNotNull(response);
+        Assertions.assertEquals(sourceUrl, response.url());
+        Assertions.assertEquals(sourceUrl, response.sourceUrl());
+        Assertions.assertEquals(Boolean.TRUE, response.temporaryStorage());
+        Assertions.assertEquals(Boolean.TRUE, response.storageQuotaExceeded());
+        Assertions.assertNotNull(temporaryFile.get());
+        Assertions.assertFalse(Files.exists(temporaryFile.get()));
+        org.mockito.ArgumentCaptor<PersistenceDtos.RegisterRemoteMediaRequest> captor =
+                org.mockito.ArgumentCaptor.forClass(PersistenceDtos.RegisterRemoteMediaRequest.class);
+        verify(persistenceService).registerRemoteMediaForUser(eq(1L), captor.capture());
+        Assertions.assertNotNull(captor.getValue().metadata());
+        Assertions.assertTrue(captor.getValue().metadata().getBooleanValue("temporaryStorage"));
+        Assertions.assertTrue(captor.getValue().metadata().getBooleanValue("storageQuotaExceeded"));
+    }
+
+    /**
+     * 验证云存储空间已满时跳过上游下载和上传，直接登记临时链接并标记配额超限。
+     */
+    @Test
+    void shouldSkipDownloadAndReturnTemporaryUrlWhenStorageAlreadyFull() {
+        String sourceUrl = "https://provider.example/already-full.mp4";
+        when(persistenceService.hasStorageAvailable(1L)).thenReturn(Mono.just(false));
+        when(persistenceService.registerRemoteMediaForUser(eq(1L), any(PersistenceDtos.RegisterRemoteMediaRequest.class)))
+                .thenReturn(Mono.just(new PersistenceDtos.UploadedMediaResponse("video:temp-full", sourceUrl, 0L, "video/mp4",
+                        null, null, 6000, null, sourceUrl, null, Boolean.TRUE, Boolean.TRUE)));
+
+        PersistenceDtos.UploadedMediaResponse response = service.storeGeneratedMediaUrl(
+                1L, AiTaskTypes.VIDEO, sourceUrl, "video/mp4", null, null, 6000).block();
+
+        Assertions.assertNotNull(response);
+        Assertions.assertEquals(sourceUrl, response.url());
+        Assertions.assertEquals(Boolean.TRUE, response.temporaryStorage());
+        Assertions.assertEquals(Boolean.TRUE, response.storageQuotaExceeded());
+        verify(aiHttpClient, never()).downloadRemoteMediaToFile(anyString(), anyString(), any(Path.class), anyLong());
+        org.mockito.ArgumentCaptor<PersistenceDtos.RegisterRemoteMediaRequest> captor =
+                org.mockito.ArgumentCaptor.forClass(PersistenceDtos.RegisterRemoteMediaRequest.class);
+        verify(persistenceService).registerRemoteMediaForUser(eq(1L), captor.capture());
+        Assertions.assertNotNull(captor.getValue().metadata());
+        Assertions.assertTrue(captor.getValue().metadata().getBooleanValue("temporaryStorage"));
+        Assertions.assertTrue(captor.getValue().metadata().getBooleanValue("storageQuotaExceeded"));
     }
 
     /**

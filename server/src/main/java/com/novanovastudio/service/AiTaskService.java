@@ -897,7 +897,7 @@ public class AiTaskService {
                 })
                 : Mono.empty();
         // 校验视频请求后再解析风格，避免无效视频请求创建无关的优化任务。
-        return (TYPE_TEXT.equals(normalizedRequest.taskType()) ? Mono.<Void>empty() : persistenceService.requireStorageWritable(userId)).then(videoPreflight).then(Mono.defer(() -> prepareStyledRequest(userId, normalizedRequest))).flatMap(preparedRequest -> Mono.deferContextual(context -> {
+        return requireTaskStorageWritable(userId, normalizedRequest.taskType()).then(videoPreflight).then(Mono.defer(() -> prepareStyledRequest(userId, normalizedRequest))).flatMap(preparedRequest -> Mono.deferContextual(context -> {
             validateTaskType(preparedRequest.taskType());
             validateGenerationSource(preparedRequest.taskType(), preparedRequest.generationSource());
             return resolveModel(preparedRequest.taskType(), preparedRequest.model()).flatMap(resolvedModel ->
@@ -1402,7 +1402,7 @@ public class AiTaskService {
                                                                 : TYPE_TEXT.equals(task.getTaskType())
                                                                         ? requireTextTaskPositiveBalance(task.getUserId(), request, resolvedModel)
                                                                         : Mono.empty();
-                                                        return (TYPE_TEXT.equals(task.getTaskType()) ? Mono.<Void>empty() : persistenceService.requireStorageWritable(task.getUserId())).then(executionPreflight).then(Mono.defer(() -> {
+                                                        return requireTaskStorageWritable(task.getUserId(), task.getTaskType()).then(executionPreflight).then(Mono.defer(() -> {
                                                         // 自定义模型任务直接使用自定义适配器，不经过适配器注册表。
                                                         AiProviderAdapter adapter = resolvedModel.isCustomModel()
                                                                 ? customProviderAdapter
@@ -1471,6 +1471,20 @@ public class AiTaskService {
             return updateTaskState(taskId, STATUS_FAILED, 100, SystemMessage.fromThrowable(exception),
                     toJson(AiErrorSupport.errorData(error)));
         });
+    }
+
+    /**
+     * 按任务类型校验 AI 任务账号准入；文本任务不产出媒体文件，其余媒体任务在云存储已满时仍允许生成并回显临时链接。
+     *
+     * @param userId Long 任务所属用户ID
+     * @param taskType String 任务类型
+     * @return Mono<Void> 校验完成信号
+     */
+    private Mono<Void> requireTaskStorageWritable(Long userId, String taskType) {
+        if (TYPE_TEXT.equals(taskType)) {
+            return Mono.empty();
+        }
+        return persistenceService.requireTaskStorageEligible(userId);
     }
 
     /**

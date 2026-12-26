@@ -134,7 +134,7 @@ class AiTaskServiceTest {
     @BeforeEach
     void setUp() {
         executionOrder = new ArrayList<>();
-        when(persistenceService.requireStorageWritable(org.mockito.ArgumentMatchers.anyLong())).thenReturn(Mono.empty());
+        when(persistenceService.requireTaskStorageEligible(org.mockito.ArgumentMatchers.anyLong())).thenReturn(Mono.empty());
         service = new AiTaskService(com.novanovastudio.TeamTestSupport.taskScope(), repository, currentUserProvider, properties, persistenceService, channelModelConfigService, null, mediaAccessService, eventPublisher, taskQueue, modelTaskExecutionDispatcher, orchestrator, adapterRegistry, customProviderAdapter, creditService, transactionalOperator);
         org.mockito.Mockito.lenient().when(mediaAccessService.signJson(any(), any())).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
 
@@ -925,6 +925,23 @@ class AiTaskServiceTest {
         Assertions.assertFalse(unpricedRefProfile.supportsReferenceToVideo());
         Assertions.assertTrue(unpricedRefProfile.supportsImageToVideo());
         Assertions.assertEquals("768p", unpricedRefProfile.resolvedResolution());
+    }
+
+    /**
+     * 验证视频任务创建前仅校验账号准入（requireTaskStorageEligible），不因云存储容量满硬拦截。
+     */
+    @Test
+    void shouldCheckAccountEligibilityInsteadOfStorageCapacityWhenCreatingVideoTask() {
+        AiTaskDtos.CreateAiTaskRequest request = new AiTaskDtos.CreateAiTaskRequest(
+                AiTaskTypes.VIDEO, "海浪拍打礁石", "channel-1::model-1",
+                Map.of("seconds", 5, "resolution", "720p"), List.of(), List.of(), AiTaskSources.VIDEO_PAGE);
+
+        AiTaskDtos.AiGenerationTaskResponse response = service.createTask(request).block();
+
+        Assertions.assertNotNull(response);
+        verify(persistenceService).requireTaskStorageEligible(7L);
+        verify(persistenceService, never()).requireStorageWritable(anyLong());
+        verify(persistenceService, never()).requireStorageWritable(anyLong(), anyLong());
     }
 
 }

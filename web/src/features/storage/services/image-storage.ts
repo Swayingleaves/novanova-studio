@@ -8,6 +8,7 @@ import { readImageMeta } from "@/features/generation/lib/image-utils";
 import { downloadServerMedia, getServerMediaInfo, registerRemoteMedia, uploadServerMedia } from "@/services/api/server-media";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
 import { mergeMediaStorageInfo } from "./media-storage-info";
+import { resolveMediaUrl, writeCachedMediaUrl } from "./file-storage";
 
 export type UploadedImage = {
     url: string;
@@ -28,25 +29,6 @@ type ReusableImage = {
     mimeType?: string;
     objectStorage?: ObjectStorageFile;
 };
-
-const resolvedUrls = new Map<string, { url: string; expiresAt?: number }>();
-
-/** 预签名地址提前一分钟视为过期，避免页面拿到即将失效的地址。 */
-const URL_REUSE_MARGIN_MS = 60_000;
-
-function readCachedUrl(storageKey: string) {
-    const cached = resolvedUrls.get(storageKey);
-    if (!cached) return "";
-    if (cached.expiresAt && cached.expiresAt - URL_REUSE_MARGIN_MS <= Date.now()) {
-        resolvedUrls.delete(storageKey);
-        return "";
-    }
-    return cached.url;
-}
-
-function writeCachedUrl(storageKey: string, url: string, expiresAt?: string) {
-    resolvedUrls.set(storageKey, { url, expiresAt: expiresAt ? Date.parse(expiresAt) : undefined });
-}
 
 export async function uploadImage(input: string | Blob, options?: { compress?: boolean }): Promise<UploadedImage> {
     if (typeof input === "string" && /^https?:\/\//i.test(input)) {
@@ -72,7 +54,7 @@ export async function uploadImage(input: string | Blob, options?: { compress?: b
         },
         input instanceof File ? input.name : "image.png",
     );
-    writeCachedUrl(media.storageKey, media.url, media.expiresAt);
+    writeCachedMediaUrl(media.storageKey, media.url, media.expiresAt);
     return { url: media.url, storageKey: media.storageKey, width: media.width || meta.width, height: media.height || meta.height, bytes: media.bytes || blob.size, mimeType: media.mimeType || blob.type || meta.mimeType, objectStorage: media.objectStorage };
 }
 
@@ -95,26 +77,14 @@ export async function reuseOrUploadImage(input: ReusableImage): Promise<Uploaded
 }
 
 export async function resolveImageUrl(storageKey?: string, fallback = "", forceRefresh = false) {
-    if (!storageKey) return fallback;
-    if (!forceRefresh) {
-        const cached = readCachedUrl(storageKey);
-        if (cached) return cached;
-    }
-    try {
-        const media = await getServerMediaInfo(storageKey);
-        if (!media.url) return fallback;
-        writeCachedUrl(storageKey, media.url, media.expiresAt);
-        return media.url;
-    } catch {
-        return fallback;
-    }
+    return resolveMediaUrl(storageKey, fallback, forceRefresh);
 }
 
 export async function resolveImageStorageInfo(storageKey?: string, fallbackUrl = "", fallbackObjectStorage?: ObjectStorageFile) {
     if (!storageKey) return mergeMediaStorageInfo(fallbackUrl, fallbackObjectStorage);
     try {
         const media = await getServerMediaInfo(storageKey);
-        if (media.url) writeCachedUrl(storageKey, media.url, media.expiresAt);
+        if (media.url) writeCachedMediaUrl(storageKey, media.url, media.expiresAt);
         return mergeMediaStorageInfo(fallbackUrl, fallbackObjectStorage, media);
     } catch {
         return mergeMediaStorageInfo(fallbackUrl, fallbackObjectStorage);
@@ -131,7 +101,7 @@ export async function setImageBlob(storageKey: string, blob: Blob) {
     const meta = await readImageMeta(localUrl);
     URL.revokeObjectURL(localUrl);
     const media = await uploadServerMedia(blob, { kind: "image", storageKey, mimeType: blob.type || meta.mimeType, width: meta.width, height: meta.height }, "image.png");
-    writeCachedUrl(storageKey, media.url, media.expiresAt);
+    writeCachedMediaUrl(storageKey, media.url, media.expiresAt);
     return media.url;
 }
 

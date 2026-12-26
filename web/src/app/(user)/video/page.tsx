@@ -53,6 +53,7 @@ import { PromptSelectDialog } from "@/features/prompts/components/prompt-select-
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useConfigStore, useEffectiveConfig, type AiConfig, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 import { resolveMediaStorageInfo, resolveMediaUrl, uploadMediaFile } from "@/features/storage/services/file-storage";
+import { isTemporaryMediaItem } from "@/features/storage/storage-quota-notice";
 import { downloadMedia } from "@/features/storage/services/media-download";
 import { createMediaDownloadFileName } from "@/features/storage/services/media-download-name";
 import { resolveImageUrl, uploadImage } from "@/features/storage/services/image-storage";
@@ -3753,10 +3754,10 @@ function ResultCard({
     const preview = useMediaFallback(displaySrc);
     useEffect(() => {
         const storageKey = video.storageKey.trim();
-        if (!storageKey || !cover.ready || cover.src || coverCreationAttempted.current === storageKey) return;
+        if (!storageKey || !video.objectStorage?.url || !cover.ready || cover.src || coverCreationAttempted.current === storageKey) return;
         coverCreationAttempted.current = storageKey;
         void createAndSaveVideoListCover(storageKey);
-    }, [cover.ready, cover.src, video.storageKey]);
+    }, [cover.ready, cover.src, video.objectStorage?.url, video.storageKey]);
     /** 地址失效时先续签一次，续签后仍未恢复则展示占位图。 */
     const handlePreviewError = () => {
         media.onError();
@@ -3815,8 +3816,14 @@ function ResultCard({
                     {hasBytes ? <span>{formatBytes(video.bytes)}</span> : null}
                     {hasDuration ? <span>{formatDuration(video.durationMs)}</span> : null}
                     {video.objectStorage?.url ? (
-                        <Tag className="!m-0 !text-[10px]" color="blue">
+                        <Tag className="m-0! text-[10px]!" color="blue">
                             {translate("video.cloudStorage")}</Tag>
+                    ) : isTemporaryMediaItem({ url: video.url, objectStorage: video.objectStorage }) ? (
+                        <Tooltip title={translate("storage.temporaryLinkTooltip")}>
+                            <Tag className="m-0! text-[10px]!" color="warning">
+                                {translate("storage.temporaryLinkBadge")}
+                            </Tag>
+                        </Tooltip>
                     ) : null}
                 </div>
                 <div className="flex gap-1">

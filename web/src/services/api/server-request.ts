@@ -60,6 +60,15 @@ export function serverUpload<T = string>(path: string, formData: FormData) {
     return serverFetch<T>(path, { method: "POST", body: formData });
 }
 
+const READ_ONLY_MEDIA_PATH_PATTERN = /^\/media\/(?:getMediaInfo|getDownloadUrl|batch[A-Za-z]*Access|downloadMedia)(?:[/?#]|$)/;
+
+/** 判断接口调用是否可能变更存储空间占用，避免只读媒体查询触发容量刷新风暴。 */
+export function shouldNotifyStorageCapacityChange(method: string | undefined, path: string): boolean {
+    if (method !== "POST") return false;
+    if (!/^\/(?:media|script\/source|storage|sharedWork)\//.test(path)) return false;
+    return !READ_ONLY_MEDIA_PATH_PATTERN.test(path);
+}
+
 export async function serverFetch<T>(path: string, init: RequestInit, options: ServerRequestOptions & { allowEmpty?: boolean } = {}) {
     const creditPromptScope = useInsufficientCreditsStore.getState().scope;
     const response = await requestServer(path, init, options);
@@ -75,7 +84,7 @@ export async function serverFetch<T>(path: string, init: RequestInit, options: S
     if (payload.code !== 0) {
         throw new ServerApiError(payload.msg || translate("common.serverRequestFailed_5ed90b"), response.status, payload.code, response.headers.get("X-System-Message-Key"));
     }
-    if (init.method === "POST" && /^\/(media|script\/source|storage|sharedWork)\//.test(path)) notifyStorageCapacityChanged();
+    if (shouldNotifyStorageCapacityChange(init.method, path)) notifyStorageCapacityChanged();
     return payload.data;
 }
 

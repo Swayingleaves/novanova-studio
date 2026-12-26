@@ -6,6 +6,7 @@ import { listAiTasks, subscribeAiTaskEvents, type ServerAiTask } from "@/service
 import { getCurrentUserInfo } from "@/services/api/server-auth";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { notifyStorageCapacityChanged } from "@/features/storage/capacity-events";
+import { notifyTemporaryStorageTaskResult } from "@/features/storage/storage-quota-notice";
 import { handleCompletedAiTask } from "../lib/task-completion-notification";
 
 type AiTaskStore = {
@@ -29,6 +30,7 @@ export const useAiTaskStore = create<AiTaskStore>()((set, get) => ({
         const unsubscribe = subscribeAiTaskEvents((task) => {
             if (["completed", "success", "failed", "canceled"].includes(task.status)) notifyStorageCapacityChanged();
             handleCompletedAiTask(task, get().tasks[task.id]?.status);
+            if (task.status === "success") notifyTemporaryStorageTaskResult(task);
             set((state) => ({ tasks: { ...state.tasks, [task.id]: task } }));
             if (task.status === "pending" || task.status === "failed" || task.status === "canceled") {
                 // 任务创建扣费及失败退款完成后，同步左侧栏展示的可用积分。

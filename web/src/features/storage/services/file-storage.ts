@@ -3,18 +3,27 @@
 import { nanoid } from "nanoid";
 
 import { captureVideoFirstFrameJpeg } from "@/features/media/browser-media";
-import { downloadServerMedia, getServerMediaInfo, registerRemoteMedia, uploadServerMedia } from "@/services/api/server-media";
+import { batchGetServerMediaAccess, downloadServerMedia, getServerMediaInfo, registerRemoteMedia, uploadServerMedia } from "@/services/api/server-media";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
 import { mergeMediaStorageInfo } from "./media-storage-info";
 
 export type UploadedFile = { url: string; sourceUrl?: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number; objectStorage?: ObjectStorageFile };
 
-const resolvedUrls = new Map<string, { url: string; expiresAt?: number }>();
+const resolvedUrls = new Map<string, { url: string; expiresAt?: number; cachedAt: number }>();
+const inflightResolutions = new Map<string, Promise<string>>();
+const pendingBatchKeys = new Set<string>();
+const pendingBatchWaiters = new Map<string, Array<(url: string) => void>>();
+let batchScheduled = false;
+
+/** 服务端 /media/batchAccess 单次最多支持 200 个存储键。 */
+const BATCH_ACCESS_CHUNK_SIZE = 200;
 
 /** 预签名地址提前一分钟视为过期，避免页面拿到即将失效的地址。 */
 const URL_REUSE_MARGIN_MS = 60_000;
 
-function readCachedUrl(storageKey: string) {
+/** 读取未过期的媒体签名地址缓存。 */
+export function readCachedMediaUrl(storageKey?: string) {
+    if (!storageKey) return "";
     const cached = resolvedUrls.get(storageKey);
     if (!cached) return "";
     if (cached.expiresAt && cached.expiresAt - URL_REUSE_MARGIN_MS <= Date.now()) {
@@ -24,8 +33,68 @@ function readCachedUrl(storageKey: string) {
     return cached.url;
 }
 
-function writeCachedUrl(storageKey: string, url: string, expiresAt?: string) {
-    resolvedUrls.set(storageKey, { url, expiresAt: expiresAt ? Date.parse(expiresAt) : undefined });
+/** 判断媒体地址是否在近期刚签发过，用于区分瞬时网络抖动与签名过期。 */
+export function isMediaUrlRecentlyCached(storageKey?: string, maxAgeMs = 30_000) {
+    if (!storageKey || !readCachedMediaUrl(storageKey)) return false;
+    const cached = resolvedUrls.get(storageKey);
+    return Boolean(cached && Date.now() - cached.cachedAt <= maxAgeMs);
+}
+
+/** 写入媒体签名地址缓存，供图片与视频/音频解析共享。 */
+export function writeCachedMediaUrl(storageKey: string, url: string, expiresAt?: string) {
+    if (!storageKey || !url) return;
+    resolvedUrls.set(storageKey, { url, expiresAt: expiresAt ? Date.parse(expiresAt) : undefined, cachedAt: Date.now() });
+}
+
+function flushMediaAccessBatch() {
+    batchScheduled = false;
+    const keys = [...pendingBatchKeys];
+    pendingBatchKeys.clear();
+    if (!keys.length) return;
+    const chunks: string[][] = [];
+    for (let index = 0; index < keys.length; index += BATCH_ACCESS_CHUNK_SIZE) {
+        chunks.push(keys.slice(index, index + BATCH_ACCESS_CHUNK_SIZE));
+    }
+    void Promise.all(
+        chunks.map(async (chunk) => {
+            const urlByKey = new Map<string, string>();
+            try {
+                const response = await batchGetServerMediaAccess(chunk);
+                for (const item of response.items || []) {
+                    if (item.url) {
+                        writeCachedMediaUrl(item.storageKey, item.url, item.expiresAt);
+                        urlByKey.set(item.storageKey, item.url);
+                    }
+                }
+            } catch {
+                // 批量换链失败时回退空串，由各调用方保留 fallback 地址。
+            }
+            for (const key of chunk) {
+                const resolved = urlByKey.get(key) || "";
+                const waiters = pendingBatchWaiters.get(key) || [];
+                pendingBatchWaiters.delete(key);
+                inflightResolutions.delete(key);
+                waiters.forEach((resolve) => resolve(resolved));
+            }
+        }),
+    );
+}
+
+function enqueueMediaUrlResolution(storageKey: string): Promise<string> {
+    const existing = inflightResolutions.get(storageKey);
+    if (existing) return existing;
+    const promise = new Promise<string>((resolve) => {
+        const waiters = pendingBatchWaiters.get(storageKey) || [];
+        waiters.push(resolve);
+        pendingBatchWaiters.set(storageKey, waiters);
+        pendingBatchKeys.add(storageKey);
+        if (!batchScheduled) {
+            batchScheduled = true;
+            setTimeout(flushMediaAccessBatch, 0);
+        }
+    });
+    inflightResolutions.set(storageKey, promise);
+    return promise;
 }
 
 export async function uploadMediaFile(input: string | Blob, prefix = "file", options: { mimeType?: string; durationMs?: number } = {}): Promise<UploadedFile> {
@@ -63,20 +132,22 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file", opt
         },
         input instanceof File ? input.name : `${prefix}.bin`,
     );
-    writeCachedUrl(media.storageKey, media.url, media.expiresAt);
+    writeCachedMediaUrl(media.storageKey, media.url, media.expiresAt);
     return { url: media.url, sourceUrl: media.sourceUrl, storageKey: media.storageKey, bytes: media.bytes || blob.size, mimeType: media.mimeType || options.mimeType || blob.type || "application/octet-stream", width: media.width || meta.width, height: media.height || meta.height, durationMs: media.durationMs || options.durationMs || meta.durationMs, objectStorage: media.objectStorage };
 }
 
 export async function resolveMediaUrl(storageKey?: string, fallback = "", forceRefresh = false) {
     if (!storageKey) return fallback;
     if (!forceRefresh) {
-        const cached = readCachedUrl(storageKey);
+        const cached = readCachedMediaUrl(storageKey);
         if (cached) return cached;
+        const resolved = await enqueueMediaUrlResolution(storageKey);
+        return resolved || fallback;
     }
     try {
         const media = await getServerMediaInfo(storageKey);
         if (!media.url) return fallback;
-        writeCachedUrl(storageKey, media.url, media.expiresAt);
+        writeCachedMediaUrl(storageKey, media.url, media.expiresAt);
         return media.url;
     } catch {
         return fallback;
@@ -87,7 +158,7 @@ export async function resolveMediaStorageInfo(storageKey?: string, fallbackUrl =
     if (!storageKey) return mergeMediaStorageInfo(fallbackUrl, fallbackObjectStorage);
     try {
         const media = await getServerMediaInfo(storageKey);
-        if (media.url) writeCachedUrl(storageKey, media.url, media.expiresAt);
+        if (media.url) writeCachedMediaUrl(storageKey, media.url, media.expiresAt);
         return mergeMediaStorageInfo(fallbackUrl, fallbackObjectStorage, media);
     } catch {
         return mergeMediaStorageInfo(fallbackUrl, fallbackObjectStorage);
@@ -105,7 +176,7 @@ export async function setMediaBlob(storageKey: string, blob: Blob) {
     const meta = audioMeta ? { durationMs: audioMeta.durationMs } : blob.type.startsWith("video/") ? await readVideoMeta(localUrl) : {};
     URL.revokeObjectURL(localUrl);
     const media = await uploadServerMedia(blob, { kind: storageKey.split(":", 1)[0] || "file", storageKey, mimeType: blob.type || "application/octet-stream", ...meta }, "media.bin");
-    writeCachedUrl(storageKey, media.url, media.expiresAt);
+    writeCachedMediaUrl(storageKey, media.url, media.expiresAt);
     return media.url;
 }
 

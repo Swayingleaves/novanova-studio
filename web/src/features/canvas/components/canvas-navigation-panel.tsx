@@ -3,12 +3,14 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import type { MenuProps } from "antd";
 import { Button, Dropdown, Empty, Input, Modal, Tag, Tooltip } from "antd";
 import { AudioLines, Box, Boxes, Check, ChevronDown, ChevronsLeft, ChevronRight, Clapperboard, FileText, Image as ImageIcon, ListFilter, Mountain, PanelLeftClose, PanelLeftOpen, Search, UserRound, Users, Video, X } from "lucide-react";
 
+import { loadImageListThumbnail } from "@/features/generation/lib/image-list-thumbnail";
+import { loadVideoListCover } from "@/features/generation/lib/video-list-cover";
 import { isAssetCardNode, isBackgroundNode, isImageNode, isVideoNode } from "../domain/canvas-node";
 import type { CanvasBackgroundNode, CanvasNode, CanvasStoryboardAssetKind } from "../types";
 import { createCanvasNavigationNodeCategoryOptions, canvasNavigationCategoryLabel, canvasNavigationNodeKindLabel, queryCanvasNavigationNodes, type CanvasNavigationAsset, type CanvasNavigationCategoryOption, type CanvasNavigationNodeCategory, type CanvasNavigationNodeResult, type CanvasNavigationStoryboardAsset } from "./canvas-navigation-query";
@@ -305,18 +307,98 @@ function NavigationNoResult({ description, onClearQuery }: { description: string
 
 function NodePreview({ node }: { node: CanvasNode }) {
     const theme = useCanvasTheme();
+    const containerRef = useRef<HTMLSpanElement>(null);
+    const isImagePreview = isImageNode(node) || isAssetCardNode(node);
+    const isVideoPreview = isVideoNode(node);
     const imageSource = isImageNode(node) ? node.content.source : isAssetCardNode(node) ? node.assetCard.cover?.source || "" : "";
-    const videoSource = isVideoNode(node) ? node.content.source : "";
+    const storageKey = isImageNode(node)
+        ? node.content.storageKey?.trim() || ""
+        : isAssetCardNode(node)
+          ? node.assetCard.cover?.storageKey?.trim() || ""
+          : isVideoNode(node)
+            ? node.content.storageKey?.trim() || ""
+            : "";
+    const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+    const [thumbnailUrl, setThumbnailUrl] = useState("");
+    const [thumbnailDone, setThumbnailDone] = useState(false);
     const [failedSource, setFailedSource] = useState<string | null>(null);
-    const showImage = Boolean(imageSource) && failedSource !== imageSource;
-    const showVideo = Boolean(videoSource) && failedSource !== videoSource;
+
+    useEffect(() => {
+        if (visible) return;
+        const element = containerRef.current;
+        if (!element || typeof IntersectionObserver === "undefined") {
+            setVisible(true);
+            return;
+        }
+        const observer = new IntersectionObserver(
+            (entries) => {
+                if (!entries.some((entry) => entry.isIntersecting)) return;
+                observer.disconnect();
+                setVisible(true);
+            },
+            { rootMargin: "120px" },
+        );
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [visible]);
+
+    useEffect(() => {
+        if (!visible || !storageKey || (!isImagePreview && !isVideoPreview)) {
+            setThumbnailUrl("");
+            setThumbnailDone(!storageKey);
+            return;
+        }
+        let cancelled = false;
+        let objectUrl = "";
+        setThumbnailDone(false);
+        const task = isVideoPreview
+            ? loadVideoListCover(storageKey).then((cover) => {
+                  if (cover?.blob && cover.blob.size > 0) {
+                      objectUrl = URL.createObjectURL(cover.blob);
+                      return objectUrl;
+                  }
+                  return cover?.url || "";
+              })
+            : loadImageListThumbnail(storageKey).then((blob) => {
+                  if (blob && blob.size > 0) {
+                      objectUrl = URL.createObjectURL(blob);
+                      return objectUrl;
+                  }
+                  return "";
+              });
+        void task
+            .then((url) => {
+                if (cancelled) {
+                    if (objectUrl) URL.revokeObjectURL(objectUrl);
+                    objectUrl = "";
+                    return;
+                }
+                setThumbnailUrl(url);
+                setThumbnailDone(true);
+            })
+            .catch(() => {
+                if (cancelled) return;
+                setThumbnailUrl("");
+                setThumbnailDone(true);
+            });
+        return () => {
+            cancelled = true;
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+    }, [isImagePreview, isVideoPreview, storageKey, visible]);
+
+    const resolvedImageSource = isVideoPreview
+        ? thumbnailUrl
+        : thumbnailUrl || (isImagePreview && (!storageKey || thumbnailDone) ? imageSource : "");
+    const showImage = visible && Boolean(resolvedImageSource) && failedSource !== resolvedImageSource;
+
     return (
-        <span className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-md" style={{ background: theme.node.fill, color: theme.node.muted }}>
+        <span ref={containerRef} className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-md" style={{ background: theme.node.fill, color: theme.node.muted }}>
             {showImage ? (
-                <img src={imageSource} alt="" loading="lazy" className="size-full object-cover" onError={() => setFailedSource(imageSource)} />
-            ) : showVideo ? (
-                <video src={videoSource} aria-hidden="true" muted playsInline preload="auto" className="pointer-events-none size-full object-cover" onError={() => setFailedSource(videoSource)} />
-            ) : isBackgroundNode(node) ? <Boxes className="size-4" /> : (
+                <img src={resolvedImageSource} alt="" loading="lazy" decoding="async" className="size-full object-cover" onError={() => setFailedSource(resolvedImageSource)} />
+            ) : isBackgroundNode(node) ? (
+                <Boxes className="size-4" />
+            ) : (
                 <NodeKindIcon kind={node.kind} node={node} className="size-4" />
             )}
         </span>

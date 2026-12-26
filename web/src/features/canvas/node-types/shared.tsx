@@ -3,6 +3,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { Handle, Position, useStore } from "@xyflow/react";
+import { Tooltip } from "antd";
 import { LoaderCircle, AlertTriangle, ImageOff, Plus, VideoOff } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type MouseEventHandler, type PointerEvent, type ReactNode, type WheelEvent } from "react";
 import { CANVAS_CONNECTION_HANDLE_FOLLOW_RANGE, CANVAS_CONNECTION_HANDLE_OFFSET, CANVAS_CONNECTION_HANDLE_SIZE, CANVAS_CONNECTION_RAIL_SIZE } from "../constants";
@@ -74,11 +75,15 @@ export function NodeError({ node, onRetry }: { node: CanvasNode; onRetry?: (node
  * <p>
  * 图片或视频已经加载不出来时，用默认图标替换原始内容。
  */
-export function NodeMediaUnavailable({ kind, compact = false }: { kind: "image" | "video"; compact?: boolean }) {
+export function NodeMediaUnavailable({ kind, compact = false, temporary = false, onRetry }: { kind: "image" | "video"; compact?: boolean; temporary?: boolean; onRetry?: () => void }) {
     const translate = useTranslation();
     const t = useCanvasTheme();
     const Icon = kind === "image" ? ImageOff : VideoOff;
-    const label = kind === "image" ? translate("canvas.failedToLoadImage") : translate("canvas.failedToLoadVideo");
+    const label = temporary
+        ? translate(kind === "image" ? "storage.temporaryLinkExpiredImage" : "storage.temporaryLinkExpiredVideo")
+        : kind === "image"
+          ? translate("canvas.failedToLoadImage")
+          : translate("canvas.failedToLoadVideo");
     if (compact) {
         return (
             <span role="img" aria-label={label} title={label} className="grid h-full w-full place-items-center" style={{ color: t.node.placeholder }}>
@@ -87,10 +92,46 @@ export function NodeMediaUnavailable({ kind, compact = false }: { kind: "image" 
         );
     }
     return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-sm" style={{ color: t.node.placeholder }}>
+        <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-4 text-center text-sm" style={{ color: t.node.placeholder }}>
             <Icon className="size-7 opacity-60" aria-hidden="true" />
             <span>{label}</span>
+            {temporary ? <span className="max-w-[260px] text-[11px] opacity-80">{translate("storage.temporaryLinkExpiredHint")}</span> : null}
+            {onRetry ? (
+                <button
+                    type="button"
+                    data-canvas-no-zoom
+                    className="nodrag nopan mt-1.5 rounded-full border px-3 py-1 text-xs! transition hover:opacity-90"
+                    style={{ borderColor: t.node.stroke, color: t.node.text, background: t.node.panel }}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        onRetry();
+                    }}
+                >
+                    {translate("canvas.retry")}
+                </button>
+            ) : null}
         </div>
+    );
+}
+
+/** 未上传云存储的临时外链角标（置于右上角，避免与左上角水印及底部控制栏重叠）。 */
+export function TemporaryMediaBadge({ className = "" }: { className?: string }) {
+    const translate = useTranslation();
+    return (
+        <Tooltip title={translate("storage.temporaryLinkTooltip")}>
+            <span
+                data-canvas-no-zoom
+                className={`nodrag nopan absolute right-2 top-2 z-20 inline-flex max-w-[calc(100%-16px)] select-none items-center gap-1 rounded-full border border-amber-400/70 bg-amber-950/75 px-2 py-0.5 text-[10px]! font-medium leading-4 text-amber-100 backdrop-blur-sm ${className}`}
+                onPointerDown={(event) => event.stopPropagation()}
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={(event) => event.stopPropagation()}
+            >
+                <AlertTriangle className="size-3 shrink-0 text-amber-300" aria-hidden="true" />
+                <span className="truncate">{translate("storage.temporaryLinkBadge")}</span>
+            </span>
+        </Tooltip>
     );
 }
 

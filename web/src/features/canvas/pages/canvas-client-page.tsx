@@ -22,7 +22,7 @@ import { composeStoryboardPrompts, createStoryboardAssetImageTask, generateStory
 import { cancelAiTasksWithRefundPolicy, isSubmittedMediaTask, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
 import { cancelAiTask, createAiTask, getAiTaskInfo, markGenerationCancelForfeit, readAiTaskError, subscribeAiTaskDeltas, waitAiTask, type AiTaskErrorDetails } from "@/services/api/server-ai-task";
 import { listSkills, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server-content";
-import { downloadServerMedia, uploadServerMedia } from "@/services/api/server-media";
+import { downloadServerMedia, getServerMediaDownloadUrl, uploadServerMedia } from "@/services/api/server-media";
 import { captureVideoFirstFrameJpeg, clipAudioBlobInBrowser, clipVideoBlobInBrowser, composeVideosInBrowser } from "@/features/media/browser-media";
 import { cancelCompositionTask, waitVideoCompositionTask, type VideoCompositionTask } from "@/services/api/video-composition";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
@@ -60,7 +60,7 @@ import { CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKG
 import { parseCanvasScriptFile } from "../../../services/api/canvas-script";
 import { CanvasScriptEditorModal } from "../components/canvas-script-editor-modal";
 import { applyCanvasNodeAttributes, clampSpeechLanguage, clampSpeechPitch, clampSpeechSpeed, clampSpeechVolume, isAssetCardNode, isBackgroundNode, isDirectorDeskNode, isImageNode, isScriptNode, isStoryboardNode, isTextNode, isVideoCompositionNode, isAudioNode, isVideoNode, updateAssetCardNodeData, updateCanvasNodeExecution, updateCanvasNodeFrame, updateCanvasNodeTitle, updateDirectorDeskData, updateScriptNodeContent, updateStoryboardNodeContent, updateStoryboardNodeData, type CanvasNodeAttributes } from "../domain/canvas-node";
-import { applyCanvasNodeConfig, centeredNodeFrame, generationNodeSize, videoSourceSize, applyGeneratedImageToBatchNodes, arrangeCanvasAgentTaskNodes, findCanvasConnectionDropTarget, findNonOverlappingCanvasNodePosition, moveCanvasNodesFromOrigins, expandBackgroundBoardsToMembers, reconcileBackgroundBoardMembership, normalizeBackgroundBoardMembers, createBackgroundLabel, updateBackgroundBoardFrame, updateBackgroundBoardLabels, normalizeCanvasConnection, readCanvasNodePrompt, resetInterruptedCanvasNodes, selectCanvasNodesInRectangle, synchronizeImageBatchRootExecution, updateCanvasNodeSelection } from "../domain/canvas-page-node";
+import { applyCanvasNodeConfig, centeredNodeFrame, generationNodeSize, videoSourceSize, applyGeneratedImageToBatchNodes, arrangeCanvasAgentTaskNodes, findCanvasConnectionDropTarget, findNonOverlappingCanvasNodePosition, resolveConnectedNodeDropPosition, moveCanvasNodesFromOrigins, expandBackgroundBoardsToMembers, reconcileBackgroundBoardMembership, normalizeBackgroundBoardMembers, createBackgroundLabel, updateBackgroundBoardFrame, updateBackgroundBoardLabels, normalizeCanvasConnection, readCanvasNodePrompt, resetInterruptedCanvasNodes, selectCanvasNodesInRectangle, synchronizeImageBatchRootExecution, updateCanvasNodeSelection } from "../domain/canvas-page-node";
 import { canComposeVideo, readVideoCompositionConnectionError, synchronizeVideoCompositionInputs } from "../domain/video-composition";
 import { arrangeCanvasLayout } from "../domain/canvas-layout";
 import { canvasNodeContainsPoint, planBatchNodesToVideoConnections, readCanvasNodesBounds } from "../domain/canvas-batch-connection";
@@ -1266,16 +1266,14 @@ function CanvasWorkspacePage() {
                 }, effectiveConfig.size),
                 ...(settingGraphSkill ? { title: translate("canvas.referenceSheet_39d23c", { value0: settingGraphSkill.name }) } : {}),
             };
-            // 连接菜单的释放点通常紧贴源节点手柄，不能直接作为新节点位置；统一按来源节点整体外接边缘布局。
-            const sourceBounds = readCanvasNodesBounds(sourceNodes);
-            const preferredPosition = sourceBounds
-                ? {
-                      x: pending.connection.handleType === "target" ? sourceBounds.left - CONNECTED_NODE_GAP - initialNode.frame.width : sourceBounds.left + sourceBounds.width + CONNECTED_NODE_GAP,
-                      y: sourceBounds.top + sourceBounds.height / 2 - initialNode.frame.height / 2,
-                  }
-                : initialNode.frame.position;
+            // 直接在连线释放的鼠标落点处创建节点，将接入端对齐落点，避免跳回源节点旁排布。
             const newNode = updateCanvasNodeFrame(initialNode, {
-                position: findNonOverlappingCanvasNodePosition(nodesRef.current, preferredPosition, initialNode.frame.width, initialNode.frame.height, CONNECTED_NODE_GAP),
+                position: resolveConnectedNodeDropPosition(
+                    pending.position,
+                    pending.connection.handleType,
+                    initialNode.frame.width,
+                    initialNode.frame.height,
+                ),
             });
             const nodesWithNewNode = [...nodesRef.current, newNode];
             const createdConnections = sourceNodes.flatMap((sourceNode) => {
@@ -3731,7 +3729,19 @@ function CanvasWorkspacePage() {
             if ((!isImageNode(node) && !isVideoNode(node)) || !node.content.source) return;
             const isVideo = isVideoNode(node);
             const extension = isVideo ? node.content.mimeType?.split("/")[1] || "mp4" : node.content.mimeType?.split("/")[1] || imageExtension(node.content.source);
-            saveAs(node.content.source, createMediaDownloadFileName(isVideo ? "video" : "img", extension));
+            const fileName = createMediaDownloadFileName(isVideo ? "video" : "img", extension);
+            if (node.content.storageKey) {
+                const isTemporary = /^https?:\/\//i.test(node.content.source.trim()) && !node.content.objectStorage?.key && !node.content.objectStorage?.url;
+                // 通过服务端现签附件下载链接，避免页面停留过久后使用过期的签名地址。
+                void getServerMediaDownloadUrl(node.content.storageKey)
+                    .then((access) => {
+                        if (!access.url) throw new Error(translate(isTemporary ? "storage.temporaryLinkDownloadExpired" : isVideo ? "canvas.failedToLoadVideo" : "canvas.failedToLoadImage"));
+                        saveAs(access.url, fileName);
+                    })
+                    .catch((error) => message.error(isTemporary ? translate("storage.temporaryLinkDownloadExpired") : error instanceof Error ? error.message : translate(isVideo ? "canvas.failedToLoadVideo" : "canvas.failedToLoadImage")));
+                return;
+            }
+            saveAs(node.content.source, fileName);
         },
         [message, translate],
     );

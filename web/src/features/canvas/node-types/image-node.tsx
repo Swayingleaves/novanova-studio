@@ -2,13 +2,15 @@
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { NodeResizer, useUpdateNodeInternals, type NodeProps, type Node } from "@xyflow/react";
 import { AlertTriangle, ChevronRight, Image as ImageIcon, Images, Sparkles } from "lucide-react";
 import type { CanvasImageNode } from "../types";
 import { type BatchImagePreview, useNodeActions } from "./node-action-context";
-import { CanvasConnectionHandles, CanvasNodeGenerationMeta, CanvasNodeTitle, NodeHoverSurface, NodeMediaLoading, NodeMediaUnavailable } from "./shared";
+import { CanvasConnectionHandles, CanvasNodeGenerationMeta, CanvasNodeTitle, NodeHoverSurface, NodeMediaLoading, NodeMediaUnavailable, TemporaryMediaBadge } from "./shared";
+import { isTemporaryMediaItem } from "@/features/storage/storage-quota-notice";
 import { useCanvasTheme } from "../components/canvas-theme-provider";
+import { acquireCanvasImageLoadSlot, isElementNearViewport, type CanvasMediaLoadSlotHandle } from "../utils/canvas-media-load-queue";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
 import { WatermarkBadge } from "@/features/watermark/components/watermark-badge";
 import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-button";
@@ -30,6 +32,8 @@ export const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<N
     const batchCardStackTransform = actions.batchCardStackTransformsByNodeId?.get(data.id) || "scale(0.94)";
     const isBatchTransitioning = data.grouping.isRoot && (actions.batchOpeningRootIds?.has(data.id) || actions.batchCollapsingRootIds?.has(data.id));
     const batchSurfaceRef = useRef<HTMLDivElement>(null);
+    const imageContainerRef = useRef<HTMLDivElement>(null);
+    const imageSlotRef = useRef<CanvasMediaLoadSlotHandle | null>(null);
     const previousBatchExpandedRef = useRef(data.grouping.expanded);
     const [showCollapsedBatchStack, setShowCollapsedBatchStack] = useState(() => !data.grouping.expanded);
     // 记录加载失败的媒体地址，地址变化（重新生成/替换）后自动恢复显示。
@@ -37,7 +41,48 @@ export const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<N
     // 有存储键时通过接口换取当前临时地址，地址过期后由渲染错误触发续签。
     const media = useMediaUrl({ storageKey: data.content.storageKey, url: data.content.source, objectStorage: data.content.objectStorage, kind: "image" });
     const displaySource = media.url || data.content.source;
+    const isTemporaryExternalMedia = hasContent && isTemporaryMediaItem({ url: data.content.source, objectStorage: data.content.objectStorage });
+    const needsLoadQueue = !data.grouping.isRoot && hasContent && /^https?:\/\//i.test(displaySource);
+    const [imageSlotReady, setImageSlotReady] = useState(() => !needsLoadQueue);
     const isMediaUnavailable = hasContent && (failedSource === data.content.source || (Boolean(data.content.storageKey) && media.failed));
+
+    useEffect(() => {
+        if (!needsLoadQueue) {
+            imageSlotRef.current?.release();
+            imageSlotRef.current = null;
+            setImageSlotReady(true);
+            return;
+        }
+        if (imageSlotReady) return;
+        const element = imageContainerRef.current;
+        const priority = element && isElementNearViewport(element, 240) ? "high" : "normal";
+        const slot = acquireCanvasImageLoadSlot(priority, () => setImageSlotReady(true));
+        imageSlotRef.current = slot;
+
+        let observer: IntersectionObserver | null = null;
+        if (element && typeof IntersectionObserver !== "undefined") {
+            observer = new IntersectionObserver(
+                (entries) => {
+                    if (!entries.some((entry) => entry.isIntersecting)) return;
+                    slot.promote();
+                    observer?.disconnect();
+                },
+                { rootMargin: "240px" },
+            );
+            observer.observe(element);
+        }
+
+        return () => {
+            observer?.disconnect();
+            slot.release();
+            if (imageSlotRef.current === slot) imageSlotRef.current = null;
+        };
+    }, [imageSlotReady, needsLoadQueue]);
+
+    const releaseImageSlot = () => {
+        imageSlotRef.current?.release();
+        imageSlotRef.current = null;
+    };
 
     useLayoutEffect(() => {
         const wasExpanded = previousBatchExpandedRef.current;
@@ -234,7 +279,7 @@ export const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<N
                         resolution={readValidImageResolution(data.generation.resolution)}
                         size={data.generation.size}
                     />
-                    <div className="flex h-full w-full overflow-hidden rounded-[inherit]">
+                    <div ref={imageContainerRef} className="flex h-full w-full overflow-hidden rounded-[inherit]">
                         {isLoading ? (
                             <NodeMediaLoading progress={data.execution.progress} />
                         ) : isError ? (
@@ -244,12 +289,36 @@ export const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<N
                                 <RequeryFailedTaskButton taskId={data.execution.taskId} onRestarted={() => actions.onResumeFailedTask?.(data)} />
                             </div>
                         ) : isMediaUnavailable ? (
-                            <NodeMediaUnavailable kind="image" />
+                            <NodeMediaUnavailable kind="image" temporary={isTemporaryExternalMedia} onRetry={() => { setFailedSource(null); media.retry(); }} />
                         ) : hasContent ? (
-                            <div className="relative h-full w-full">
-                                <img src={displaySource} alt={data.title || ""} className="h-full w-full object-contain" draggable={false} onLoad={({ currentTarget }) => actions.onMediaDimensions?.(data.id, data.content.source, currentTarget.naturalWidth, currentTarget.naturalHeight)} onError={() => { if (data.content.storageKey) media.onError(); else setFailedSource(data.content.source); }} />
-                                <WatermarkBadge size="md" />
-                            </div>
+                            imageSlotReady ? (
+                                <div className="relative h-full w-full">
+                                    <img
+                                        key={`${data.content.storageKey || displaySource}#${media.reloadVersion}`}
+                                        src={displaySource}
+                                        alt={data.title || ""}
+                                        decoding="async"
+                                        className="h-full w-full object-contain"
+                                        draggable={false}
+                                        onLoad={({ currentTarget }) => {
+                                            releaseImageSlot();
+                                            actions.onMediaDimensions?.(data.id, data.content.source, currentTarget.naturalWidth, currentTarget.naturalHeight);
+                                        }}
+                                        onError={() => {
+                                            releaseImageSlot();
+                                            if (data.content.storageKey) media.onError();
+                                            else setFailedSource(data.content.source);
+                                        }}
+                                    />
+                                    <WatermarkBadge size="md" />
+                                    {isTemporaryExternalMedia ? <TemporaryMediaBadge /> : null}
+                                </div>
+                            ) : (
+                                <div className="relative flex h-full w-full items-center justify-center" style={{ color: theme.node.placeholder }}>
+                                    <ImageIcon className="size-8 opacity-25" aria-hidden="true" />
+                                    {isTemporaryExternalMedia ? <TemporaryMediaBadge /> : null}
+                                </div>
+                            )
                         ) : (
                             <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-xl" style={{ color: theme.node.placeholder }}>
                                 <ImageIcon className="size-9 opacity-35" />

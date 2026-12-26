@@ -116,5 +116,21 @@
     "enterCloudflareR2Endpoint": "请填写 Cloudflare R2 S3 API Endpoint",
     "enterCloudflareR2PublicURL": "请填写绑定到 R2 Bucket 的公开访问域名",
     "cloudflareR2RequiresAPublicURL": "Cloudflare R2 需要配置公开访问域名",
-    "enterValidLocalStoragePublicURL": "请填写合法的 http:// 或 https:// 公开访问基础地址（或留空使用服务端默认域名）"
+    "enterValidLocalStoragePublicURL": "请填写合法的 http:// 或 https:// 公开访问基础地址（或留空使用服务端默认域名）",
+    "storageFullSubmitTitle": "云存储空间已满",
+    "storageFullSubmitDesc": "本次任务仍会正常生成，但结果不会上传到云存储，仅回显有时效的临时链接（过期后无法显示和下载），请在生成后尽快下载。",
+    "storageLowSubmitTitle": "云存储剩余空间不足",
+    "storageLowSubmitDesc": "当前仅剩 {value0}，若生成文件超出剩余容量将跳过云端上传，仅回显有时效的临时链接（过期后无法显示和下载），请尽快下载或扩容。",
+    "temporaryResultTitle": "生成完成（未保存到云存储）",
+    "temporaryResultDesc": "因云存储空间不足，本次生成的{value0}未上传到云存储，当前仅返回有时效的临时链接，过期后将无法显示和下载，请尽快下载。",
+    "temporaryResultFallbackTitle": "生成完成（当前为临时链接）",
+    "temporaryResultFallbackDesc": "本次生成的{value0}暂未转存到云存储，当前为有时效的临时链接，过期后可能无法显示和下载，请尽快下载。",
+    "expandStorageNow": "立即扩容",
+    "manageCloudStorage": "管理云存储",
+    "temporaryLinkBadge": "临时链接 · 请尽快下载",
+    "temporaryLinkTooltip": "该文件未上传到云存储，当前地址具有时效性，过期后将无法显示和下载，请尽快下载保存；扩容后也可尝试手动转存到云存储。",
+    "temporaryLinkExpiredVideo": "临时视频链接可能已过期（未保存到云存储）",
+    "temporaryLinkExpiredImage": "临时图片链接可能已过期（未保存到云存储）",
+    "temporaryLinkExpiredHint": "该文件生成时未上传云存储，临时地址过期后无法显示和下载。",
+    "temporaryLinkDownloadExpired": "临时链接可能已过期（未保存到云存储），无法下载"
 }

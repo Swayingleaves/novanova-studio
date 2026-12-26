@@ -53,6 +53,7 @@ import { reconcileImageMentions, type PromptImageReference } from "@/features/ge
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { useCreationMode } from "@/features/generation/hooks/use-creation-mode";
 import { isComposerComponentEnabled } from "@/features/generation/lib/creation-composer-config";
+import { isTemporaryMediaItem } from "@/features/storage/storage-quota-notice";
 import { useCreationComposerModuleConfig } from "@/features/generation/stores/use-creation-composer-config-store";
 import type { CreationMode } from "@/features/generation/lib/creation-mode-preference";
 import { useRecentReferenceAssets } from "@/features/generation/hooks/use-recent-reference-assets";
@@ -2138,8 +2139,14 @@ function ResultCard({
                     ) : null}
                     {hasBytes ? <span>{formatBytes(displayBytes)}</span> : null}
                     {image.objectStorage?.url ? (
-                        <Tag className="!m-0 !text-[10px]" color="blue">
+                        <Tag className="m-0! text-[10px]!" color="blue">
                             {translate("image.cloudStorage")}</Tag>
+                    ) : isTemporaryMediaItem({ url: image.dataUrl, objectStorage: image.objectStorage }) ? (
+                        <Tooltip title={translate("storage.temporaryLinkTooltip")}>
+                            <Tag className="m-0! text-[10px]!" color="warning">
+                                {translate("storage.temporaryLinkBadge")}
+                            </Tag>
+                        </Tooltip>
                     ) : null}
                 </div>
                 <div className="flex gap-1">

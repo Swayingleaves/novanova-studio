@@ -1802,6 +1802,50 @@ class PersistenceServiceTest {
     }
 
     /**
+     * 验证带临时链接与配额超限标记的远程媒体在响应中透传标记，且对象存储信息保持为空。
+     */
+    @Test
+    void shouldExposeTemporaryStorageFlagsForQuotaFallbackRemoteMedia() {
+        String sourceUrl = "https://provider.example/temp-video.mp4";
+        JSONObject metadata = new JSONObject();
+        metadata.put("temporaryStorage", true);
+        metadata.put("storageQuotaExceeded", true);
+        PersistenceDtos.RegisterRemoteMediaRequest input = new PersistenceDtos.RegisterRemoteMediaRequest(
+                "audio", sourceUrl, null, "audio/mpeg", 0L, null, null, 4000, metadata);
+        when(aiHttpClient.validateRemoteMediaUrl(sourceUrl)).thenReturn(Mono.empty());
+        when(repository.saveMedia(org.mockito.ArgumentMatchers.any(PersistenceRecords.MediaFileRecord.class))).thenReturn(Mono.empty());
+
+        PersistenceDtos.UploadedMediaResponse response = service.registerRemoteMediaForUser(9L, input).block();
+
+        Assertions.assertNotNull(response);
+        Assertions.assertEquals(sourceUrl, response.url());
+        Assertions.assertNull(response.objectStorage());
+        Assertions.assertEquals(Boolean.TRUE, response.temporaryStorage());
+        Assertions.assertEquals(Boolean.TRUE, response.storageQuotaExceeded());
+    }
+
+    /**
+     * 验证 AI 任务准入校验仅调用账号可写检查与平台存储配置，不因容量满调用 requireWritable。
+     */
+    @Test
+    void shouldOnlyCheckAccountWritableForAiTaskStorageEligibility() {
+        StorageBillingService billing = org.mockito.Mockito.mock(StorageBillingService.class);
+        ObjectStorageConfigService storageConfigs = org.mockito.Mockito.mock(ObjectStorageConfigService.class);
+        when(billing.requireAccountWritable(9L)).thenReturn(Mono.empty());
+        when(storageConfigs.getPlatformObjectStorageConfig()).thenReturn(Mono.just(new PersistenceDtos.ObjectStorageConfig(
+                "tencentCos", "ak", "sk", "bucket-1", "ap-chongqing", "", "", "", "storage-1", "COS", null, true)));
+        PersistenceService eligibleService = new PersistenceService(
+                repository, sharedMediaAccess(), billing, aiHttpClient, mediaAccess(),
+                currentUserProvider, properties, objectStorageService, storageConfigs);
+
+        eligibleService.requireTaskStorageEligible(9L).block();
+
+        verify(billing).requireAccountWritable(9L);
+        verify(billing, org.mockito.Mockito.never()).requireWritable(org.mockito.ArgumentMatchers.anyLong());
+        verify(billing, org.mockito.Mockito.never()).requireWritable(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    /**
      * 构建包含单结果对象的视频生成轮次。
      *
      * @param id String 轮次稳定ID

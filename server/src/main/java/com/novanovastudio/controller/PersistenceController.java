@@ -461,6 +461,17 @@ public class PersistenceController {
     }
 
     /**
+     * 获取当前用户媒体的最新附件下载签名地址。
+     *
+     * @param request MediaInfoRequest 媒体存储键请求
+     * @return Mono&lt;ApiResponse&lt;MediaAccessItem&gt;&gt; 签名后的下载地址
+     */
+    @PostMapping("/media/getDownloadUrl")
+    public Mono<ApiResponse<PersistenceDtos.MediaAccessItem>> getDownloadUrl(@Valid @RequestBody PersistenceDtos.MediaInfoRequest request) {
+        return persistenceService.getMediaDownloadUrl(request.storageKey()).map(ApiResponse::ok);
+    }
+
+    /**
      * 批量换取媒体临时读地址。
      *
      * @param request MediaAccessRequest 媒体存储键列表
