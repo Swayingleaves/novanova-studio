@@ -60,7 +60,7 @@ import { CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKG
 import { parseCanvasScriptFile } from "../../../services/api/canvas-script";
 import { CanvasScriptEditorModal } from "../components/canvas-script-editor-modal";
 import { applyCanvasNodeAttributes, clampSpeechLanguage, clampSpeechPitch, clampSpeechSpeed, clampSpeechVolume, isAssetCardNode, isBackgroundNode, isDirectorDeskNode, isImageNode, isScriptNode, isStoryboardNode, isTextNode, isVideoCompositionNode, isAudioNode, isVideoNode, updateAssetCardNodeData, updateCanvasNodeExecution, updateCanvasNodeFrame, updateCanvasNodeTitle, updateDirectorDeskData, updateScriptNodeContent, updateStoryboardNodeContent, updateStoryboardNodeData, type CanvasNodeAttributes } from "../domain/canvas-node";
-import { applyCanvasNodeConfig, centeredNodeFrame, generationNodeSize, videoSourceSize, applyGeneratedImageToBatchNodes, arrangeCanvasAgentTaskNodes, findCanvasConnectionDropTarget, findNonOverlappingCanvasNodePosition, moveCanvasNodesFromOrigins, expandBackgroundBoardsToMembers, reconcileBackgroundBoardMembership, normalizeBackgroundBoardMembers, createBackgroundLabel, updateBackgroundBoardFrame, updateBackgroundBoardLabels, normalizeCanvasConnection, readCanvasNodePrompt, resetInterruptedCanvasNodes, selectCanvasNodesInRectangle, synchronizeImageBatchRootExecution, updateCanvasNodeSelection } from "../domain/canvas-page-node";
+import { applyCanvasNodeConfig, centeredNodeFrame, generationNodeSize, videoSourceSize, applyGeneratedImageToBatchNodes, arrangeCanvasAgentTaskNodes, findCanvasConnectionDropTarget, findNonOverlappingCanvasNodePosition, resolveConnectedNodeDropPosition, moveCanvasNodesFromOrigins, expandBackgroundBoardsToMembers, reconcileBackgroundBoardMembership, normalizeBackgroundBoardMembers, createBackgroundLabel, updateBackgroundBoardFrame, updateBackgroundBoardLabels, normalizeCanvasConnection, readCanvasNodePrompt, resetInterruptedCanvasNodes, selectCanvasNodesInRectangle, synchronizeImageBatchRootExecution, updateCanvasNodeSelection } from "../domain/canvas-page-node";
 import { canComposeVideo, readVideoCompositionConnectionError, synchronizeVideoCompositionInputs } from "../domain/video-composition";
 import { arrangeCanvasLayout } from "../domain/canvas-layout";
 import { canvasNodeContainsPoint, planBatchNodesToVideoConnections, readCanvasNodesBounds } from "../domain/canvas-batch-connection";
@@ -1266,16 +1266,14 @@ function CanvasWorkspacePage() {
                 }, effectiveConfig.size),
                 ...(settingGraphSkill ? { title: translate("canvas.referenceSheet_39d23c", { value0: settingGraphSkill.name }) } : {}),
             };
-            // 连接菜单的释放点通常紧贴源节点手柄，不能直接作为新节点位置；统一按来源节点整体外接边缘布局。
-            const sourceBounds = readCanvasNodesBounds(sourceNodes);
-            const preferredPosition = sourceBounds
-                ? {
-                      x: pending.connection.handleType === "target" ? sourceBounds.left - CONNECTED_NODE_GAP - initialNode.frame.width : sourceBounds.left + sourceBounds.width + CONNECTED_NODE_GAP,
-                      y: sourceBounds.top + sourceBounds.height / 2 - initialNode.frame.height / 2,
-                  }
-                : initialNode.frame.position;
+            // 直接在连线释放的鼠标落点处创建节点，将接入端对齐落点，避免跳回源节点旁排布。
             const newNode = updateCanvasNodeFrame(initialNode, {
-                position: findNonOverlappingCanvasNodePosition(nodesRef.current, preferredPosition, initialNode.frame.width, initialNode.frame.height, CONNECTED_NODE_GAP),
+                position: resolveConnectedNodeDropPosition(
+                    pending.position,
+                    pending.connection.handleType,
+                    initialNode.frame.width,
+                    initialNode.frame.height,
+                ),
             });
             const nodesWithNewNode = [...nodesRef.current, newNode];
             const createdConnections = sourceNodes.flatMap((sourceNode) => {

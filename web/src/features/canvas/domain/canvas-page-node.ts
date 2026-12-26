@@ -169,6 +169,27 @@ export function findCanvasConnectionDropTarget(
     return { nodeId: resultNodeId, isNearNode };
 }
 
+/**
+ * 根据连线释放点与拖拽端方向计算新节点的左上角坐标，使新节点的接入端对齐鼠标落点。
+ *
+ * @param dropPosition 鼠标在画布世界坐标系中的落点
+ * @param handleType 源节点拖出连线的端口方向（source 为右侧输出端，target 为左侧输入端）
+ * @param width 新节点宽度
+ * @param height 新节点高度
+ * @return CanvasPoint 新节点左上角坐标
+ */
+export function resolveConnectedNodeDropPosition(
+    dropPosition: CanvasPoint,
+    handleType: "source" | "target",
+    width: number,
+    height: number,
+): CanvasPoint {
+    return {
+        x: handleType === "target" ? dropPosition.x - width : dropPosition.x,
+        y: dropPosition.y - height / 2,
+    };
+}
+
 export function updateCanvasNodeSelection(current: Set<string>, nodeId: string, additive: boolean): Set<string> {
     if (!additive) return new Set([nodeId]);
     const next = new Set(current);

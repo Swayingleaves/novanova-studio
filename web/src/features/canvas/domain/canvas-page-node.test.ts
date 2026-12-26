@@ -9,6 +9,7 @@ import {
     centeredNodeFrame,
     createCanvasConnection,
     findCanvasConnectionDropTarget,
+    resolveConnectedNodeDropPosition,
     normalizeCanvasConnection,
     resetInterruptedCanvasNodes,
     selectCanvasNodesInRectangle,
@@ -31,6 +32,17 @@ test("新节点位置会避开已有节点并优先向右顶对齐排布", () =>
 
     assert.equal(position.x, existing.frame.position.x + existing.frame.width + 54);
     assert.equal(position.y, existing.frame.position.y);
+});
+
+test("引用生成节点按拖拽方向将接入端对齐鼠标落点", () => {
+    assert.deepEqual(
+        resolveConnectedNodeDropPosition({ x: 900, y: 700 }, "source", 630, 354),
+        { x: 900, y: 523 },
+    );
+    assert.deepEqual(
+        resolveConnectedNodeDropPosition({ x: 200, y: 700 }, "target", 510, 360),
+        { x: -310, y: 520 },
+    );
 });
 
 test("连续创建多种尺寸节点时按从左到右、顶对齐、满行换行整齐排布", () => {
