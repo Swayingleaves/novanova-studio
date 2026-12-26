@@ -273,6 +273,7 @@ const createApiFormatOptions = (translator: typeof translate = translate): Array
         },
         value: "dashscope",
     },
+    { label: "loopling", value: "loopling" },
     {
         get label() {
             return translator("appShell.custom");
@@ -5106,6 +5107,7 @@ function apiFormatLabel(apiFormat: ApiCallFormat) {
     if (apiFormat === "seedance") return "Seedance";
     if (apiFormat === "minimax") return "MiniMax";
     if (apiFormat === "dashscope") return translate("appShell.dashscopeNative");
+    if (apiFormat === "loopling") return "loopling";
     if (apiFormat === "custom") return translate("appShell.custom");
     return "OpenAI";
 }

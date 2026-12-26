@@ -1275,7 +1275,7 @@ public class AiHttpClient {
             throw new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.aPIFormatIsRequired"));
         }
         String normalizedFormat = apiFormat.trim().toLowerCase(Locale.ROOT);
-        Set<String> supportedFormats = Set.of("openai", "pixelrouter", "martllm", "openrouter", "nana", "newapi", "evolink", "imagineart", "gemini", "anthropic", "agnes", "seedance", "minimax", "dashscope", "custom");
+        Set<String> supportedFormats = Set.of("openai", "pixelrouter", "martllm", "openrouter", "nana", "newapi", "evolink", "imagineart", "gemini", "anthropic", "agnes", "seedance", "minimax", "dashscope", "loopling", "custom");
         if (!supportedFormats.contains(normalizedFormat)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedAPIFormat", normalizedFormat));
         }
@@ -1467,6 +1467,10 @@ public class AiHttpClient {
                 }
                 String status = model.getString("status");
                 if (status != null && "shutdown".equalsIgnoreCase(status.trim())) {
+                    continue;
+                }
+                // loopling 的列表包含图片模型和暂停服务的模型，渠道只接入当前可用的视频模型。
+                if ("loopling".equals(apiFormat) && (!"video".equals(model.getString("type")) || Boolean.FALSE.equals(model.getBoolean("available")))) {
                     continue;
                 }
                 String modelName = model.getString(modelField);

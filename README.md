@@ -231,7 +231,7 @@ flowchart LR
 | `seedance` | — | Seedance 2.x 系列 | 原生任务与首尾帧参考 |
 | `minimax` | — | MiniMax-H3 系列 | 原生高清视频协议 |
 
-> 管理后台还支持 **Evolink / Anthropic** 等渠道接入以及**自定义请求/响应模板**，关闭的模型不会出现在前端用户下拉列表中。
+> 管理后台还支持 **Evolink / Anthropic / loopling** 等渠道接入以及**自定义请求/响应模板**，关闭的模型不会出现在前端用户下拉列表中。
 
 ### 技术架构
 
