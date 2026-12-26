@@ -1,11 +1,13 @@
 import {
     resolveBillingMaximumDurationSeconds,
+    resolveBuiltinVideoReferenceLimits,
     videoModelSupportsMode,
 } from "@/features/generation/lib/video-billing";
 import { readVideoModeDurationRange } from "@/features/generation/lib/video-generation-constraints";
 import type { AiConfig } from "@/features/settings/stores/use-config-store";
 
 export type SegmentStrategy = "auto" | "cut";
+export type SegmentPackMode = "none" | "minDuration" | "fixedBilling";
 export type VideoBillingUnit = "generation" | "second" | "token" | "unknown";
 
 export type SegmentRange = {
@@ -24,6 +26,7 @@ export type ResolvedVideoModelBillingPolicy = {
     maxDurationSeconds: number;
     referenceMaxSeconds: number;
     shouldPackByBilling: boolean;
+    packMode: SegmentPackMode;
 };
 
 type BillingPolicyConfig = Pick<AiConfig, "videoModelBillingConfigurations" | "modelCapabilities">;
@@ -37,6 +40,7 @@ const UNHYDRATED_DEFAULT_POLICY: ResolvedVideoModelBillingPolicy = {
     maxDurationSeconds: 15,
     referenceMaxSeconds: 15,
     shouldPackByBilling: false,
+    packMode: "minDuration",
 };
 
 const MIN_API_SHOT_DURATION_SECONDS = 4;
@@ -78,7 +82,10 @@ export function resolveVideoModelBillingPolicy(
 ): ResolvedVideoModelBillingPolicy {
     const entry = findStrictVideoBillingEntry(config, model);
     if (!entry) {
-        return { ...UNHYDRATED_DEFAULT_POLICY };
+        return {
+            ...UNHYDRATED_DEFAULT_POLICY,
+            packMode: strategy === "cut" ? "none" : "minDuration",
+        };
     }
 
     const capEntry = (config.modelCapabilities || []).find((item) => item.model === entry.model);
@@ -118,11 +125,15 @@ export function resolveVideoModelBillingPolicy(
         rawMax = activeRange.max;
     } else {
         const aiConfig = config as AiConfig;
+        const refLimits = resolveBuiltinVideoReferenceLimits(entry.videoBillingConfiguration);
         supportsReferenceToVideo =
             capabilities.includes("reference-to-video") &&
+            refLimits.videos >= 1 &&
+            refLimits.images >= 1 &&
             videoModelSupportsMode(aiConfig, entry.model, "reference-to-video");
         supportsImageToVideo =
             capabilities.includes("image-to-video") &&
+            refLimits.images >= 1 &&
             videoModelSupportsMode(aiConfig, entry.model, "image-to-video");
 
         const minD = Math.max(1, entry.videoBillingConfiguration?.minimumDurationSeconds ?? 4);
@@ -139,6 +150,8 @@ export function resolveVideoModelBillingPolicy(
     const maxDurationSeconds = clampApiShotDurationSeconds(rawMax);
     const minDurationSeconds = Math.max(1, Math.min(maxDurationSeconds, Math.floor(rawMin)));
     const shouldPackByBilling = billingUnit === "generation" && strategy !== "cut";
+    const packMode: SegmentPackMode =
+        strategy === "cut" ? "none" : billingUnit === "generation" ? "fixedBilling" : "minDuration";
 
     return {
         billingUnit,
@@ -149,6 +162,7 @@ export function resolveVideoModelBillingPolicy(
         maxDurationSeconds,
         referenceMaxSeconds,
         shouldPackByBilling,
+        packMode,
     };
 }
 
@@ -164,6 +178,37 @@ function isBetterState(candidate: DpState, current: DpState | null): boolean {
     if (candidate.count !== current.count) return candidate.count < current.count;
     if (candidate.shortCount !== current.shortCount) return candidate.shortCount < current.shortCount;
     return candidate.sumOfSquares < current.sumOfSquares - 1e-6;
+}
+
+function capMergedGroups(groups: Array<[number, number]>, maxShots: number): Array<[number, number]> {
+    const cap = Math.max(1, maxShots);
+    while (groups.length > cap && groups.length > 1) {
+        let bestIdx = 0;
+        let bestCombined = Number.MAX_SAFE_INTEGER;
+        for (let i = 0; i < groups.length - 1; i += 1) {
+            const combined = groups[i + 1][1] - groups[i][0];
+            if (combined < bestCombined) {
+                bestCombined = combined;
+                bestIdx = i;
+            }
+        }
+        groups[bestIdx][1] = groups[bestIdx + 1][1];
+        groups.splice(bestIdx + 1, 1);
+    }
+    return groups;
+}
+
+function mapGroupsToSegments(
+    groups: Array<[number, number]>,
+    safeMinSec: number,
+    maxDurationSec: number,
+): SegmentRange[] {
+    return groups.map(([startMs, endMs], i) => ({
+        shotIndex: i + 1,
+        startMs,
+        endMs,
+        durationSeconds: Math.max(safeMinSec, Math.min(maxDurationSec, Math.round((endMs - startMs) / 1000))),
+    }));
 }
 
 /**
@@ -185,14 +230,7 @@ export function packSegmentsForFixedBilling(
 
     if (rawSegments.length === 1) {
         const only = rawSegments[0];
-        return [
-            {
-                shotIndex: 1,
-                startMs: only.startMs,
-                endMs: only.endMs,
-                durationSeconds: Math.max(safeMinSec, Math.min(maxDurationSec, Math.round((only.endMs - only.startMs) / 1000))),
-            },
-        ];
+        return mapGroupsToSegments([[only.startMs, only.endMs]], safeMinSec, maxDurationSec);
     }
 
     const n = rawSegments.length;
@@ -231,25 +269,85 @@ export function packSegmentsForFixedBilling(
     }
     groups.reverse();
 
-    const cap = Math.max(1, maxShots);
-    while (groups.length > cap && groups.length > 1) {
-        let bestIdx = 0;
-        let bestCombined = Number.MAX_SAFE_INTEGER;
-        for (let i = 0; i < groups.length - 1; i += 1) {
-            const combined = groups[i + 1][1] - groups[i][0];
-            if (combined < bestCombined) {
-                bestCombined = combined;
-                bestIdx = i;
-            }
-        }
-        groups[bestIdx][1] = groups[bestIdx + 1][1];
-        groups.splice(bestIdx + 1, 1);
+    return mapGroupsToSegments(capMergedGroups(groups, maxShots), safeMinSec, maxDurationSec);
+}
+
+type MinDurationDpState = {
+    padMs: number;
+    shortCount: number;
+    groupCount: number;
+    sumOfSquares: number;
+    prev: number;
+};
+
+function isBetterMinDurationState(candidate: MinDurationDpState, current: MinDurationDpState | null): boolean {
+    if (!current) return true;
+    if (candidate.padMs !== current.padMs) return candidate.padMs < current.padMs;
+    if (candidate.shortCount !== current.shortCount) return candidate.shortCount < current.shortCount;
+    // 在同等无填充浪费前提下尽量保留更多正常长度分镜，避免过度合并。
+    if (candidate.groupCount !== current.groupCount) return candidate.groupCount > current.groupCount;
+    return candidate.sumOfSquares < current.sumOfSquares - 1e-6;
+}
+
+/**
+ * 面向按秒 / Token / 未知计费模型的防膨胀动态规划短镜合并：
+ * 在严格不超过 maxShotDurationMs 的前提下，按字典序优化
+ * (最小化总填充浪费 padMs, 最小化短段数 shortCount, 最大化保留段数 groupCount, 最小化时长平方和 sumOfSquares)，
+ * 消除因短镜低于 minShotDurationSeconds 被抬高导致的时长与成本膨胀，同时尽量保留正常长度转场。
+ */
+export function packShortSegmentsForMinDuration(
+    rawSegments: SegmentRange[],
+    maxShotDurationMs: number,
+    minShotDurationSeconds: number,
+    maxShots: number,
+): SegmentRange[] {
+    if (rawSegments.length === 0) return [];
+    const maxDurationSec = Math.max(MIN_API_SHOT_DURATION_SECONDS, Math.floor(maxShotDurationMs / 1000));
+    const safeMinSec = Math.max(1, Math.min(maxDurationSec, Math.floor(minShotDurationSeconds)));
+    const minMs = safeMinSec * 1000;
+
+    if (rawSegments.length === 1) {
+        const only = rawSegments[0];
+        return mapGroupsToSegments([[only.startMs, only.endMs]], safeMinSec, maxDurationSec);
     }
 
-    return groups.map(([startMs, endMs], i) => ({
-        shotIndex: i + 1,
-        startMs,
-        endMs,
-        durationSeconds: Math.max(safeMinSec, Math.min(maxDurationSec, Math.round((endMs - startMs) / 1000))),
-    }));
+    const n = rawSegments.length;
+    const dp: Array<MinDurationDpState | null> = Array.from({ length: n + 1 }, () => null);
+    dp[0] = { padMs: 0, shortCount: 0, groupCount: 0, sumOfSquares: 0, prev: -1 };
+
+    for (let i = 1; i <= n; i += 1) {
+        let best: MinDurationDpState | null = null;
+        for (let j = i - 1; j >= 0; j -= 1) {
+            const spanMs = rawSegments[i - 1].endMs - rawSegments[j].startMs;
+            // 保证 j = i - 1 始终可行，避免单段超限时 DP 无解。
+            if (j < i - 1 && spanMs > maxShotDurationMs) break;
+            const prev = dp[j];
+            if (!prev) continue;
+            const isShort = spanMs < minMs;
+            const spanSec = spanMs / 1000;
+            const candidate: MinDurationDpState = {
+                padMs: prev.padMs + (isShort ? minMs - spanMs : 0),
+                shortCount: prev.shortCount + (isShort ? 1 : 0),
+                groupCount: prev.groupCount + 1,
+                sumOfSquares: prev.sumOfSquares + spanSec * spanSec,
+                prev: j,
+            };
+            if (isBetterMinDurationState(candidate, best)) {
+                best = candidate;
+            }
+        }
+        dp[i] = best;
+    }
+
+    const groups: Array<[number, number]> = [];
+    let cursor = n;
+    while (cursor > 0) {
+        const state = dp[cursor];
+        const prev = state ? state.prev : cursor - 1;
+        groups.push([rawSegments[prev].startMs, rawSegments[cursor - 1].endMs]);
+        cursor = prev;
+    }
+    groups.reverse();
+
+    return mapGroupsToSegments(capMergedGroups(groups, maxShots), safeMinSec, maxDurationSec);
 }

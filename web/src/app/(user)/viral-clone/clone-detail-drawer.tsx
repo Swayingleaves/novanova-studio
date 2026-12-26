@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { App, Drawer, Modal } from "antd";
+import { App, Drawer, Image, Modal } from "antd";
 import { PromptExpandButton } from "@/features/generation/components/prompt-expand-button";
 import {
     BookmarkPlus,
@@ -50,6 +50,7 @@ import {
 } from "@/services/api/viral-clone";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
+import { notifyCompletedViralCloneJob } from "@/features/ai-task/lib/task-completion-notification";
 import {
     subscribeComposeComplete,
     useComposeQueueStore,
@@ -161,6 +162,7 @@ export function CloneDetailDrawer({
     const sourceVideoRef = useRef<HTMLVideoElement>(null);
     const resultVideoRef = useRef<HTMLVideoElement>(null);
     const previewCanvasRef = useRef<HTMLCanvasElement>(null);
+    const prevJobStatusRef = useRef<{ jobId: string; status: string } | null>(null);
     const [syncPlaying, setSyncPlaying] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
@@ -175,6 +177,7 @@ export function CloneDetailDrawer({
     const [blueprintTitle, setBlueprintTitle] = useState("");
     const [blueprintCategory, setBlueprintCategory] = useState("");
     const [blueprintScope, setBlueprintScope] = useState<BlueprintScope>("personal");
+    const [previewImage, setPreviewImage] = useState<{ src: string; alt: string; open: boolean } | null>(null);
 
     const composeProgress = useComposeQueueStore((state) => state.progressByJobId[jobId] ?? null);
     const composeFailed = useComposeQueueStore((state) => state.failedByJobId[jobId] ?? "");
@@ -191,6 +194,15 @@ export function CloneDetailDrawer({
             return st && ACTIVE_STATUSES.has(st) ? 3000 : false;
         },
     });
+
+    useEffect(() => {
+        if (!job) return;
+        const prev = prevJobStatusRef.current;
+        if (prev && prev.jobId === job.jobId && prev.status !== "success" && job.status === "success") {
+            notifyCompletedViralCloneJob(job.jobId);
+        }
+        prevJobStatusRef.current = { jobId: job.jobId, status: job.status };
+    }, [job?.jobId, job?.status]);
 
     useEffect(() => {
         if (!job) return;
@@ -982,14 +994,19 @@ export function CloneDetailDrawer({
                                                 <span className="mb-1 flex items-center justify-between gap-2 text-xs text-[var(--studio-muted)]">
                                                     <span>原视频抽帧</span>
                                                     {shot.contactSheetUrl && (
-                                                        <a
-                                                            href={shot.contactSheetUrl}
-                                                            target="_blank"
-                                                            rel="noreferrer"
-                                                            className="text-[11px] text-[var(--studio-action)] hover:underline"
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                setPreviewImage({
+                                                                    src: shot.contactSheetUrl!,
+                                                                    alt: `镜头 #${shot.shotIndex} 2×2 关键帧网格图`,
+                                                                    open: true,
+                                                                })
+                                                            }
+                                                            className="cursor-pointer text-[11px]! text-[var(--studio-action)]! hover:underline"
                                                         >
                                                             查看 2×2 网格图
-                                                        </a>
+                                                        </button>
                                                     )}
                                                 </span>
                                                 {shot.sourceFrameUrl ? (
@@ -1301,6 +1318,19 @@ export function CloneDetailDrawer({
                     </label>
                 </div>
             </Modal>
+            {previewImage && (
+                <Image
+                    src={previewImage.src}
+                    alt={previewImage.alt}
+                    styles={{ root: { display: "none" } }}
+                    preview={{
+                        open: previewImage.open,
+                        onOpenChange: (open) => {
+                            setPreviewImage((current) => (current ? { ...current, open } : null));
+                        },
+                    }}
+                />
+            )}
         </Drawer>
     );
 }

@@ -218,7 +218,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             maxAllowedShots > 1,
             maxAllowedShots,
             billingPolicy.maxDurationSeconds,
-            { minShotDurationSeconds: billingPolicy.minDurationSeconds, packForFixedBilling: false },
+            { minShotDurationSeconds: billingPolicy.minDurationSeconds, packMode: "none" },
         );
     }, [
         billingPolicy.maxDurationSeconds,
@@ -238,13 +238,13 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             billingPolicy.maxDurationSeconds,
             {
                 minShotDurationSeconds: billingPolicy.minDurationSeconds,
-                packForFixedBilling: billingPolicy.shouldPackByBilling,
+                packMode: billingPolicy.packMode,
             },
         );
     }, [
         billingPolicy.maxDurationSeconds,
         billingPolicy.minDurationSeconds,
-        billingPolicy.shouldPackByBilling,
+        billingPolicy.packMode,
         hasFreshAnalysis,
         localAnalysis,
         maxAllowedShots,
@@ -286,10 +286,16 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             return { effectiveCloneMode: "storyboard", routeReason: "正在准备本地切点分析，暂按「首帧精控」规划" };
         }
         if (rawCutCount > 1) {
-            if (billingPolicy.shouldPackByBilling && effectiveSegments.length < rawCutCount) {
+            if (billingPolicy.packMode === "fixedBilling" && effectiveSegments.length < rawCutCount) {
                 return {
                     effectiveCloneMode: "storyboard",
                     routeReason: `检测到 ${rawCutCount} 个转场（按条计费已智能合并为 ${effectiveSegments.length} 段），走「首帧精控」`,
+                };
+            }
+            if (billingPolicy.packMode === "minDuration" && effectiveSegments.length < rawCutCount) {
+                return {
+                    effectiveCloneMode: "storyboard",
+                    routeReason: `检测到 ${rawCutCount} 个转场（已合并低于 ${billingPolicy.minDurationSeconds}s 的短镜为 ${effectiveSegments.length} 段，防时长膨胀），走「首帧精控」`,
                 };
             }
             return { effectiveCloneMode: "storyboard", routeReason: `检测到 ${rawCutCount} 个转场镜头，自动匹配「多镜首帧精控」` };
@@ -302,8 +308,9 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
         }
         return { effectiveCloneMode: "direct", routeReason: "单镜短视频且模型支持全能参考，自动匹配「直出复刻 · 更省积分」" };
     }, [
+        billingPolicy.minDurationSeconds,
+        billingPolicy.packMode,
         billingPolicy.referenceMaxSeconds,
-        billingPolicy.shouldPackByBilling,
         durationSec,
         effectiveSegments.length,
         hasFreshAnalysis,
@@ -315,12 +322,25 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
     ]);
 
     const isDirectMode = effectiveCloneMode === "direct";
-    const isBillingPacked =
+    const sourceTotalSeconds = sourceVideo?.durationMs ? Math.round(sourceVideo.durationMs / 1000) : 0;
+    const estimatedTotalSeconds =
+        !isDirectMode && hasFreshAnalysis ? effectiveSegments.reduce((sum, s) => sum + s.durationSeconds, 0) : 0;
+    const paddedShortCount =
+        !isDirectMode && hasFreshAnalysis
+            ? effectiveSegments.filter((s) => s.endMs - s.startMs < billingPolicy.minDurationSeconds * 1000).length
+            : 0;
+    const isMergedByPolicy =
         !isDirectMode &&
-        billingPolicy.shouldPackByBilling &&
+        billingPolicy.packMode !== "none" &&
         hasFreshAnalysis &&
         rawCutCount > effectiveSegments.length &&
         effectiveSegments.length > 0;
+    const hasDurationInflation =
+        !isDirectMode &&
+        hasFreshAnalysis &&
+        estimatedTotalSeconds > 0 &&
+        sourceTotalSeconds > 0 &&
+        estimatedTotalSeconds - sourceTotalSeconds >= Math.max(3, Math.ceil(sourceTotalSeconds * 0.15));
 
     // 与服务端传参顺序保持一致，供 @ 引用视频与参考图。
     const promptReferences = useMemo<PromptImageReference[]>(() => {
@@ -376,6 +396,18 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
             setImageResolution(nextResolution);
         }
     }, [effectiveImageModel, imageResolution, config.modelCosts]);
+
+    useEffect(() => {
+        if (!effectiveVideoModel) return;
+        const patch = reconcileVideoSettingsForModel(
+            { ...config, vquality: resolution as VideoResolution },
+            effectiveVideoModel,
+            billingPolicy.preferredMode,
+        );
+        if (patch.vquality && patch.vquality !== resolution) {
+            setResolution(patch.vquality);
+        }
+    }, [billingPolicy.preferredMode, config, effectiveVideoModel, resolution]);
 
     useEffect(() => {
         if (!sourceVideo?.durationMs || !settings) return;
@@ -1042,7 +1074,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                     maxShots: settings.maxShots,
                     maxShotDurationSeconds: billingPolicy.maxDurationSeconds,
                     minShotDurationSeconds: billingPolicy.minDurationSeconds,
-                    packForFixedBilling: billingPolicy.shouldPackByBilling,
+                    packMode: billingPolicy.packMode,
                     // 直接依据本地模型能力判定是否裁剪 R2V 切片，避免报价防抖竞态漏切。
                     includeClips: billingPolicy.supportsReferenceToVideo,
                     precomputed: useFreshSegments ? localAnalysis : null,
@@ -1246,9 +1278,18 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                             </span>
                                         )}
                                     </div>
-                                    {isBillingPacked && (
+                                    {isMergedByPolicy && (
                                         <p className="rounded-lg bg-[var(--studio-primary-soft)] px-3 py-1.5 text-xs text-[var(--studio-action)]">
-                                            按条计费（单条上限 {billingPolicy.maxDurationSeconds}s），已将 {rawCutCount} 个转场智能合并为 {effectiveSegments.length} 段省费
+                                            {billingPolicy.packMode === "fixedBilling"
+                                                ? `按条计费（单条 ${billingPolicy.minDurationSeconds}~${billingPolicy.maxDurationSeconds}s），已将 ${rawCutCount} 个转场智能合并为 ${effectiveSegments.length} 段省费（预计总时长约 ${estimatedTotalSeconds}s / 原片 ${sourceTotalSeconds}s）`
+                                                : `已将 ${rawCutCount} 个转场中低于模型最小时长（${billingPolicy.minDurationSeconds}s）的短镜智能合并为 ${effectiveSegments.length} 段，预计总时长约 ${estimatedTotalSeconds}s（原片 ${sourceTotalSeconds}s）`}
+                                        </p>
+                                    )}
+                                    {hasDurationInflation && paddedShortCount > 0 && (
+                                        <p className="rounded-lg border border-[var(--studio-line-strong)] bg-[var(--studio-surface)] px-3 py-1.5 text-xs text-[var(--studio-muted)]">
+                                            {segmentStrategy === "cut"
+                                                ? `当前「逐镜」保留了 ${paddedShortCount} 个低于 ${billingPolicy.minDurationSeconds}s 的短镜，预计生成总时长约 ${estimatedTotalSeconds}s（原片 ${sourceTotalSeconds}s）；可在高级设置切换为「智能防膨胀合并」降低成本。`
+                                                : `受单段上限（${billingPolicy.maxDurationSeconds}s）限制，仍有 ${paddedShortCount} 个短镜无法继续合并，将按模型最小时长 ${billingPolicy.minDurationSeconds}s 计费（预计总时长约 ${estimatedTotalSeconds}s / 原片 ${sourceTotalSeconds}s）。`}
                                         </p>
                                     )}
                                     {!isDirectMode && hasFreshAnalysis && hasOversizedSegment && (
@@ -1555,7 +1596,7 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                             <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--studio-muted)]">
                                                 <span>分段策略</span>
                                                 <span>
-                                                    {BILLING_UNIT_LABELS[billingPolicy.billingUnit] || "计费待同步"} · 单段上限 {billingPolicy.maxDurationSeconds}s
+                                                    {BILLING_UNIT_LABELS[billingPolicy.billingUnit] || "计费待同步"} · 单段 {billingPolicy.minDurationSeconds}~{billingPolicy.maxDurationSeconds}s
                                                 </span>
                                             </div>
                                             <div className="grid grid-cols-2 gap-1 rounded-lg bg-[var(--studio-surface-raised)] p-1" role="group" aria-label="分段策略">
@@ -1664,9 +1705,12 @@ export function CloneTool({ toolKey }: { toolKey: ViralCloneKey }) {
                                 <p className="text-xs text-[var(--studio-muted)]">
                                     {isDirectMode
                                         ? "直出复刻（1 镜整段直发 · 全能参考）"
-                                        : isBillingPacked
+                                        : isMergedByPolicy
                                             ? `首帧精控 · 智能合并 ${quote.data.estimatedShots} 段（原 ${rawCutCount} 镜） · 优先轨：${quote.data.videoMode === "reference-to-video" ? "全能参考" : "首帧图生视频"}`
                                             : `首帧精控 · 真实切分 ${quote.data.estimatedShots} 镜 · 优先轨：${quote.data.videoMode === "reference-to-video" ? "全能参考" : "首帧图生视频"}`}
+                                    {!isDirectMode && estimatedTotalSeconds > 0
+                                        ? ` · 预计总时长约 ${estimatedTotalSeconds}s`
+                                        : ""}
                                     {quote.data.analysisTokenBilled
                                         ? ` · 首帧与视频参考约 ${quote.data.totalCredits} 积分（拆解按 Token 另计）`
                                         : ` · 参考总积分约 ${quote.data.totalCredits}`}

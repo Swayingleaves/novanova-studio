@@ -251,3 +251,36 @@ test("主标签页未冲刷时非主标签页兜底冲刷合并批次", () => {
     assert.equal(notifications.length, 1);
     assert.equal(notifications[0].body, "有 2 个图片生成任务已完成。");
 });
+
+test("爆款复刻最终成片完成时触发提醒并跨标签页去重", () => {
+    const storage = createMemoryStorage();
+    const clock = createFakeClock();
+    let soundCount = 0;
+    const notifications: Array<{ title: string; body: string; tag: string }> = [];
+
+    const createTab = (tabId: string) => createTaskCompletionCoordinator({
+        getUserId: () => "user-1",
+        getStorage: () => storage,
+        now: clock.now,
+        setTimeoutFn: clock.setTimeoutFn,
+        clearTimeoutFn: clock.clearTimeoutFn,
+        tabId,
+        isPageBackground: () => true,
+        playSound: () => { soundCount += 1; },
+        showNotification: (payload) => { notifications.push(payload); },
+        getPermission: () => "granted",
+    });
+
+    const tabA = createTab("tab-a");
+    const tabB = createTab("tab-b");
+
+    tabA.handleCompletedViralCloneJob("job-99");
+    tabB.handleCompletedViralCloneJob("job-99");
+    clock.advanceBy(BATCH_MERGE_WINDOW_MS);
+
+    assert.equal(soundCount, 1);
+    assert.equal(notifications.length, 1);
+    assert.equal(notifications[0].title, "视频生成已完成");
+    assert.equal(notifications[0].body, "来自爆款复刻，请返回查看。");
+    assert.equal(notifications[0].tag, "novanova-task-complete:viral-clone:job-99");
+});

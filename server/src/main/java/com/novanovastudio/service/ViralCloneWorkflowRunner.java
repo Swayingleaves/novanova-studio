@@ -36,6 +36,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -60,6 +62,11 @@ public class ViralCloneWorkflowRunner {
     private static final long MAX_VIDEO_BYTES = 500L * 1024 * 1024;
     private static final Duration FRAME_REPERSIST_TIMEOUT = Duration.ofSeconds(60);
     private static final Set<String> TERMINAL_TASK_STATUSES = Set.of("success", "failed", "canceled");
+    private static final Pattern MEDIA_MENTION_PATTERN = Pattern.compile("(?i)@(?:图片|图像|视频|音频|image|video|audio)\\s*\\d+");
+    private static final Pattern IMAGE_MENTION_INDEX_PATTERN = Pattern.compile("(?i)@(?:图片|图像|image)\\s*(\\d+)");
+    private static final Pattern VIDEO_MENTION_PATTERN = Pattern.compile("(?i)@(?:视频|video)\\s*\\d+");
+    private static final Pattern POST_OVERLAY_NOTE_PATTERN = Pattern.compile(
+            "(?m)(^|[。；;\\n])\\s*后期[^。；;\\n]*(?:叠|留位|字幕|花字)[^。；;\\n]*[。；;]?");
 
     private final TeamTaskScopeService teamTaskScopeService;
     private final ViralCloneRepository repository;
@@ -380,6 +387,7 @@ public class ViralCloneWorkflowRunner {
                         sb.append("- s").append(s.shotIndex()).append("：")
                                 .append(JSON.toJSONString(s.scriptData())).append('\n');
                     }
+                    sb.append("请严格约束：imagePrompt 和 videoPrompt 中严禁出现 @图片N、@视频N、@音频N、图N 等编号标签（请用自然语言描述具体外貌、材质与场景细节），也严禁写入字幕、花字、角标或「后期可叠…」等剪辑备注（花字请仅填入 visualOverlayText）。\n");
                     sb.append("请仅输出合法 JSON：{ \"overallStyle\": \"\", \"pacing\": \"\", \"narrativeSummary\": \"\", \"characterGuidance\": \"\", \"anchorShot\": \"s")
                             .append(job.anchorShotIndex())
                             .append("\", \"shots\": [{\"shot\":\"s1\",\"title\":\"\",\"cameraMotion\":\"\",\"actionDescription\":\"\",\"dialogue\":\"\",\"visualOverlayText\":\"\",\"imagePrompt\":\"\",\"videoPrompt\":\"\"}] }");
@@ -578,10 +586,14 @@ public class ViralCloneWorkflowRunner {
                                 .append(safeText(p.appearance())).append("。");
                     }
                     if (shot.scriptData() != null && StringUtils.hasText(shot.scriptData().imagePrompt())) {
-                        prompt.append("\n镜头首帧描述：").append(shot.scriptData().imagePrompt());
+                        String sanitizedImagePrompt = stripMediaMentions(shot.scriptData().imagePrompt());
+                        if (StringUtils.hasText(sanitizedImagePrompt)) {
+                            prompt.append("\n镜头首帧描述：").append(sanitizedImagePrompt);
+                        }
                     }
-                    if (StringUtils.hasText(job.inputs().notes())) {
-                        prompt.append("\n用户要求：").append(job.inputs().notes());
+                    String rewrittenNotes = rewriteNotesForFrameRefs(job.inputs().notes(), extraRefs, refs);
+                    if (StringUtils.hasText(rewrittenNotes)) {
+                        prompt.append("\n用户要求：").append(rewrittenNotes);
                     }
 
                     String imgQuality = firstNonEmpty(job.inputs().imageQuality(), "medium");
@@ -952,16 +964,18 @@ public class ViralCloneWorkflowRunner {
                             prompt.append(template.instruction()).append('\n');
                         }
                         if (shot.scriptData() != null) {
-                            if (StringUtils.hasText(shot.scriptData().videoPrompt())) {
-                                prompt.append(shot.scriptData().videoPrompt());
-                            } else if (StringUtils.hasText(shot.scriptData().actionDescription())) {
-                                prompt.append(shot.scriptData().actionDescription());
+                            String rawMotionPrompt = StringUtils.hasText(shot.scriptData().videoPrompt())
+                                    ? shot.scriptData().videoPrompt()
+                                    : shot.scriptData().actionDescription();
+                            String sanitizedMotionPrompt = sanitizeShotVideoPrompt(rawMotionPrompt);
+                            if (StringUtils.hasText(sanitizedMotionPrompt)) {
+                                prompt.append(sanitizedMotionPrompt);
                             }
                             if ("native".equals(job.audioStrategy()) && StringUtils.hasText(shot.scriptData().dialogue())) {
                                 prompt.append("\n人物口播台词：").append(shot.scriptData().dialogue());
                             }
                         }
-                        if (StringUtils.hasText(job.inputs().notes())) {
+                        if (StringUtils.hasText(job.inputs().notes()) && !containsMediaMentions(job.inputs().notes())) {
                             prompt.append("\n补充要求：").append(job.inputs().notes());
                         }
 
@@ -1294,8 +1308,12 @@ public class ViralCloneWorkflowRunner {
         }
         if (StringUtils.hasText(input.notes())) {
             sb.append("用户补充要求：").append(input.notes()).append('\n');
+            if (!replaceRefs.isEmpty() && containsMediaMentions(input.notes())) {
+                sb.append("（注：用户补充要求中的 @视频1 指原参考视频，@图片1..@图片N 按顺序对应上方替换参考图）\n");
+            }
         }
-        sb.append("若某镜头目标时长较长（例如 >= 10s）且其 2×2 关键帧网格图呈现多个景别变化或画面切换，请在 videoPrompt 中按时间顺序编排多景别运镜与切换节奏，确保单次生成内完整覆盖起承转合。\n");
+        sb.append("若某镜头的 2×2 关键帧网格图呈现多个景别变化或画面切换，请在 videoPrompt 中按时间顺序编排多景别运镜与切换节奏，确保单次生成内完整覆盖起承转合。\n");
+        sb.append("提示词纯净要求：严禁在 imagePrompt 和 videoPrompt 中出现 @图片N、@视频N、@音频N、图N 等编号标签，必须使用自然语言具体描述替换后的人物外貌、商品花纹材质与场景细节；严禁在 imagePrompt 和 videoPrompt 中写入字幕、花字、角标或“后期可叠『...』/ 后期下方留位叠...”等后期剪辑备注（原片文字或建议花字仅填入 visualOverlayText 字段）。\n");
         sb.append("本批分镜列表（必须严格使用 s1, s2... 作为 shot 字段）：\n");
         for (StoredShotAsset s : shots) {
             sb.append("- shot=s").append(s.shot().shotIndex())
@@ -1510,6 +1528,93 @@ public class ViralCloneWorkflowRunner {
         if (lower.contains("quicktime")) return ".mov";
         if (lower.contains("webm")) return ".webm";
         return ".mp4";
+    }
+
+    /**
+     * 判断文本是否包含 @图片N / @视频N / @音频N 等多模态引用标签。
+     *
+     * @param text String 待检查文本
+     * @return boolean 是否包含媒体引用标签
+     */
+    static boolean containsMediaMentions(String text) {
+        return StringUtils.hasText(text) && MEDIA_MENTION_PATTERN.matcher(text).find();
+    }
+
+    /**
+     * 清理文本中的 @图片N / @视频N / @音频N 引用标签并规范化空白。
+     *
+     * @param text String 原始文本
+     * @return String 清理后的文本
+     */
+    static String stripMediaMentions(String text) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        return MEDIA_MENTION_PATTERN.matcher(text).replaceAll("")
+                .replaceAll("[ \\t]{2,}", " ")
+                .trim();
+    }
+
+    /**
+     * 清洗分镜视频生成提示词：移除失效的 @引用 标签与后期叠字/字幕剪辑备注。
+     *
+     * @param text String 原始分镜视频提示词
+     * @return String 清洗后的提示词
+     */
+    static String sanitizeShotVideoPrompt(String text) {
+        String stripped = stripMediaMentions(text);
+        if (!StringUtils.hasText(stripped)) {
+            return "";
+        }
+        return POST_OVERLAY_NOTE_PATTERN.matcher(stripped).replaceAll("$1")
+                .replaceAll("[ \\t]{2,}", " ")
+                .replaceAll("\\n{3,}", "\n\n")
+                .trim();
+    }
+
+    /**
+     * 将首帧图生图场景下用户补充要求中的 @视频N / @图片N 改写为实际传入参考图的「图N」编号。
+     *
+     * @param notes     String 用户补充要求
+     * @param extraRefs List<AiTaskMediaReference> 替换人物/商品原始参考图列表（对应 @图片1..N）
+     * @param refs      List<AiTaskMediaReference> 本次首帧图生图实际提交的参考图列表
+     * @return String 改写后的文本
+     */
+    static String rewriteNotesForFrameRefs(String notes,
+                                           List<AiTaskMediaReference> extraRefs,
+                                           List<AiTaskMediaReference> refs) {
+        if (!StringUtils.hasText(notes)) {
+            return "";
+        }
+        String rewritten = VIDEO_MENTION_PATTERN.matcher(notes).replaceAll("图1（原镜头首帧）");
+        Matcher matcher = IMAGE_MENTION_INDEX_PATTERN.matcher(rewritten);
+        StringBuilder sb = new StringBuilder();
+        while (matcher.find()) {
+            String replacement = "";
+            try {
+                int idx = Integer.parseInt(matcher.group(1));
+                if (extraRefs != null && refs != null && idx >= 1 && idx <= extraRefs.size()) {
+                    String targetKey = extraRefs.get(idx - 1).storageKey();
+                    int pos = -1;
+                    for (int i = 0; i < refs.size(); i++) {
+                        if (targetKey != null && targetKey.equals(refs.get(i).storageKey())) {
+                            pos = i;
+                            break;
+                        }
+                    }
+                    if (pos >= 0) {
+                        replacement = "图" + (pos + 1);
+                    }
+                }
+            } catch (NumberFormatException ignored) {
+                replacement = "";
+            }
+            matcher.appendReplacement(sb, Matcher.quoteReplacement(replacement));
+        }
+        matcher.appendTail(sb);
+        return MEDIA_MENTION_PATTERN.matcher(sb.toString()).replaceAll("")
+                .replaceAll("[ \\t]{2,}", " ")
+                .trim();
     }
 
     private static String firstNonEmpty(String primary, String fallback) {

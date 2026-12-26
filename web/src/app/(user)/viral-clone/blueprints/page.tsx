@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Modal } from "antd";
 import {
@@ -20,6 +20,7 @@ import {
     JOB_STATUS_LABELS,
     type AudioStrategy,
 } from "@/features/viral-clone/modes";
+import { notifyCompletedViralCloneJob } from "@/features/ai-task/lib/task-completion-notification";
 import {
     subscribeComposeComplete,
     useComposeQueueStore,
@@ -69,6 +70,7 @@ export default function ViralCloneBlueprintsPage() {
     const client = useQueryClient();
     const { modal, message } = App.useApp();
     const enqueueCompose = useComposeQueueStore((state) => state.enqueueCompose);
+    const prevBatchJobStatusRef = useRef<Map<string, string>>(new Map());
     const composeProgressByJob = useComposeQueueStore((state) => state.progressByJobId);
     const activeComposeId = useComposeQueueStore((state) => state.activeJobId);
     const composeQueue = useComposeQueueStore((state) => state.queue);
@@ -105,12 +107,18 @@ export default function ViralCloneBlueprintsPage() {
         });
     }, [client]);
 
-    // 批次看板自动串行合片处于 composing 态的变体。
+    // 批次看板自动串行合片处于 composing 态的变体，并在变体跃迁为 success 时触发完成提醒。
     useEffect(() => {
-        if (!batchesQuery.data?.length || !isWebCodecsSupported()) return;
+        if (!batchesQuery.data?.length) return;
+        const canAutoCompose = isWebCodecsSupported();
         for (const batch of batchesQuery.data) {
             for (const job of batch.jobs) {
-                if (job.status === "composing") {
+                const prev = prevBatchJobStatusRef.current.get(job.jobId);
+                if (prev && prev !== "success" && job.status === "success") {
+                    notifyCompletedViralCloneJob(job.jobId);
+                }
+                prevBatchJobStatusRef.current.set(job.jobId, job.status);
+                if (canAutoCompose && job.status === "composing") {
                     enqueueCompose(job.jobId);
                 }
             }

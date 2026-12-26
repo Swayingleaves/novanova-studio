@@ -865,4 +865,66 @@ class AiTaskServiceTest {
         Assertions.assertThrows(BusinessException.class, () -> service.quoteTaskCredits(reversedRequest).block());
     }
 
+    /** 爆款复刻解析视频模型画像时应支持 768p 分辨率回退并校验内置模型视频参考上限。 */
+    @Test
+    void shouldResolve768pAndRespectVideoRefLimitForViralCloneModelProfile() {
+        AiTaskDtos.AiChannelConfig channel = new AiTaskDtos.AiChannelConfig(
+                "channel-1", "视频渠道", "https://example.com", "key", "nana",
+                List.of("minimax_h3_fast", "minimax_h3_zero_vid", "minimax_h3_unpriced_ref"));
+        when(channelModelConfigService.getPlatformAiChannels()).thenReturn(Mono.just(List.of(channel)));
+
+        var fastConfig = new PersistenceDtos.ModelConfig(
+                "model-config-minimax-fast", "channel-1", "minimax_h3_fast", "video",
+                List.of(VideoGenerationMode.IMAGE_TO_VIDEO, "audio-input"), true, 0, java.math.BigDecimal.ZERO,
+                true, "high", "second", 1, new JSONObject(),
+                new VideoBillingConfiguration("second", 4, 15,
+                        Map.of(VideoGenerationMode.IMAGE_TO_VIDEO, Map.of("768p", new java.math.BigDecimal("0.6"))),
+                        null, 6, 0, 3, "openai"),
+                null, null, false, Map.of());
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(fastConfig)));
+
+        var fastProfile = service.resolveVideoCloneModelProfile("channel-1::minimax_h3_fast", "720p").block();
+        Assertions.assertNotNull(fastProfile);
+        Assertions.assertEquals("768p", fastProfile.resolvedResolution());
+        Assertions.assertTrue(fastProfile.supportsImageToVideo());
+        Assertions.assertFalse(fastProfile.supportsReferenceToVideo());
+        Assertions.assertEquals(VideoGenerationMode.IMAGE_TO_VIDEO, fastProfile.preferredMode());
+
+        // 同时声明 R2V 与 I2V，但 maximumReferenceVideoCount=0 -> 禁用 R2V 并回退到 I2V 768p
+        var zeroVidRefConfig = new PersistenceDtos.ModelConfig(
+                "model-config-zero-vid-ref", "channel-1", "minimax_h3_zero_vid", "video",
+                List.of(VideoGenerationMode.IMAGE_TO_VIDEO, VideoGenerationMode.REFERENCE_TO_VIDEO, "audio-input"),
+                true, 0, java.math.BigDecimal.ZERO, true, "high", "second", 1, new JSONObject(),
+                new VideoBillingConfiguration("second", 4, 15,
+                        Map.of(
+                                VideoGenerationMode.IMAGE_TO_VIDEO, Map.of("768p", new java.math.BigDecimal("0.6")),
+                                VideoGenerationMode.REFERENCE_TO_VIDEO, Map.of("768p", new java.math.BigDecimal("0.6"))),
+                        null, 6, 0, 3, "openai"),
+                null, null, false, Map.of());
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(zeroVidRefConfig)));
+
+        var zeroVidProfile = service.resolveVideoCloneModelProfile("channel-1::minimax_h3_zero_vid", "720p").block();
+        Assertions.assertNotNull(zeroVidProfile);
+        Assertions.assertFalse(zeroVidProfile.supportsReferenceToVideo());
+        Assertions.assertTrue(zeroVidProfile.supportsImageToVideo());
+        Assertions.assertEquals("768p", zeroVidProfile.resolvedResolution());
+
+        // R2V 声明存在且 videoCount=2，但 R2V 未配置价格而 I2V 配置了 768p -> 不报错并回退 I2V 768p
+        var unpricedRefConfig = new PersistenceDtos.ModelConfig(
+                "model-config-unpriced-ref", "channel-1", "minimax_h3_unpriced_ref", "video",
+                List.of(VideoGenerationMode.IMAGE_TO_VIDEO, VideoGenerationMode.REFERENCE_TO_VIDEO),
+                true, 0, java.math.BigDecimal.ZERO, true, "high", "second", 1, new JSONObject(),
+                new VideoBillingConfiguration("second", 4, 15,
+                        Map.of(VideoGenerationMode.IMAGE_TO_VIDEO, Map.of("768p", new java.math.BigDecimal("0.6"))),
+                        null, 6, 2, 0, "openai"),
+                null, null, false, Map.of());
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(unpricedRefConfig)));
+
+        var unpricedRefProfile = service.resolveVideoCloneModelProfile("channel-1::minimax_h3_unpriced_ref", "720p").block();
+        Assertions.assertNotNull(unpricedRefProfile);
+        Assertions.assertFalse(unpricedRefProfile.supportsReferenceToVideo());
+        Assertions.assertTrue(unpricedRefProfile.supportsImageToVideo());
+        Assertions.assertEquals("768p", unpricedRefProfile.resolvedResolution());
+    }
+
 }

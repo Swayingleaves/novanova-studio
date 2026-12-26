@@ -52,8 +52,8 @@ export const DEFAULT_MAX_SHOT_DURATION_SECONDS = 15;
 export type SegmentStrategy = "auto" | "cut";
 
 export const SEGMENT_STRATEGY_OPTIONS: Array<{ value: SegmentStrategy; label: string; hint: string }> = [
-    { value: "auto", label: "智能按计费优化（推荐）", hint: "按条计费时自动合并相邻短镜省费，按秒/Token 计费保持逐镜精细拆解" },
-    { value: "cut", label: "按转场精细逐镜（画质优先）", hint: "保留原视频真实转场切点，逐镜独立生成" },
+    { value: "auto", label: "智能防膨胀合并（推荐）", hint: "按条计费合并为最少段数；按秒/Token 计费自动合并低于模型最小时长的短镜，防止总时长膨胀和重复扣费" },
+    { value: "cut", label: "按转场精细逐镜（画质优先）", hint: "保留原视频真实转场切点逐镜独立生成；若短镜低于模型最小时长，总生成时长会高于原片" },
 ];
 
 export const AUDIO_STRATEGY_OPTIONS: Array<{ value: AudioStrategy; label: string; hint: string }> = [

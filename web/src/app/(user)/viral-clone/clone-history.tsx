@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
 import { Eye, Film, RefreshCw, Sparkles, XCircle } from "lucide-react";
@@ -10,6 +10,7 @@ import {
     viralCloneModes,
     type ViralCloneKey,
 } from "@/features/viral-clone/modes";
+import { notifyCompletedViralCloneJob } from "@/features/ai-task/lib/task-completion-notification";
 import {
     subscribeComposeComplete,
     useComposeQueueStore,
@@ -216,6 +217,7 @@ export function CloneHistory({
     const enqueueCompose = useComposeQueueStore((state) => state.enqueueCompose);
     const [status, setStatus] = useState("");
     const [page, setPage] = useState(1);
+    const prevStatusByJobIdRef = useRef<Map<string, string>>(new Map());
 
     const { data, error } = useQuery({
         queryKey: [...viralCloneHistoryKey(), toolKey, status, page],
@@ -229,6 +231,18 @@ export function CloneHistory({
             void client.invalidateQueries({ queryKey: viralCloneHistoryKey() });
         });
     }, [client]);
+
+    // 侦测到非合片路径（直出/单镜直通）状态跃迁为 success 时触发完成提醒（跨标签页按 jobId 去重）。
+    useEffect(() => {
+        if (!data?.items?.length) return;
+        for (const item of data.items) {
+            const prev = prevStatusByJobIdRef.current.get(item.jobId);
+            if (prev && prev !== "success" && item.status === "success") {
+                notifyCompletedViralCloneJob(item.jobId);
+            }
+            prevStatusByJobIdRef.current.set(item.jobId, item.status);
+        }
+    }, [data?.items]);
 
     // 侦测到 composing 任务自动入队单例串行合片队列（受失败熔断与 Web Locks 跨标签互斥保护）。
     useEffect(() => {

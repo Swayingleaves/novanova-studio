@@ -3,6 +3,7 @@ import test from "node:test";
 import type { AiConfig } from "@/features/settings/stores/use-config-store";
 import {
     packSegmentsForFixedBilling,
+    packShortSegmentsForMinDuration,
     resolveVideoModelBillingPolicy,
     type SegmentRange,
 } from "./billing-segment-policy.ts";
@@ -10,8 +11,8 @@ import {
 function segsFromDurations(durationsSec: number[]): SegmentRange[] {
     let cursor = 0;
     return durationsSec.map((sec, idx) => {
-        const startMs = cursor * 1000;
-        const endMs = (cursor + sec) * 1000;
+        const startMs = Math.round(cursor * 1000);
+        const endMs = Math.round((cursor + sec) * 1000);
         cursor += sec;
         return { shotIndex: idx + 1, startMs, endMs, durationSeconds: sec };
     });
@@ -110,6 +111,7 @@ test("resolveVideoModelBillingPolicy handles duration limits 4/8/12/48/60/120/-1
         assert.equal(policy.maxDurationSeconds, expectedMax, `configured=${configured}`);
         assert.equal(policy.referenceMaxSeconds, expectedRefMax, `configured=${configured}`);
         assert.equal(policy.shouldPackByBilling, true);
+        assert.equal(policy.packMode, "fixedBilling");
     }
 });
 
@@ -208,6 +210,7 @@ test("resolveVideoModelBillingPolicy strictly matches channel::model without cro
         maxDurationSeconds: 15,
         referenceMaxSeconds: 15,
         shouldPackByBilling: false,
+        packMode: "minDuration",
     });
 
     // 无前缀裸名可回退匹配。
@@ -217,7 +220,7 @@ test("resolveVideoModelBillingPolicy strictly matches channel::model without cro
     assert.equal(bareMatched.supportsReferenceToVideo, true);
 });
 
-test("resolveVideoModelBillingPolicy disables packing for second/token/unknown billing or cut strategy", () => {
+test("resolveVideoModelBillingPolicy uses minDuration packing for second/token/unknown billing and none for cut", () => {
     for (const unit of ["second", "token"] as const) {
         const config = makeConfig([
             {
@@ -235,6 +238,8 @@ test("resolveVideoModelBillingPolicy disables packing for second/token/unknown b
         const policy = resolveVideoModelBillingPolicy(config, "ch::vid", "auto");
         assert.equal(policy.billingUnit, unit);
         assert.equal(policy.shouldPackByBilling, false);
+        assert.equal(policy.packMode, "minDuration");
+        assert.equal(resolveVideoModelBillingPolicy(config, "ch::vid", "cut").packMode, "none");
     }
 
     const genConfig = makeConfig([
@@ -251,5 +256,88 @@ test("resolveVideoModelBillingPolicy disables packing for second/token/unknown b
         },
     ]);
     assert.equal(resolveVideoModelBillingPolicy(genConfig, "ch::vid", "cut").shouldPackByBilling, false);
+    assert.equal(resolveVideoModelBillingPolicy(genConfig, "ch::vid", "cut").packMode, "none");
     assert.equal(resolveVideoModelBillingPolicy(makeConfig([]), "missing", "auto").shouldPackByBilling, false);
+    assert.equal(resolveVideoModelBillingPolicy(makeConfig([]), "missing", "auto").packMode, "minDuration");
+    assert.equal(resolveVideoModelBillingPolicy(makeConfig([]), "missing", "cut").packMode, "none");
+});
+
+test("packShortSegmentsForMinDuration merges 28s fast-cut shots to avoid inflating to 50s+", () => {
+    // 28s / 11 cuts ([2.5]*10 + [3.0]), min=5, max=15 -> without packing: 11 * 5 = 55s
+    const cuts11 = segsFromDurations([2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 3]);
+    const packed11 = packShortSegmentsForMinDuration(cuts11, 15000, 5, 12);
+    const total11 = packed11.reduce((sum, s) => sum + s.durationSeconds, 0);
+    assert.equal(packed11.length, 5);
+    assert.ok(total11 <= 30, `expected <= 30s, got ${total11}s`);
+    for (const seg of packed11) {
+        assert.ok(seg.endMs - seg.startMs >= 5000);
+        assert.ok(seg.endMs - seg.startMs <= 15000);
+    }
+
+    // 28s / 10 cuts ([2.8]*10), min=5, max=15 -> without packing: 10 * 5 = 50s
+    const cuts10 = segsFromDurations(Array.from({ length: 10 }, () => 2.8));
+    const packed10 = packShortSegmentsForMinDuration(cuts10, 15000, 5, 12);
+    const total10 = packed10.reduce((sum, s) => sum + s.durationSeconds, 0);
+    assert.equal(packed10.length, 5);
+    assert.equal(total10, 30);
+    assert.equal(packed10[0].startMs, 0);
+    assert.equal(packed10[packed10.length - 1].endMs, 28000);
+});
+
+test("packShortSegmentsForMinDuration preserves normal cuts and handles edge constraints safely", () => {
+    // 正常长度分镜（均 >= 5s）不得被过度合并
+    const normal = segsFromDurations([7, 7, 7, 7]);
+    const kept = packShortSegmentsForMinDuration(normal, 15000, 5, 12);
+    assert.equal(kept.length, 4);
+    assert.deepEqual(
+        kept.map((s) => s.durationSeconds),
+        [7, 7, 7, 7],
+    );
+
+    // [2, 8, 2] min=4 max=15 -> 合并为 1 段 12s（零填充）
+    const sand = segsFromDurations([2, 8, 2]);
+    const packedSand = packShortSegmentsForMinDuration(sand, 15000, 4, 12);
+    assert.equal(packedSand.length, 1);
+    assert.deepEqual([packedSand[0].startMs, packedSand[0].endMs, packedSand[0].durationSeconds], [0, 12000, 12]);
+
+    // [2, 14, 2] min=5 max=15 -> 严守 max=15s 上限，不产生超长合并
+    const tight = segsFromDurations([2, 14, 2]);
+    const packedTight = packShortSegmentsForMinDuration(tight, 15000, 5, 12);
+    assert.equal(packedTight.length, 3);
+    for (const seg of packedTight) {
+        assert.ok(seg.endMs - seg.startMs <= 15000);
+    }
+
+    // maxShots 上限兜底
+    const capped = packShortSegmentsForMinDuration(segsFromDurations([6, 6, 6, 6]), 15000, 5, 2);
+    assert.equal(capped.length, 2);
+    assert.equal(capped[0].startMs, 0);
+    assert.equal(capped[1].endMs, 24000);
+});
+
+test("resolveVideoModelBillingPolicy disables reference-to-video when builtin maximumReferenceVideoCount is 0", () => {
+    const config = makeConfig([
+        {
+            model: "nana::minimax_h3_fast",
+            isCustomModel: false,
+            capabilities: ["image-to-video", "reference-to-video", "audio-input"],
+            videoBillingConfiguration: {
+                billingUnit: "second",
+                minimumDurationSeconds: 4,
+                maximumDurationSeconds: 15,
+                maximumReferenceImageCount: 6,
+                maximumReferenceVideoCount: 0,
+                maximumReferenceAudioCount: 3,
+                modePrices: {
+                    "image-to-video": { "768p": "0.6" },
+                    "reference-to-video": { "768p": "0.6" },
+                },
+            },
+        },
+    ]);
+    const policy = resolveVideoModelBillingPolicy(config, "nana::minimax_h3_fast", "auto");
+    assert.equal(policy.supportsReferenceToVideo, false);
+    assert.equal(policy.supportsImageToVideo, true);
+    assert.equal(policy.preferredMode, "image-to-video");
+    assert.equal(policy.packMode, "minDuration");
 });

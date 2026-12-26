@@ -411,6 +411,112 @@ class ViralCloneWorkflowRunnerTest {
                         && "image:char-1".equals(req.references().get(2).storageKey())), any());
     }
 
+    /** 图生视频提示词应清洗失效的 @引用 标签与后期叠字备注，跳过含 @引用 的补充要求并保留原生口播台词。 */
+    @Test
+    void sanitizesVideoPromptAndSkipsMentionNotesWhileKeepingDialogue() {
+        CloneInput input = new CloneInput(
+                "singleShot", 1L, "faithful", "video:source",
+                List.of(), null, null, List.of(), null, null,
+                "9:16", "720p", "img-model", "vid-model",
+                "把@视频1中的讲解商品替换为@图片1，床替换为@图片2", "native",
+                false, "medium", "2K");
+        JobRow job = new JobRow("job-sanitize", 0L, 42L, null, UUID.randomUUID(), "singleShot",
+                "generatingVideos", false, "native", input, null, 1, 0, List.of(), 1, new JSONObject(),
+                new AnalysisSummary("", "", "", "", 1, 1),
+                new ResultData(null, null, null, null, null, null, null, null, "native"),
+                65, "", null, null);
+        ShotRow shot = buildShot("job-sanitize", 1, "image:frame-ok", "frame-task-ok", null, null,
+                new ShotScriptData("镜头1", "固定", "动作", "一抖就铺开了。", "首帧词",
+                        "0–1.1秒，@图片1碎花被扬起，落向@图片2床面。后期可叠『铺开就能盖』，不沿用原片促销数字。"));
+        com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile cosFile =
+                new com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile(
+                        "cos", "https://cos.example.com/ok.png", "images/ok.png",
+                        "bucket", "ap-chongqing", 1024L, "image/png", "2026-12-26T00:00:00Z");
+        when(repository.findJob("job-sanitize")).thenReturn(Mono.just(job));
+        when(repository.listShots("job-sanitize")).thenReturn(Flux.just(shot));
+        when(persistenceService.getMediaInfoForUser(eq(42L), anyString(), any()))
+                .thenReturn(Mono.just(new com.novanovastudio.dto.PersistenceDtos.UploadedMediaResponse(
+                        "image:frame-ok", "https://cos.example.com/ok.png", 1024L, "image/png",
+                        720, 1280, null, cosFile, null, null)));
+        AiGenerationTaskResponse created = taskResponse("vid-sanitize", "video", "success",
+                JSONObject.of("storageKey", "video:done-sanitize"), null);
+        when(aiTaskService.createTaskForUser(eq(42L), any(), any())).thenReturn(Mono.just(created));
+        when(aiTaskService.getTaskForUser(42L, "vid-sanitize")).thenReturn(Mono.just(created));
+
+        runner.process("job-sanitize").block(java.time.Duration.ofSeconds(10));
+
+        verify(aiTaskService).createTaskForUser(eq(42L), argThat(req -> {
+            String p = req.prompt();
+            return p.contains("碎花被扬起，落向床面。")
+                    && p.contains("人物口播台词：一抖就铺开了。")
+                    && !p.contains("@图片1")
+                    && !p.contains("@图片2")
+                    && !p.contains("@视频1")
+                    && !p.contains("后期可叠")
+                    && !p.contains("补充要求：");
+        }), any());
+    }
+
+    /** 不含媒体引用的纯风格补充要求应继续保留在分镜视频提示词中。 */
+    @Test
+    void keepsPlainStyleNotesInShotVideoPrompt() {
+        CloneInput input = new CloneInput(
+                "singleShot", 1L, "faithful", "video:source",
+                List.of(), null, null, List.of(), null, null,
+                "9:16", "720p", "img-model", "vid-model",
+                "整体暖色调，节奏轻快", "native",
+                false, "medium", "2K");
+        JobRow job = new JobRow("job-plain-notes", 0L, 42L, null, UUID.randomUUID(), "singleShot",
+                "generatingVideos", false, "native", input, null, 1, 0, List.of(), 1, new JSONObject(),
+                new AnalysisSummary("", "", "", "", 1, 1),
+                new ResultData(null, null, null, null, null, null, null, null, "native"),
+                65, "", null, null);
+        ShotRow shot = buildShot("job-plain-notes", 1, "image:frame-ok", "frame-task-ok", null, null,
+                new ShotScriptData("镜头1", "固定", "动作", "", "首帧词", "缓慢推进展示被面质感。"));
+        com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile cosFile =
+                new com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile(
+                        "cos", "https://cos.example.com/ok.png", "images/ok.png",
+                        "bucket", "ap-chongqing", 1024L, "image/png", "2026-12-26T00:00:00Z");
+        when(repository.findJob("job-plain-notes")).thenReturn(Mono.just(job));
+        when(repository.listShots("job-plain-notes")).thenReturn(Flux.just(shot));
+        when(persistenceService.getMediaInfoForUser(eq(42L), anyString(), any()))
+                .thenReturn(Mono.just(new com.novanovastudio.dto.PersistenceDtos.UploadedMediaResponse(
+                        "image:frame-ok", "https://cos.example.com/ok.png", 1024L, "image/png",
+                        720, 1280, null, cosFile, null, null)));
+        AiGenerationTaskResponse created = taskResponse("vid-plain", "video", "success",
+                JSONObject.of("storageKey", "video:done-plain"), null);
+        when(aiTaskService.createTaskForUser(eq(42L), any(), any())).thenReturn(Mono.just(created));
+        when(aiTaskService.getTaskForUser(42L, "vid-plain")).thenReturn(Mono.just(created));
+
+        runner.process("job-plain-notes").block(java.time.Duration.ofSeconds(10));
+
+        verify(aiTaskService).createTaskForUser(eq(42L), argThat(req ->
+                req.prompt().contains("补充要求：整体暖色调，节奏轻快")), any());
+    }
+
+    /** 首帧图生图补充要求应将 @视频1/@图片N 改写为实际参考图编号，且清洗函数应移除留位叠字备注。 */
+    @Test
+    void rewritesFrameNotesMentionsToActualRefPositions() {
+        var extra1 = new com.novanovastudio.dto.AiTaskDtos.AiTaskMediaReference(
+                "image:p1", "商品1", "image/png", "image:p1", "https://cos.example.com/p1.png");
+        var extra2 = new com.novanovastudio.dto.AiTaskDtos.AiTaskMediaReference(
+                "image:p2", "商品2", "image/png", "image:p2", "https://cos.example.com/p2.png");
+        var src = new com.novanovastudio.dto.AiTaskDtos.AiTaskMediaReference(
+                "image:src", "原镜头首帧", "image/png", "image:src", "https://cos.example.com/src.png");
+        var anchor = new com.novanovastudio.dto.AiTaskDtos.AiTaskMediaReference(
+                "image:anchor", "锚点镜定妆参考", "image/png", "image:anchor", "https://cos.example.com/anchor.png");
+
+        String rewritten = ViralCloneWorkflowRunner.rewriteNotesForFrameRefs(
+                "把@视频1中的讲解商品替换为@图片1，床替换为@图片2",
+                List.of(extra1, extra2),
+                List.of(src, anchor, extra1, extra2));
+        assertEquals("把图1（原镜头首帧）中的讲解商品替换为图3，床替换为图4", rewritten);
+
+        String cleaned = ViralCloneWorkflowRunner.sanitizeShotVideoPrompt(
+                "保持右侧柔光和安静神态，不做夸张的弹起。后期下方留位叠『蓬松柔软』。");
+        assertEquals("保持右侧柔光和安静神态，不做夸张的弹起。", cleaned);
+    }
+
     private JobRow buildJob(String id, String status, String analysisTaskId, boolean pauseAtCheckpoints) {
         CloneInput input = new CloneInput(
                 "singleShot", 1L, "faithful", "video:source",

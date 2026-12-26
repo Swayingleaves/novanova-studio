@@ -711,6 +711,25 @@ public class AiTaskService {
      * @param desiredResolution String 期望分辨率（如 720P、1080P）
      * @return Mono<VideoCloneModelProfile> 视频模型能力画像
      */
+    private static final List<String> VIDEO_CLONE_RESOLUTION_FALLBACK_ORDER = List.of(
+            VideoResolution.RESOLUTION_720P,
+            VideoResolution.RESOLUTION_768P,
+            VideoResolution.RESOLUTION_1080P,
+            VideoResolution.RESOLUTION_1088P,
+            VideoResolution.RESOLUTION_1440P,
+            VideoResolution.RESOLUTION_2K,
+            VideoResolution.RESOLUTION_480P,
+            VideoResolution.RESOLUTION_4K,
+            VideoResolution.AUTO
+    );
+
+    /**
+     * 解析爆款复刻视频模型能力画像（支持模式、时长上下限、参考图上限及音轨开关状态）。
+     *
+     * @param model String 视频模型标识（为空时回退平台默认视频模型）
+     * @param desiredResolution String 期望分辨率（如 720P、1080P）
+     * @return Mono<VideoCloneModelProfile> 视频模型能力画像
+     */
     public Mono<VideoCloneModelProfile> resolveVideoCloneModelProfile(String model, String desiredResolution) {
         return resolveModel(TYPE_VIDEO, model == null ? "" : model.trim()).map(resolved -> {
             List<String> capabilities = resolved.capabilities() == null ? List.of() : resolved.capabilities();
@@ -771,14 +790,28 @@ public class AiTaskService {
                 refMaxImg = Math.max(1, billing.effectiveMaximumReferenceImageCount());
                 imgMin = minD;
                 imgMax = maxD;
+                refCap = refCap
+                        && billing.effectiveMaximumReferenceVideoCount() >= 1
+                        && billing.effectiveMaximumReferenceImageCount() >= 1;
+                imgCap = imgCap && billing.effectiveMaximumReferenceImageCount() >= 1;
             }
 
-            // 校验所选分辨率在目标模式下的定价可用性，不可用时在常见档位中回退。
-            String resolvedResolution = resolveUsableVideoResolution(billing, resolved.isCustomModel(),
-                    refCap ? VideoGenerationMode.REFERENCE_TO_VIDEO : VideoGenerationMode.IMAGE_TO_VIDEO, resolution, refCap);
+            // 分别在全能参考与图生视频模式下查找可用定价分辨率（覆盖 768p/1088p/1440p/2k/4k 等档位），优先采用全能参考。
+            String resolvedResolution = resolution;
             if (!resolved.isCustomModel() && billing != null) {
-                refCap = refCap && billing.hasPrice(VideoGenerationMode.REFERENCE_TO_VIDEO, resolvedResolution, true);
-                imgCap = imgCap && billing.hasPrice(VideoGenerationMode.IMAGE_TO_VIDEO, resolvedResolution, false);
+                String refResolution = refCap
+                        ? findUsableVideoResolution(billing, VideoGenerationMode.REFERENCE_TO_VIDEO, resolution, true)
+                        : null;
+                String imgResolution = imgCap
+                        ? findUsableVideoResolution(billing, VideoGenerationMode.IMAGE_TO_VIDEO, resolution, false)
+                        : null;
+                if (refResolution != null) {
+                    resolvedResolution = refResolution;
+                } else if (imgResolution != null) {
+                    resolvedResolution = imgResolution;
+                }
+                refCap = refResolution != null && billing.hasPrice(VideoGenerationMode.REFERENCE_TO_VIDEO, resolvedResolution, true);
+                imgCap = imgResolution != null && billing.hasPrice(VideoGenerationMode.IMAGE_TO_VIDEO, resolvedResolution, false);
             }
             if (!refCap && !imgCap) {
                 throw new BusinessException(ErrorCode.BUSINESS_ERROR, "所选视频模型未启用图生视频或全能参考能力");
@@ -792,20 +825,26 @@ public class AiTaskService {
         });
     }
 
-    private String resolveUsableVideoResolution(VideoBillingConfiguration billing, boolean customModel, String mode,
+    /**
+     * 查找指定视频模式在期望分辨率或回退顺序中首个已配置单价的分辨率。
+     *
+     * @param billing VideoBillingConfiguration 视频分档计费配置
+     * @param mode String 视频生成模式
+     * @param desired String 期望分辨率
+     * @param hasVideoRef boolean 是否包含视频参考输入
+     * @return String 命中的可用分辨率，均未定价时返回 null
+     */
+    private String findUsableVideoResolution(VideoBillingConfiguration billing, String mode,
             String desired, boolean hasVideoRef) {
-        if (customModel || billing == null) {
-            return desired;
-        }
         if (billing.hasPrice(mode, desired, hasVideoRef)) {
             return desired;
         }
-        for (String candidate : List.of("720p", "1080p", "480p", "auto")) {
+        for (String candidate : VIDEO_CLONE_RESOLUTION_FALLBACK_ORDER) {
             if (billing.hasPrice(mode, candidate, hasVideoRef)) {
                 return candidate;
             }
         }
-        return desired;
+        return null;
     }
 
     /**

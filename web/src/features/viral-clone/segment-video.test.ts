@@ -58,3 +58,25 @@ test("computeViralCloneSegments packs cuts for fixed billing and splits 25s into
     assert.equal(singleCap.length, 1);
     assert.deepEqual([singleCap[0].startMs, singleCap[0].endMs], [0, 25000]);
 });
+
+test("computeViralCloneSegments prevents 28s fast-cut duration inflation under minDuration packMode", () => {
+    // 10 个 2.8s 快剪镜（总计 28s），min=5, max=15
+    const cuts = Array.from({ length: 9 }, (_, i) => (i + 1) * 2800);
+    const unmerged = computeViralCloneSegments(28000, cuts, true, 12, 15, {
+        minShotDurationSeconds: 5,
+        packMode: "none",
+    });
+    const unmergedTotal = unmerged.reduce((sum, s) => sum + s.durationSeconds, 0);
+    assert.equal(unmerged.length, 10);
+    assert.equal(unmergedTotal, 50);
+
+    const packed = computeViralCloneSegments(28000, cuts, true, 12, 15, {
+        minShotDurationSeconds: 5,
+        packMode: "minDuration",
+    });
+    const packedTotal = packed.reduce((sum, s) => sum + s.durationSeconds, 0);
+    assert.equal(packed.length, 5);
+    assert.equal(packedTotal, 30);
+    assert.equal(packed[0].startMs, 0);
+    assert.equal(packed[packed.length - 1].endMs, 28000);
+});

@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { composeViralCloneInBrowser, type BrowserComposeProgress } from "./browser-compose";
 import type { AudioStrategy } from "./modes";
+import { notifyCompletedViralCloneJob } from "@/features/ai-task/lib/task-completion-notification";
 import { getViralCloneJob, type ViralCloneJobDetail } from "@/services/api/viral-clone";
 
 const CHANNEL_NAME = "viral-clone-compose";
@@ -239,6 +240,7 @@ async function runSingleJob(item: QueueItem) {
                 return { progressByJobId: nextProg, failedByJobId: nextFail };
             });
             postBroadcast({ type: "done", jobId });
+            notifyCompletedViralCloneJob(jobId);
             notifyJobChanged(jobId);
         } catch (reason) {
             const aborted = reason instanceof DOMException && reason.name === "AbortError";
