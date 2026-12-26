@@ -5,6 +5,7 @@ import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
 import { notifyInsufficientCredits, useInsufficientCreditsStore } from "@/features/credits/insufficient-credits";
 import { requestBrowserNotificationPermission } from "@/features/ai-task/lib/task-completion-notification";
+import { warnStorageBeforeGeneration } from "@/features/storage/storage-quota-notice";
 import { translateMessage as translate } from "@/features/locale/translate";
 import { currentWebsiteLocale } from "@/features/locale/translate";
 import { useLanguageStore } from "@/features/locale/language-store";
@@ -126,6 +127,7 @@ export function createAiTask(input: ServerAiTaskCreateInput) {
     if (input.taskType === "image" || input.taskType === "video") {
         void requestBrowserNotificationPermission({ automatic: true });
     }
+    warnStorageBeforeGeneration(input.taskType);
     return serverPost<ServerAiTask>("/ai/task/createTask", input);
 }
 

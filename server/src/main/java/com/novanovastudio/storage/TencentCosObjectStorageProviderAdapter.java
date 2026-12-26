@@ -14,6 +14,7 @@ import com.qcloud.cos.model.ObjectMetadata;
 import com.qcloud.cos.model.CannedAccessControlList;
 import com.qcloud.cos.model.COSObject;
 import com.qcloud.cos.region.Region;
+import jakarta.annotation.PreDestroy;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -24,7 +25,9 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -44,8 +47,14 @@ public class TencentCosObjectStorageProviderAdapter implements ObjectStorageProv
     /** 腾讯云COS服务商标识。 */
     public static final String PROVIDER = "tencentCos";
 
+    /** 预签名客户端缓存上限，避免配置变更频繁时无限累积。 */
+    private static final int PRESIGN_CLIENT_CACHE_LIMIT = 16;
+
     /** 应用配置。 */
     private final NovanovaProperties properties;
+
+    /** 复用的预签名客户端缓存，generatePresignedUrl 为本地线程安全计算。 */
+    private final Map<String, COSClient> presignClients = new ConcurrentHashMap<>();
 
     /**
      * 获取腾讯云COS服务商标识。
@@ -104,24 +113,53 @@ public class TencentCosObjectStorageProviderAdapter implements ObjectStorageProv
      */
     private String presign(PersistenceDtos.ObjectStorageConfig config, String key, String fileName, String mimeType, boolean download, java.time.Instant expiresAt, int thumbnailEdge, boolean jpeg) {
         validate(config);
-        COSClient client = createClient(config);
-        try {
-            var request = new com.qcloud.cos.model.GeneratePresignedUrlRequest(config.bucket(), key, com.qcloud.cos.http.HttpMethodName.GET);
-            request.setExpiration(java.util.Date.from(expiresAt));
-            if (thumbnailEdge > 0) {
-                request.addRequestParameter("imageMogr2/thumbnail/" + thumbnailEdge + "x" + (jpeg ? "/format/jpg/quality/80" : ""), null);
+        COSClient client = getPresignClient(config);
+        var request = new com.qcloud.cos.model.GeneratePresignedUrlRequest(config.bucket(), key, com.qcloud.cos.http.HttpMethodName.GET);
+        request.setExpiration(java.util.Date.from(expiresAt));
+        if (thumbnailEdge > 0) {
+            request.addRequestParameter("imageMogr2/thumbnail/" + thumbnailEdge + "x" + (jpeg ? "/format/jpg/quality/80" : ""), null);
+        }
+        var headers = new com.qcloud.cos.model.ResponseHeaderOverrides();
+        if (StringUtils.hasText(fileName)) {
+            headers.setContentDisposition(org.springframework.http.ContentDisposition.builder(download ? "attachment" : "inline")
+                    .filename(fileName, java.nio.charset.StandardCharsets.UTF_8).build().toString());
+        }
+        if (StringUtils.hasText(mimeType)) {
+            headers.setContentType(mimeType);
+        }
+        request.setResponseHeaders(headers);
+        return client.generatePresignedUrl(request).toString();
+    }
+
+    /**
+     * 获取或创建复用的预签名客户端，避免批量换链时逐条创建连接池。
+     *
+     * @param config ObjectStorageConfig 对象存储配置
+     * @return COSClient 可复用的客户端实例
+     */
+    private COSClient getPresignClient(PersistenceDtos.ObjectStorageConfig config) {
+        String cacheKey = config.accessKey().trim() + "|" + config.secretKey().trim() + "|" + config.region().trim();
+        COSClient existing = presignClients.get(cacheKey);
+        if (existing != null) {
+            return existing;
+        }
+        if (presignClients.size() >= PRESIGN_CLIENT_CACHE_LIMIT) {
+            shutdownPresignClients();
+        }
+        return presignClients.computeIfAbsent(cacheKey, ignored -> createClient(config));
+    }
+
+    /**
+     * 释放已缓存的预签名客户端资源。
+     */
+    @PreDestroy
+    public void shutdownPresignClients() {
+        presignClients.keySet().forEach(key -> {
+            COSClient client = presignClients.remove(key);
+            if (client != null) {
+                client.shutdown();
             }
-            var headers = new com.qcloud.cos.model.ResponseHeaderOverrides();
-            if (StringUtils.hasText(fileName)) {
-                headers.setContentDisposition(org.springframework.http.ContentDisposition.builder(download ? "attachment" : "inline")
-                        .filename(fileName, java.nio.charset.StandardCharsets.UTF_8).build().toString());
-            }
-            if (StringUtils.hasText(mimeType)) {
-                headers.setContentType(mimeType);
-            }
-            request.setResponseHeaders(headers);
-            return client.generatePresignedUrl(request).toString();
-        } finally { client.shutdown(); }
+        });
     }
 
     /**

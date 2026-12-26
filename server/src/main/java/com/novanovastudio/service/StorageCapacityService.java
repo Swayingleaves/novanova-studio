@@ -95,6 +95,19 @@ public class StorageCapacityService {
     }
 
     /**
+     * 判断用户云存储剩余空间是否满足最小字节需求。
+     *
+     * @param userId 当前用户
+     * @param minimumBytes 至少需要可用的字节数
+     * @return 是否仍有可用空间
+     */
+    public Mono<Boolean> hasAvailable(long userId, long minimumBytes) {
+        long requiredBytes = Math.max(1L, minimumBytes);
+        return repository.capacity(userId)
+                .map(capacity -> available(capacity).compareTo(BigInteger.valueOf(requiredBytes)) >= 0);
+    }
+
+    /**
      * 尚未被文件或上传预占使用的字节数。
      *
      * @param capacity 容量统计

@@ -103,6 +103,28 @@ public class PersistenceService {
     }
 
     /**
+     * AI 生成任务准入校验：仅检查账单欠费、团队成员状态与全站对象存储配置，不因云存储空间满阻止生成。
+     *
+     * @param userId 任务用户
+     * @return 检查完成信号
+     */
+    public Mono<Void> requireTaskStorageEligible(Long userId) {
+        return storageBillingService.requireAccountWritable(userId)
+                .then(objectStorageConfigService.getPlatformObjectStorageConfig())
+                .then();
+    }
+
+    /**
+     * 判断用户云存储是否仍有可用空间，供 AI 生成结果决定是否尝试上传对象存储。
+     *
+     * @param userId 用户ID
+     * @return 是否有可用空间
+     */
+    public Mono<Boolean> hasStorageAvailable(Long userId) {
+        return storageBillingService.hasStorageAvailable(userId);
+    }
+
+    /**
      * 上传媒体并保存元数据。
      *
      * @param file FilePart 媒体文件
@@ -247,7 +269,8 @@ public class PersistenceService {
         if (!StringUtils.hasText(input.sourceUrl())) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.remoteURLIsRequired")));
         }
-        if ("audio".equalsIgnoreCase(input.kind())) {
+        boolean allowTemporaryAudio = input.metadata() != null && input.metadata().getBooleanValue("temporaryStorage");
+        if ("audio".equalsIgnoreCase(input.kind()) && !allowTemporaryAudio) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.uploadAudioToValidateItsFormatAndDuration")));
         }
         String sourceUrl = input.sourceUrl().trim();
@@ -1099,10 +1122,24 @@ public class PersistenceService {
         return mediaAccessService.sign(record, purpose).map(access -> {
             String url = firstNonEmpty(access.url(), record.getObjectStorageUrl(), record.getSourceUrl());
             PersistenceDtos.ObjectStorageFile objectStorage = null;
+            Boolean temporaryStorage = null;
+            Boolean storageQuotaExceeded = null;
             if (StringUtils.hasText(record.getObjectStorageKey())) {
                 objectStorage = new PersistenceDtos.ObjectStorageFile(record.getObjectStorageProvider(), url, record.getObjectStorageKey(), record.getBucket(), record.getRegion(), record.getBytes(), record.getMimeType(), formatIsoTime(record.getUpdatedAt()));
+            } else if (StringUtils.hasText(record.getMetadata())) {
+                try {
+                    JSONObject metadata = JSON.parseObject(record.getMetadata());
+                    if (metadata != null && metadata.getBooleanValue("temporaryStorage")) {
+                        temporaryStorage = Boolean.TRUE;
+                    }
+                    if (metadata != null && metadata.getBooleanValue("storageQuotaExceeded")) {
+                        storageQuotaExceeded = Boolean.TRUE;
+                    }
+                } catch (RuntimeException ignored) {
+                    // 历史脏元数据不影响媒体地址返回。
+                }
             }
-            return new PersistenceDtos.UploadedMediaResponse(record.getStorageKey(), url, record.getBytes(), record.getMimeType(), record.getWidth(), record.getHeight(), record.getDurationMs(), objectStorage, record.getSourceUrl(), access.expiresAt());
+            return new PersistenceDtos.UploadedMediaResponse(record.getStorageKey(), url, record.getBytes(), record.getMimeType(), record.getWidth(), record.getHeight(), record.getDurationMs(), objectStorage, record.getSourceUrl(), access.expiresAt(), temporaryStorage, storageQuotaExceeded);
         });
     }
 

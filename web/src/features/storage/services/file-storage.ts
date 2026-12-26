@@ -9,7 +9,7 @@ import { mergeMediaStorageInfo } from "./media-storage-info";
 
 export type UploadedFile = { url: string; sourceUrl?: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number; objectStorage?: ObjectStorageFile };
 
-const resolvedUrls = new Map<string, { url: string; expiresAt?: number }>();
+const resolvedUrls = new Map<string, { url: string; expiresAt?: number; cachedAt: number }>();
 const inflightResolutions = new Map<string, Promise<string>>();
 const pendingBatchKeys = new Set<string>();
 const pendingBatchWaiters = new Map<string, Array<(url: string) => void>>();
@@ -33,10 +33,17 @@ export function readCachedMediaUrl(storageKey?: string) {
     return cached.url;
 }
 
+/** 判断媒体地址是否在近期刚签发过，用于区分瞬时网络抖动与签名过期。 */
+export function isMediaUrlRecentlyCached(storageKey?: string, maxAgeMs = 30_000) {
+    if (!storageKey || !readCachedMediaUrl(storageKey)) return false;
+    const cached = resolvedUrls.get(storageKey);
+    return Boolean(cached && Date.now() - cached.cachedAt <= maxAgeMs);
+}
+
 /** 写入媒体签名地址缓存，供图片与视频/音频解析共享。 */
 export function writeCachedMediaUrl(storageKey: string, url: string, expiresAt?: string) {
     if (!storageKey || !url) return;
-    resolvedUrls.set(storageKey, { url, expiresAt: expiresAt ? Date.parse(expiresAt) : undefined });
+    resolvedUrls.set(storageKey, { url, expiresAt: expiresAt ? Date.parse(expiresAt) : undefined, cachedAt: Date.now() });
 }
 
 function flushMediaAccessBatch() {

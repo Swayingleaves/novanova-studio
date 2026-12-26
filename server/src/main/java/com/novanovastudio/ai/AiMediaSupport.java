@@ -252,6 +252,9 @@ public class AiMediaSupport {
 
     /**
      * 将上游生成媒体下载并转存全站默认对象存储，同时保留原始链接；遇 HTTP 401/403 且提供鉴权令牌时自动携带 Bearer Token 重试。
+     * <p>
+     * 当用户云存储空间已满或转存触发容量不足时，跳过云端上传并回退登记有时效的原始临时链接（附带 temporaryStorage/storageQuotaExceeded 标记），
+     * 不因容量不足使生成任务失败；其他转存失败同样回退登记原始链接并标记 temporaryStorage。
      *
      * @param userId Long 用户ID
      * @param kind String 媒体类型
@@ -268,19 +271,33 @@ public class AiMediaSupport {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.generatedMediaURLMustUseHTTPOrHTTPS")));
         }
         String trimmedUrl = sourceUrl.trim();
-        return downloadAndStoreGeneratedMedia(userId, kind, trimmedUrl, mimeType, width, height, durationMs, bearerToken)
-                .onErrorResume(error -> {
-                    if (error instanceof StorageQuotaException) {
-                        log.error("AI生成媒体因云存储空间不足无法转存，终止回退临时链接: userId={}, kind={}, sourceUrl={}",
+        Mono<Boolean> hasAvailable = persistenceService.hasStorageAvailable(userId);
+        Mono<Boolean> storageAvailable = hasAvailable == null ? Mono.just(true) : hasAvailable.onErrorReturn(true);
+        return storageAvailable.flatMap(available -> {
+            if (Boolean.FALSE.equals(available)) {
+                log.info("用户云存储空间已满，跳过下载转存并回显临时链接: userId={}, kind={}, sourceUrl={}",
+                        userId, kind, sanitizeMediaUrlForLog(trimmedUrl));
+                return registerRemoteMedia(userId, kind, trimmedUrl, mimeType, null, width, height, durationMs,
+                        temporaryMediaMetadata(true))
+                        .timeout(MEDIA_REGISTER_TIMEOUT);
+            }
+            return downloadAndStoreGeneratedMedia(userId, kind, trimmedUrl, mimeType, width, height, durationMs, bearerToken)
+                    .onErrorResume(error -> {
+                        if (error instanceof StorageQuotaException) {
+                            log.warn("AI生成媒体因云存储剩余空间不足跳过云端保存，回退登记临时链接: userId={}, kind={}, sourceUrl={}",
+                                    userId, kind, sanitizeMediaUrlForLog(trimmedUrl), error);
+                            return registerRemoteMedia(userId, kind, trimmedUrl, mimeType, null, width, height, durationMs,
+                                    temporaryMediaMetadata(true))
+                                    .timeout(MEDIA_REGISTER_TIMEOUT);
+                        }
+                        log.error("AI生成媒体转存对象存储失败，回退登记原始链接: userId={}, kind={}, sourceUrl={}",
                                 userId, kind, sanitizeMediaUrlForLog(trimmedUrl), error);
-                        return Mono.error(error);
-                    }
-                    log.error("AI生成媒体转存对象存储失败，回退登记原始链接: userId={}, kind={}, sourceUrl={}",
-                            userId, kind, sanitizeMediaUrlForLog(trimmedUrl), error);
-                    // 下载已经连不上，不再对同一个地址读响应头，避免任务多停一轮连接超时。
-                    return registerRemoteMedia(userId, kind, trimmedUrl, mimeType, null, width, height, durationMs)
-                            .timeout(MEDIA_REGISTER_TIMEOUT);
-                });
+                        // 下载已经连不上，不再对同一个地址读响应头，避免任务多停一轮连接超时。
+                        return registerRemoteMedia(userId, kind, trimmedUrl, mimeType, null, width, height, durationMs,
+                                temporaryMediaMetadata(false))
+                                .timeout(MEDIA_REGISTER_TIMEOUT);
+                    });
+        });
     }
 
     /**
@@ -308,10 +325,25 @@ public class AiMediaSupport {
                         headers.bytes(), width, height, durationMs));
     }
 
+    /** 构造临时外链元数据标记。 */
+    private static JSONObject temporaryMediaMetadata(boolean quotaExceeded) {
+        JSONObject metadata = new JSONObject();
+        metadata.put("temporaryStorage", true);
+        if (quotaExceeded) {
+            metadata.put("storageQuotaExceeded", true);
+        }
+        return metadata;
+    }
+
     /** 只登记原始链接，不再访问该地址。 */
     private Mono<PersistenceDtos.UploadedMediaResponse> registerRemoteMedia(Long userId, String kind, String sourceUrl, String mimeType, Long bytes, Integer width, Integer height, Integer durationMs) {
+        return registerRemoteMedia(userId, kind, sourceUrl, mimeType, bytes, width, height, durationMs, null);
+    }
+
+    /** 只登记原始链接并附带元数据，不再访问该地址。 */
+    private Mono<PersistenceDtos.UploadedMediaResponse> registerRemoteMedia(Long userId, String kind, String sourceUrl, String mimeType, Long bytes, Integer width, Integer height, Integer durationMs, JSONObject metadata) {
         return persistenceService.registerRemoteMediaForUser(userId, new PersistenceDtos.RegisterRemoteMediaRequest(
-                kind, sourceUrl, null, mimeType, bytes, width, height, durationMs, null));
+                kind, sourceUrl, null, mimeType, bytes, width, height, durationMs, metadata));
     }
 
     /**

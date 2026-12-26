@@ -3731,13 +3731,14 @@ function CanvasWorkspacePage() {
             const extension = isVideo ? node.content.mimeType?.split("/")[1] || "mp4" : node.content.mimeType?.split("/")[1] || imageExtension(node.content.source);
             const fileName = createMediaDownloadFileName(isVideo ? "video" : "img", extension);
             if (node.content.storageKey) {
+                const isTemporary = /^https?:\/\//i.test(node.content.source.trim()) && !node.content.objectStorage?.key && !node.content.objectStorage?.url;
                 // 通过服务端现签附件下载链接，避免页面停留过久后使用过期的签名地址。
                 void getServerMediaDownloadUrl(node.content.storageKey)
                     .then((access) => {
-                        if (!access.url) throw new Error(translate(isVideo ? "canvas.failedToLoadVideo" : "canvas.failedToLoadImage"));
+                        if (!access.url) throw new Error(translate(isTemporary ? "storage.temporaryLinkDownloadExpired" : isVideo ? "canvas.failedToLoadVideo" : "canvas.failedToLoadImage"));
                         saveAs(access.url, fileName);
                     })
-                    .catch((error) => message.error(error instanceof Error ? error.message : translate(isVideo ? "canvas.failedToLoadVideo" : "canvas.failedToLoadImage")));
+                    .catch((error) => message.error(isTemporary ? translate("storage.temporaryLinkDownloadExpired") : error instanceof Error ? error.message : translate(isVideo ? "canvas.failedToLoadVideo" : "canvas.failedToLoadImage")));
                 return;
             }
             saveAs(node.content.source, fileName);

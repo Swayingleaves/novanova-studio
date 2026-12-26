@@ -3,8 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { resolveImageUrl } from "@/features/storage/services/image-storage";
-import { readCachedMediaUrl, resolveMediaUrl } from "@/features/storage/services/file-storage";
+import { isMediaUrlRecentlyCached, readCachedMediaUrl, resolveMediaUrl } from "@/features/storage/services/file-storage";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
+
+/** 退避重试间隔：先短退避吸收瞬时连接拥塞，再续签重载。 */
+const RETRY_DELAYS_MS = [400, 1500] as const;
 
 type MediaUrlInput = {
     /** 业务媒体存储键，优先于已保存的地址 */
@@ -20,7 +23,7 @@ type MediaUrlInput = {
 /**
  * 统一解析私有存储桶的临时媒体地址。
  * <p>
- * 有业务存储键时总是通过接口换取当前可用地址；地址失效或偶发加载中断后允许续签并原地重载一次，
+ * 有业务存储键时总是通过接口换取当前可用地址；地址失效或偶发加载中断后支持最多 2 次退避重试，
  * 同时提供手动 retry 入口以便用户主动恢复。
  *
  * @param input 媒体存储键、对象存储信息和初始地址
@@ -35,8 +38,19 @@ export function useMediaUrl(input: MediaUrlInput) {
     const [reloadVersion, setReloadVersion] = useState(0);
     const urlRef = useRef(initialUrl);
     urlRef.current = url;
+    const prevStorageKeyRef = useRef(storageKey);
     const retryCount = useRef(0);
+    const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const kind = input.kind || "media";
+
+    const clearRetryTimer = useCallback(() => {
+        if (retryTimerRef.current !== null) {
+            clearTimeout(retryTimerRef.current);
+            retryTimerRef.current = null;
+        }
+    }, []);
+
+    useEffect(() => () => clearRetryTimer(), [clearRetryTimer]);
 
     const resolve = useCallback(
         async (forceRefresh: boolean) => {
@@ -50,6 +64,13 @@ export function useMediaUrl(input: MediaUrlInput) {
 
     useEffect(() => {
         let cancelled = false;
+        const storageKeyChanged = prevStorageKeyRef.current !== storageKey;
+        prevStorageKeyRef.current = storageKey;
+        // 后台水合回填相同 URL 时不重置 retryCount / reloadVersion / failed。
+        if (!storageKeyChanged && storageKey && input.url && input.url === urlRef.current) {
+            return;
+        }
+        clearRetryTimer();
         retryCount.current = 0;
         setFailed(false);
         setReloadVersion(0);
@@ -77,7 +98,7 @@ export function useMediaUrl(input: MediaUrlInput) {
         return () => {
             cancelled = true;
         };
-    }, [input.url, resolve, storageKey]);
+    }, [clearRetryTimer, input.url, resolve, storageKey]);
 
     const refresh = useCallback(async () => {
         if (!storageKey) {
@@ -100,6 +121,7 @@ export function useMediaUrl(input: MediaUrlInput) {
     }, [resolve, storageKey]);
 
     const retry = useCallback(() => {
+        clearRetryTimer();
         retryCount.current = 0;
         setFailed(false);
         if (!storageKey) {
@@ -107,16 +129,30 @@ export function useMediaUrl(input: MediaUrlInput) {
             return;
         }
         void refresh();
-    }, [refresh, storageKey]);
+    }, [clearRetryTimer, refresh, storageKey]);
 
     const onError = useCallback(() => {
-        // 每个 storageKey 只自动续签/重载一次，避免真实失效链接无限重试。
-        if (!storageKey || retryCount.current >= 1) {
+        if (!storageKey) {
             setFailed(true);
             return;
         }
-        retryCount.current += 1;
-        void refresh();
+        if (retryTimerRef.current !== null) return;
+        const attempt = retryCount.current;
+        if (attempt >= RETRY_DELAYS_MS.length) {
+            setFailed(true);
+            return;
+        }
+        retryCount.current = attempt + 1;
+        const delayMs = RETRY_DELAYS_MS[attempt];
+        retryTimerRef.current = setTimeout(() => {
+            retryTimerRef.current = null;
+            if (attempt === 0 && isMediaUrlRecentlyCached(storageKey, 30_000)) {
+                setFailed(false);
+                setReloadVersion((version) => version + 1);
+                return;
+            }
+            void refresh();
+        }, delayMs);
     }, [refresh, storageKey]);
 
     return { url, failed, reloadVersion, refresh, retry, onError };

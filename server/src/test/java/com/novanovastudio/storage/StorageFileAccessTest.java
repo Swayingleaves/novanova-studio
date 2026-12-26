@@ -62,4 +62,29 @@ class StorageFileAccessTest {
             assertTrue(expires >= 295 && expires <= 300);
         }
     }
+
+    /**
+     * 同一腾讯云适配器实例连续签发多个对象键时应复用预签名客户端并可安全释放资源。
+     */
+    @org.junit.jupiter.api.Test
+    void reusesTencentCosPresignClientAcrossKeysAndShutsDownSafely() {
+        var adapter = new TencentCosObjectStorageProviderAdapter(new NovanovaProperties());
+        var config = new PersistenceDtos.ObjectStorageConfig("tencentCos", "test-access", "test-private-secret",
+                "test-bucket-123456", "ap-chongqing", "", "", "https://files.example.com", "cos-1", "COS", "", false);
+        Instant expiry = Instant.now().plusSeconds(300);
+        try {
+            String firstUrl = adapter.createReadUrl(config, "videos/one.mp4", "one.mp4", "video/mp4", false, expiry);
+            String secondUrl = adapter.createReadUrl(config, "images/two.jpg", "two.jpg", "image/jpeg", true, expiry);
+            assertEquals("/videos/one.mp4", URI.create(firstUrl).getPath());
+            assertEquals("/images/two.jpg", URI.create(secondUrl).getPath());
+            assertTrue(firstUrl.contains("q-signature"));
+            assertTrue(secondUrl.contains("q-signature"));
+            var secondParams = UriComponentsBuilder.fromUri(URI.create(secondUrl)).build().getQueryParams();
+            var disposition = ContentDisposition.parse(URLDecoder.decode(secondParams.getFirst("response-content-disposition"), StandardCharsets.UTF_8));
+            assertEquals("attachment", disposition.getType());
+            assertEquals("two.jpg", disposition.getFilename());
+        } finally {
+            adapter.shutdownPresignClients();
+        }
+    }
 }

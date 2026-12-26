@@ -12,7 +12,7 @@ import type { CanvasVideoCompositionNode, CanvasVideoNode } from "../types";
 import { useCanvasTheme } from "../components/canvas-theme-provider";
 import { useNodeActions } from "./node-action-context";
 import { CanvasConnectionHandles, CanvasNodeTitle, NodeHoverSurface } from "./shared";
-import { useMediaUrl } from "@/shared/hooks/use-media-url";
+import { loadVideoListCover } from "@/features/generation/lib/video-list-cover";
 
 /** 画布视频合成节点。 */
 export const VideoCompositionNode = memo(function VideoCompositionNode({ data, selected }: NodeProps<Node<CanvasVideoCompositionNode>>) {
@@ -165,9 +165,40 @@ function VideoInputRow({
 }) {
     const translate = useTranslation();
     const theme = useCanvasTheme();
-    // 输入视频封面：有存储键时换取当前临时地址，过期后自动续签。
-    const media = useMediaUrl({ storageKey: video.content.storageKey, url: video.content.source, objectStorage: video.content.objectStorage, kind: "media" });
+    const storageKey = video.content.storageKey?.trim() || "";
+    const [coverUrl, setCoverUrl] = useState("");
+    const [coverFailedUrl, setCoverFailedUrl] = useState("");
     const status = videoStatus(video);
+
+    useEffect(() => {
+        if (!storageKey) {
+            setCoverUrl("");
+            setCoverFailedUrl("");
+            return;
+        }
+        let cancelled = false;
+        let objectUrl = "";
+        setCoverFailedUrl("");
+        void loadVideoListCover(storageKey)
+            .then((cover) => {
+                if (cancelled) return;
+                if (cover?.blob && cover.blob.size > 0) {
+                    objectUrl = URL.createObjectURL(cover.blob);
+                    setCoverUrl(objectUrl);
+                    return;
+                }
+                setCoverUrl(cover?.url || "");
+            })
+            .catch(() => {
+                if (!cancelled) setCoverUrl("");
+            });
+        return () => {
+            cancelled = true;
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+    }, [storageKey]);
+
+    const showCover = Boolean(coverUrl) && coverFailedUrl !== coverUrl;
     return (
         <div
             className="nodrag nopan flex min-w-0 items-center gap-2 rounded-lg border p-1.5 transition"
@@ -199,7 +230,7 @@ function VideoInputRow({
                     onPreview();
                 }}
             >
-                {video.content.source ? <video src={media.url || video.content.source} className="pointer-events-none h-full w-full object-cover" muted preload="metadata" playsInline onError={media.onError} /> : <Video className="absolute inset-0 m-auto size-4 text-white/65" />}
+                {showCover ? <img src={coverUrl} alt="" loading="lazy" decoding="async" className="pointer-events-none h-full w-full object-cover" onError={() => setCoverFailedUrl(coverUrl)} /> : <Video className="absolute inset-0 m-auto size-4 text-white/65" />}
                 <Play className="pointer-events-none absolute inset-0 m-auto size-3.5 text-white drop-shadow" />
             </button>
             <div className="min-w-0 flex-1">

@@ -117,9 +117,6 @@ public class AiTaskService {
     /** 按次计费单位。 */
     private static final String CREDIT_UNIT_GENERATION = "generation";
 
-    /** 视频任务创建与派发前预留的最小可用云存储空间（50 MiB）。 */
-    private static final long VIDEO_MIN_REQUIRED_STORAGE_BYTES = 50L * 1024 * 1024;
-
     /** 按秒计费单位。 */
     private static final String CREDIT_UNIT_SECOND = "second";
 
@@ -1477,7 +1474,7 @@ public class AiTaskService {
     }
 
     /**
-     * 按任务类型校验用户云存储可写状态；文本任务不产出媒体文件，视频任务要求至少预留 50 MiB。
+     * 按任务类型校验 AI 任务账号准入；文本任务不产出媒体文件，其余媒体任务在云存储已满时仍允许生成并回显临时链接。
      *
      * @param userId Long 任务所属用户ID
      * @param taskType String 任务类型
@@ -1487,10 +1484,7 @@ public class AiTaskService {
         if (TYPE_TEXT.equals(taskType)) {
             return Mono.empty();
         }
-        if (TYPE_VIDEO.equals(taskType)) {
-            return persistenceService.requireStorageWritable(userId, VIDEO_MIN_REQUIRED_STORAGE_BYTES);
-        }
-        return persistenceService.requireStorageWritable(userId);
+        return persistenceService.requireTaskStorageEligible(userId);
     }
 
     /**

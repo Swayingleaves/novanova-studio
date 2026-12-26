@@ -148,8 +148,12 @@ public class MediaAccessService {
         if (!StringUtils.hasText(storageId) || !StringUtils.hasText(objectKey)) {
             return Mono.empty();
         }
-        return objectStorageConfigServiceProvider.getObject().getObjectStorageForCleanup(storageId)
-                .contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true))
+        String trimmedId = storageId.trim();
+        return configs().flatMapMany(Flux::fromIterable)
+                .filter(config -> trimmedId.equals(config.id()))
+                .next()
+                .switchIfEmpty(objectStorageConfigServiceProvider.getObject().getObjectStorageForCleanup(trimmedId)
+                        .contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true)))
                 .flatMap(config -> signedUrl(config, objectKey, mimeType, fileName, purpose, download))
                 .map(url -> new Access(url, expiresAt(purpose).toString()));
     }
