@@ -74,7 +74,7 @@ export function NodeError({ node, onRetry }: { node: CanvasNode; onRetry?: (node
  * <p>
  * 图片或视频已经加载不出来时，用默认图标替换原始内容。
  */
-export function NodeMediaUnavailable({ kind, compact = false }: { kind: "image" | "video"; compact?: boolean }) {
+export function NodeMediaUnavailable({ kind, compact = false, onRetry }: { kind: "image" | "video"; compact?: boolean; onRetry?: () => void }) {
     const translate = useTranslation();
     const t = useCanvasTheme();
     const Icon = kind === "image" ? ImageOff : VideoOff;
@@ -90,6 +90,22 @@ export function NodeMediaUnavailable({ kind, compact = false }: { kind: "image" 
         <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-sm" style={{ color: t.node.placeholder }}>
             <Icon className="size-7 opacity-60" aria-hidden="true" />
             <span>{label}</span>
+            {onRetry ? (
+                <button
+                    type="button"
+                    data-canvas-no-zoom
+                    className="nodrag nopan mt-1.5 rounded-full border px-3 py-1 text-xs! transition hover:opacity-90"
+                    style={{ borderColor: t.node.stroke, color: t.node.text, background: t.node.panel }}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        onRetry();
+                    }}
+                >
+                    {translate("canvas.retry")}
+                </button>
+            ) : null}
         </div>
     );
 }

@@ -22,7 +22,7 @@ import { composeStoryboardPrompts, createStoryboardAssetImageTask, generateStory
 import { cancelAiTasksWithRefundPolicy, isSubmittedMediaTask, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
 import { cancelAiTask, createAiTask, getAiTaskInfo, markGenerationCancelForfeit, readAiTaskError, subscribeAiTaskDeltas, waitAiTask, type AiTaskErrorDetails } from "@/services/api/server-ai-task";
 import { listSkills, type GenerationStyleSnapshot, type SkillOption } from "@/services/api/server-content";
-import { downloadServerMedia, uploadServerMedia } from "@/services/api/server-media";
+import { downloadServerMedia, getServerMediaDownloadUrl, uploadServerMedia } from "@/services/api/server-media";
 import { captureVideoFirstFrameJpeg, clipAudioBlobInBrowser, clipVideoBlobInBrowser, composeVideosInBrowser } from "@/features/media/browser-media";
 import { cancelCompositionTask, waitVideoCompositionTask, type VideoCompositionTask } from "@/services/api/video-composition";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
@@ -3729,7 +3729,18 @@ function CanvasWorkspacePage() {
             if ((!isImageNode(node) && !isVideoNode(node)) || !node.content.source) return;
             const isVideo = isVideoNode(node);
             const extension = isVideo ? node.content.mimeType?.split("/")[1] || "mp4" : node.content.mimeType?.split("/")[1] || imageExtension(node.content.source);
-            saveAs(node.content.source, createMediaDownloadFileName(isVideo ? "video" : "img", extension));
+            const fileName = createMediaDownloadFileName(isVideo ? "video" : "img", extension);
+            if (node.content.storageKey) {
+                // 通过服务端现签附件下载链接，避免页面停留过久后使用过期的签名地址。
+                void getServerMediaDownloadUrl(node.content.storageKey)
+                    .then((access) => {
+                        if (!access.url) throw new Error(translate(isVideo ? "canvas.failedToLoadVideo" : "canvas.failedToLoadImage"));
+                        saveAs(access.url, fileName);
+                    })
+                    .catch((error) => message.error(error instanceof Error ? error.message : translate(isVideo ? "canvas.failedToLoadVideo" : "canvas.failedToLoadImage")));
+                return;
+            }
+            saveAs(node.content.source, fileName);
         },
         [message, translate],
     );

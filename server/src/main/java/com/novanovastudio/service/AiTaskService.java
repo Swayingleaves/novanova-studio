@@ -117,6 +117,9 @@ public class AiTaskService {
     /** 按次计费单位。 */
     private static final String CREDIT_UNIT_GENERATION = "generation";
 
+    /** 视频任务创建与派发前预留的最小可用云存储空间（50 MiB）。 */
+    private static final long VIDEO_MIN_REQUIRED_STORAGE_BYTES = 50L * 1024 * 1024;
+
     /** 按秒计费单位。 */
     private static final String CREDIT_UNIT_SECOND = "second";
 
@@ -897,7 +900,7 @@ public class AiTaskService {
                 })
                 : Mono.empty();
         // 校验视频请求后再解析风格，避免无效视频请求创建无关的优化任务。
-        return (TYPE_TEXT.equals(normalizedRequest.taskType()) ? Mono.<Void>empty() : persistenceService.requireStorageWritable(userId)).then(videoPreflight).then(Mono.defer(() -> prepareStyledRequest(userId, normalizedRequest))).flatMap(preparedRequest -> Mono.deferContextual(context -> {
+        return requireTaskStorageWritable(userId, normalizedRequest.taskType()).then(videoPreflight).then(Mono.defer(() -> prepareStyledRequest(userId, normalizedRequest))).flatMap(preparedRequest -> Mono.deferContextual(context -> {
             validateTaskType(preparedRequest.taskType());
             validateGenerationSource(preparedRequest.taskType(), preparedRequest.generationSource());
             return resolveModel(preparedRequest.taskType(), preparedRequest.model()).flatMap(resolvedModel ->
@@ -1402,7 +1405,7 @@ public class AiTaskService {
                                                                 : TYPE_TEXT.equals(task.getTaskType())
                                                                         ? requireTextTaskPositiveBalance(task.getUserId(), request, resolvedModel)
                                                                         : Mono.empty();
-                                                        return (TYPE_TEXT.equals(task.getTaskType()) ? Mono.<Void>empty() : persistenceService.requireStorageWritable(task.getUserId())).then(executionPreflight).then(Mono.defer(() -> {
+                                                        return requireTaskStorageWritable(task.getUserId(), task.getTaskType()).then(executionPreflight).then(Mono.defer(() -> {
                                                         // 自定义模型任务直接使用自定义适配器，不经过适配器注册表。
                                                         AiProviderAdapter adapter = resolvedModel.isCustomModel()
                                                                 ? customProviderAdapter
@@ -1471,6 +1474,23 @@ public class AiTaskService {
             return updateTaskState(taskId, STATUS_FAILED, 100, SystemMessage.fromThrowable(exception),
                     toJson(AiErrorSupport.errorData(error)));
         });
+    }
+
+    /**
+     * 按任务类型校验用户云存储可写状态；文本任务不产出媒体文件，视频任务要求至少预留 50 MiB。
+     *
+     * @param userId Long 任务所属用户ID
+     * @param taskType String 任务类型
+     * @return Mono<Void> 校验完成信号
+     */
+    private Mono<Void> requireTaskStorageWritable(Long userId, String taskType) {
+        if (TYPE_TEXT.equals(taskType)) {
+            return Mono.empty();
+        }
+        if (TYPE_VIDEO.equals(taskType)) {
+            return persistenceService.requireStorageWritable(userId, VIDEO_MIN_REQUIRED_STORAGE_BYTES);
+        }
+        return persistenceService.requireStorageWritable(userId);
     }
 
     /**

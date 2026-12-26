@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.common.StorageQuotaException;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.PersistenceDtos;
@@ -164,6 +165,32 @@ class AiMediaSupportTest {
         Assertions.assertEquals(sourceUrl, response.sourceUrl());
         Assertions.assertNotNull(temporaryFile.get());
         Assertions.assertFalse(Files.exists(temporaryFile.get()));
+    }
+
+    /**
+     * 验证云存储容量不足时应直接向上抛出异常并清理临时文件，不能回退登记短效外链。
+     */
+    @Test
+    void shouldPropagateStorageQuotaExceptionWithoutFallbackToSourceUrl() {
+        String sourceUrl = "https://provider.example/quota-full.mp4";
+        AtomicReference<Path> temporaryFile = new AtomicReference<>();
+        when(aiHttpClient.downloadRemoteMediaToFile(eq(sourceUrl), eq("video/mp4"), any(Path.class), anyLong()))
+                .thenAnswer(invocation -> {
+                    Path target = invocation.getArgument(2);
+                    temporaryFile.set(target);
+                    return Mono.just(new AiHttpClient.RemoteMediaFile(3L, "video/mp4"));
+                });
+        when(persistenceService.storeGeneratedMediaFileForUser(eq(1L), eq(AiTaskTypes.VIDEO), eq("generated.mp4"), eq("video/mp4"),
+                any(Path.class), isNull(), isNull(), eq(5000), eq(sourceUrl)))
+                .thenReturn(Mono.error(new StorageQuotaException("云存储剩余空间不足以保存该文件，请删除文件或购买永久扩容套餐")));
+
+        StorageQuotaException exception = Assertions.assertThrows(StorageQuotaException.class, () ->
+                service.storeGeneratedMediaUrl(1L, AiTaskTypes.VIDEO, sourceUrl, "video/mp4", null, null, 5000).block());
+
+        Assertions.assertTrue(exception.getMessage().contains("云存储剩余空间不足"));
+        Assertions.assertNotNull(temporaryFile.get());
+        Assertions.assertFalse(Files.exists(temporaryFile.get()));
+        verify(persistenceService, never()).registerRemoteMediaForUser(any(), any(PersistenceDtos.RegisterRemoteMediaRequest.class));
     }
 
     /**

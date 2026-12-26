@@ -56,6 +56,17 @@ public class StorageBillingService {
      * @return 检查完成信号
      */
     public Mono<Void> requireWritable(long userId) {
+        return requireWritable(userId, 1L);
+    }
+
+    /**
+     * 上传和会产生文件的生成任务开始前拒绝欠费、已移除成员或剩余空间不足的用户。
+     *
+     * @param userId 文件所属用户
+     * @param minimumBytes 至少需要可用的字节数
+     * @return 检查完成信号
+     */
+    public Mono<Void> requireWritable(long userId, long minimumBytes) {
         return Mono.deferContextual(context -> {
         if (context.getOrDefault(TeamScope.IN_FLIGHT_KEY, false)) return Mono.empty();
         return TeamScope.current().flatMap(scope -> repository.hasDebt(userId, scope.teamId()).flatMap(debt -> {
@@ -64,7 +75,7 @@ public class StorageBillingService {
             return teamRepository.findMembership(scope.teamId(), userId)
                     .filter(member -> member.getBooleanValue("enabled") && "active".equals(member.getString("memberStatus")))
                     .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.PERMISSION_DENIED, "团队或成员已停用，不能新增文件"))).then();
-        })).then(capacityServiceProvider.getObject().requireAvailable(userId));
+        })).then(capacityServiceProvider.getObject().requireAvailable(userId, minimumBytes));
         });
     }
 

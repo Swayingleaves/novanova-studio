@@ -8,6 +8,7 @@ import com.novanovastudio.common.SystemMessage;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.common.StorageQuotaException;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.PersistenceDtos;
@@ -269,6 +270,11 @@ public class AiMediaSupport {
         String trimmedUrl = sourceUrl.trim();
         return downloadAndStoreGeneratedMedia(userId, kind, trimmedUrl, mimeType, width, height, durationMs, bearerToken)
                 .onErrorResume(error -> {
+                    if (error instanceof StorageQuotaException) {
+                        log.error("AI生成媒体因云存储空间不足无法转存，终止回退临时链接: userId={}, kind={}, sourceUrl={}",
+                                userId, kind, sanitizeMediaUrlForLog(trimmedUrl), error);
+                        return Mono.error(error);
+                    }
                     log.error("AI生成媒体转存对象存储失败，回退登记原始链接: userId={}, kind={}, sourceUrl={}",
                             userId, kind, sanitizeMediaUrlForLog(trimmedUrl), error);
                     // 下载已经连不上，不再对同一个地址读响应头，避免任务多停一轮连接超时。

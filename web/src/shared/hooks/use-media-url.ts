@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { resolveImageUrl } from "@/features/storage/services/image-storage";
-import { resolveMediaUrl } from "@/features/storage/services/file-storage";
+import { readCachedMediaUrl, resolveMediaUrl } from "@/features/storage/services/file-storage";
 import type { ObjectStorageFile } from "@/shared/types/object-storage";
 
 type MediaUrlInput = {
@@ -20,19 +20,22 @@ type MediaUrlInput = {
 /**
  * 统一解析私有存储桶的临时媒体地址。
  * <p>
- * 有业务存储键时总是通过接口换取当前可用地址；地址失效后允许在渲染错误时强制续签一次，避免页面长期停留后图片和视频裂开。
+ * 有业务存储键时总是通过接口换取当前可用地址；地址失效或偶发加载中断后允许续签并原地重载一次，
+ * 同时提供手动 retry 入口以便用户主动恢复。
  *
  * @param input 媒体存储键、对象存储信息和初始地址
- * @return 当前地址、失败状态、手动刷新与错误回调
+ * @return 当前地址、失败状态、重载版本号、手动刷新/重试与错误回调
  */
 export function useMediaUrl(input: MediaUrlInput) {
-    const initialUrl = input.url || input.objectStorage?.url || "";
+    const storageKey = input.storageKey?.trim() || "";
+    const cachedInitial = storageKey ? readCachedMediaUrl(storageKey) : "";
+    const initialUrl = cachedInitial || input.url || input.objectStorage?.url || "";
     const [url, setUrl] = useState(initialUrl);
     const [failed, setFailed] = useState(false);
+    const [reloadVersion, setReloadVersion] = useState(0);
     const urlRef = useRef(initialUrl);
     urlRef.current = url;
     const retryCount = useRef(0);
-    const storageKey = input.storageKey?.trim() || "";
     const kind = input.kind || "media";
 
     const resolve = useCallback(
@@ -49,8 +52,14 @@ export function useMediaUrl(input: MediaUrlInput) {
         let cancelled = false;
         retryCount.current = 0;
         setFailed(false);
+        setReloadVersion(0);
         if (!storageKey) {
             setUrl(input.url || "");
+            return;
+        }
+        const cached = readCachedMediaUrl(storageKey);
+        if (cached) {
+            setUrl(cached);
             return;
         }
         void resolve(false)
@@ -77,10 +86,11 @@ export function useMediaUrl(input: MediaUrlInput) {
         }
         try {
             const next = await resolve(true);
-            // 续签返回空地址或与已失败地址完全相同时，浏览器不会再次触发 onError，必须立即进入失败态以展示默认图标。
-            if (next && next !== urlRef.current) {
+            // 服务端签名未临期时会返回同一个可用地址，必须通过递增 reloadVersion 原地重载而不是直接判死。
+            if (next) {
                 setUrl(next);
                 setFailed(false);
+                setReloadVersion((version) => version + 1);
             } else {
                 setFailed(true);
             }
@@ -89,8 +99,18 @@ export function useMediaUrl(input: MediaUrlInput) {
         }
     }, [resolve, storageKey]);
 
+    const retry = useCallback(() => {
+        retryCount.current = 0;
+        setFailed(false);
+        if (!storageKey) {
+            setReloadVersion((version) => version + 1);
+            return;
+        }
+        void refresh();
+    }, [refresh, storageKey]);
+
     const onError = useCallback(() => {
-        // 每个 storageKey 只自动续签一次：服务端每次续签都会返回新地址，按地址去重会无限重试。
+        // 每个 storageKey 只自动续签/重载一次，避免真实失效链接无限重试。
         if (!storageKey || retryCount.current >= 1) {
             setFailed(true);
             return;
@@ -99,5 +119,5 @@ export function useMediaUrl(input: MediaUrlInput) {
         void refresh();
     }, [refresh, storageKey]);
 
-    return { url, failed, refresh, onError };
+    return { url, failed, reloadVersion, refresh, retry, onError };
 }

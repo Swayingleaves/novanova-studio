@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.CreditAmounts;
 import com.novanovastudio.common.ErrorCode;
+import com.novanovastudio.common.StorageQuotaException;
 import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.dto.PersistenceDtos;
 import com.novanovastudio.dto.StorageCapacityDtos;
@@ -74,8 +75,23 @@ public class StorageCapacityService {
      * @return 是否仍可新增文件的检查信号
      */
     public Mono<Void> requireAvailable(long userId) {
-        return repository.capacity(userId).flatMap(capacity -> available(capacity).signum() > 0 ? Mono.empty()
-                : Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "云存储空间不足，请删除文件或购买永久扩容套餐")));
+        return requireAvailable(userId, 1L);
+    }
+
+    /**
+     * 检查用户云存储剩余空间是否满足最小字节需求。
+     *
+     * @param userId 当前用户
+     * @param minimumBytes 至少需要可用的字节数
+     * @return 校验通过时返回空信号，不足时抛出 {@link StorageQuotaException}
+     */
+    public Mono<Void> requireAvailable(long userId, long minimumBytes) {
+        long requiredBytes = Math.max(1L, minimumBytes);
+        return repository.capacity(userId).flatMap(capacity -> available(capacity).compareTo(BigInteger.valueOf(requiredBytes)) >= 0
+                ? Mono.empty()
+                : Mono.error(new StorageQuotaException(requiredBytes > 1L
+                        ? "云存储剩余空间不足，请删除文件或购买永久扩容套餐"
+                        : "云存储空间不足，请删除文件或购买永久扩容套餐")));
     }
 
     /**
@@ -244,7 +260,7 @@ public class StorageCapacityService {
         return requireActive(userId).then(billingService.requireWritable(userId)).then(repository.lockAccount(userId))
                 .then(repository.capacity(userId)).flatMap(capacity -> available(capacity).compareTo(BigInteger.valueOf(bytes)) >= 0
                         ? repository.reserve(id, userId, config.id(), key, bytes).thenReturn(id)
-                        : Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "云存储剩余空间不足以保存该文件，请删除文件或购买永久扩容套餐")))
+                        : Mono.error(new StorageQuotaException("云存储剩余空间不足以保存该文件，请删除文件或购买永久扩容套餐")))
                 .as(transactionalOperator::transactional);
     }
 

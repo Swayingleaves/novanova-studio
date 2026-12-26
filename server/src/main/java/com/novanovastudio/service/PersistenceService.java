@@ -88,7 +88,18 @@ public class PersistenceService {
      * @return 检查完成信号
      */
     public Mono<Void> requireStorageWritable(Long userId) {
-        return storageBillingService.requireWritable(userId).then(objectStorageConfigService.getPlatformObjectStorageConfig()).then();
+        return requireStorageWritable(userId, 1L);
+    }
+
+    /**
+     * 创建或派发会产生文件的任务前统一检查欠费、最小剩余空间和存储选择。
+     *
+     * @param userId 任务用户
+     * @param minimumBytes 至少需要可用的字节数
+     * @return 检查完成信号
+     */
+    public Mono<Void> requireStorageWritable(Long userId, long minimumBytes) {
+        return storageBillingService.requireWritable(userId, minimumBytes).then(objectStorageConfigService.getPlatformObjectStorageConfig()).then();
     }
 
     /**
@@ -643,6 +654,19 @@ public class PersistenceService {
         return repository.getMedia(userId, storageKey).flatMap(sharedCopyMediaAccessService::resolve)
                 .flatMap(record -> mediaResponse(record, purpose))
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.mediaNotFound"))));
+    }
+
+    public Mono<PersistenceDtos.MediaAccessItem> getMediaDownloadUrl(String storageKey) {
+        String normalizedStorageKey = firstNonEmpty(storageKey);
+        if (!StringUtils.hasText(normalizedStorageKey)) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.mediaStorageKeyIsRequired")));
+        }
+        return currentUserProvider.currentUserId().flatMap(userId -> repository.getMedia(userId, normalizedStorageKey).flatMap(sharedCopyMediaAccessService::resolve)
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.mediaNotFound"))))
+                .flatMap(record -> mediaAccessService.sign(record, MediaAccessService.Purpose.DOWNLOAD))
+                .flatMap(access -> StringUtils.hasText(access.url())
+                        ? Mono.just(new PersistenceDtos.MediaAccessItem(normalizedStorageKey, access.url(), access.expiresAt()))
+                        : Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.mediaHasNoDownloadURL")))));
     }
 
     /**

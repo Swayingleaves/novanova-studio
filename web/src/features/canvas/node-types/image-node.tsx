@@ -244,10 +244,10 @@ export const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<N
                                 <RequeryFailedTaskButton taskId={data.execution.taskId} onRestarted={() => actions.onResumeFailedTask?.(data)} />
                             </div>
                         ) : isMediaUnavailable ? (
-                            <NodeMediaUnavailable kind="image" />
+                            <NodeMediaUnavailable kind="image" onRetry={() => { setFailedSource(null); media.retry(); }} />
                         ) : hasContent ? (
                             <div className="relative h-full w-full">
-                                <img src={displaySource} alt={data.title || ""} className="h-full w-full object-contain" draggable={false} onLoad={({ currentTarget }) => actions.onMediaDimensions?.(data.id, data.content.source, currentTarget.naturalWidth, currentTarget.naturalHeight)} onError={() => { if (data.content.storageKey) media.onError(); else setFailedSource(data.content.source); }} />
+                                <img key={`${displaySource}#${media.reloadVersion}`} src={displaySource} alt={data.title || ""} className="h-full w-full object-contain" draggable={false} onLoad={({ currentTarget }) => actions.onMediaDimensions?.(data.id, data.content.source, currentTarget.naturalWidth, currentTarget.naturalHeight)} onError={() => { if (data.content.storageKey) media.onError(); else setFailedSource(data.content.source); }} />
                                 <WatermarkBadge size="md" />
                             </div>
                         ) : (

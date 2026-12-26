@@ -115,6 +115,11 @@ export function getServerMediaInfo(storageKey: string) {
     return serverPost<ServerMediaInfo>("/media/getMediaInfo", { storageKey });
 }
 
+/** 获取媒体最新附件下载签名地址，浏览器可直接从对象存储流式下载。 */
+export function getServerMediaDownloadUrl(storageKey: string) {
+    return serverPost<ServerMediaAccessItem>("/media/getDownloadUrl", { storageKey });
+}
+
 /** 批量换取媒体临时读地址，避免画布和列表逐个请求。 */
 export function batchGetServerMediaAccess(storageKeys: string[]) {
     return serverPost<{ items: ServerMediaAccessItem[] }>("/media/batchAccess", { storageKeys });
