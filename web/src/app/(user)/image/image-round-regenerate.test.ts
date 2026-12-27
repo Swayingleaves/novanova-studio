@@ -45,6 +45,12 @@ test("buildImageRoundRegeneratePayload 保留历史配置与参考图并固定�
     ]);
 });
 
+test("buildImageRoundRegeneratePayload 认得服务端保存的分辨率字段", () => {
+    const payload = buildImageRoundRegeneratePayload({ prompt: "雪山小屋", config: { model: "image-model", size: "16:9", quality: "high", resolution: "4K" }, references: [] }, "fallback-model");
+
+    assert.equal(payload.creationSettings.resolution, "4K");
+});
+
 test("buildImageRoundRegeneratePayload 保留仅含公开 URL 的历史参考图", () => {
     const payload = buildImageRoundRegeneratePayload(
         {
