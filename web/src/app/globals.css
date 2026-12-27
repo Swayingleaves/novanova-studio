@@ -2247,6 +2247,11 @@ body[data-onboarding="active"] [data-tour="user-menu"] {
     pointer-events: none;
 }
 
+/* 修复 Ant Design 6 Dropdown ::before 缺少水平尺寸，导致触发按钮与菜单间 4px 缝隙断触关闭菜单。 */
+.ant-dropdown::before {
+    inset-inline: 0;
+}
+
 /* 创作流式回复气泡“思考中”扫光动效。 */
 @keyframes streaming-reply-shine {
     to {
