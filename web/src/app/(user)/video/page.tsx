@@ -396,6 +396,7 @@ export default function VideoPage() {
         name: reference.name,
         label: seedanceReferenceLabel("image", index),
         previewUrl: reference.dataUrl,
+        ...(reference.storageKey ? { storageKey: reference.storageKey } : {}),
         kind: "image",
         disabled: uploadingReferenceIds.includes(reference.id),
     })), [references, uploadingReferenceIds, translate.locale]);
@@ -407,6 +408,7 @@ export default function VideoPage() {
             name: reference.name,
             label: seedanceReferenceLabel("video", index),
             previewUrl: reference.url,
+            ...(reference.storageKey ? { storageKey: reference.storageKey } : {}),
             kind: "video",
             disabled: uploadingReferenceIds.includes(reference.id),
         })), [videoReferences, uploadingReferenceIds, translate.locale]);
@@ -416,6 +418,7 @@ export default function VideoPage() {
         name: reference.name,
         label: seedanceReferenceLabel("audio", index),
         previewUrl: reference.url,
+        ...(reference.storageKey ? { storageKey: reference.storageKey } : {}),
         kind: "audio",
         disabled: uploadingReferenceIds.includes(reference.id),
     })), [audioReferences, uploadingReferenceIds, translate.locale]);

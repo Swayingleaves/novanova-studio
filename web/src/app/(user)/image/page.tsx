@@ -220,6 +220,7 @@ export default function ImagePage() {
         name: reference.name,
         label: imageReferenceLabel(index),
         previewUrl: reference.dataUrl,
+        ...(reference.storageKey ? { storageKey: reference.storageKey } : {}),
         kind: "image",
         disabled: uploadingReferenceIds.includes(reference.id),
     })), [references, uploadingReferenceIds, translate.locale]);
