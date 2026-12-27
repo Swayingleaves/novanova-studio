@@ -69,6 +69,16 @@ public class StorageBillingController {
     }
 
     /**
+     * 当前用户的云存储扩容与管理员手动调整记录。
+     *
+     * @return 容量变更记录列表
+     */
+    @GetMapping("/listCapacityRecords")
+    public Mono<ApiResponse<List<JSONObject>>> listCapacityRecords() {
+        return capacityService.listMyCapacityRecords().map(ApiResponse::ok);
+    }
+
+    /**
      * 默认存储提供方的可购套餐及实际扣款钱包。
      *
      * @return 默认存储提供方的可购套餐及实际扣款钱包

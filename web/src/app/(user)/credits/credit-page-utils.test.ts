@@ -49,6 +49,7 @@ test("积分流水类型映射为中文文案", () => {
     assert.equal(creditTransactionTypeLabel("daily_check_in"), "每日签到");
     assert.equal(creditTransactionTypeLabel("credit_expired"), "积分过期");
     assert.equal(creditTransactionTypeLabel("storage_purchase"), "永久存储扩容");
+    assert.equal(creditTransactionTypeLabel("storage_adjustment"), "存储容量调整");
     assert.equal(creditTransactionTypeLabel("storage_charge"), "历史存储月费");
 });
 

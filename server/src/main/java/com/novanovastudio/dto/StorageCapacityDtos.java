@@ -44,9 +44,17 @@ public final class StorageCapacityDtos {
      * @param userId 目标用户标识
      * @param changeGigabytes 调整容量（单位G，正数增加、负数扣减，不能为0）
      * @param reason 调整原因
+     * @param deductCredits 可选同步扣减积分，为空或0表示免费调整
      */
     public record AdjustUserCapacityRequest(
             @NotNull @Min(1) Long userId,
             @NotNull @Min(-1_000_000) @Max(1_000_000) Integer changeGigabytes,
-            @NotBlank @Size(max = 200) String reason) { }
+            @NotBlank @Size(max = 200) String reason,
+            @DecimalMin("0") BigDecimal deductCredits) {
+
+        /** 兼容不传扣减积分的旧调用方，默认 0 积分免费调整。 */
+        public AdjustUserCapacityRequest(Long userId, Integer changeGigabytes, String reason) {
+            this(userId, changeGigabytes, reason, null);
+        }
+    }
 }

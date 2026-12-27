@@ -1,20 +1,41 @@
 "use client";
 
-import { useState } from "react";
-import { Alert, Button, Skeleton, Tooltip } from "antd";
-import { Cloud, Plus } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Alert, Button, Empty, Modal, Skeleton, Space, Tag, Tooltip } from "antd";
+import { Cloud, History, Plus } from "lucide-react";
+import { currentLanguageTag } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
+import { storageCapacityChangedEvent } from "@/features/storage/capacity-events";
 import { useStorageCapacity } from "@/features/storage/use-storage-capacity";
-import { formatStorageGigabytes, storageUsageSegments } from "@/features/storage/capacity-format";
+import { formatStorageFileBytes, formatStorageGigabytes, storageUsageSegments } from "@/features/storage/capacity-format";
 import { StorageCapacityModal } from "@/features/storage/components/storage-capacity-modal";
+import { listMyStorageCapacityRecords } from "@/services/api/storage";
+import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 
-/** 两个资产页签共用真实容量总览和永久扩容入口。 */
+/** 两个资产页签共用真实容量总览、永久扩容入口与扩容记录弹窗。 */
 export function StorageOverview() {
     const translate = useTranslation();
+    const client = useQueryClient();
     const capacity = useStorageCapacity(true);
     const [expansionOpen, setExpansionOpen] = useState(false);
+    const [recordsOpen, setRecordsOpen] = useState(false);
+    const recordsQuery = useQuery({
+        queryKey: ["storageCapacityRecords"],
+        queryFn: listMyStorageCapacityRecords,
+        enabled: recordsOpen,
+        staleTime: 0,
+    });
     const data = capacity.data;
     const usage = data ? storageUsageSegments(data) : null;
+
+    useEffect(() => {
+        const refresh = () => {
+            void client.invalidateQueries({ queryKey: ["storageCapacityRecords"] });
+        };
+        window.addEventListener(storageCapacityChangedEvent, refresh);
+        return () => window.removeEventListener(storageCapacityChangedEvent, refresh);
+    }, [client]);
 
     return (
         <section className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] p-4 sm:p-5" aria-label={translate("storage.cloudStorage")}>
@@ -23,9 +44,14 @@ export function StorageOverview() {
                     <Cloud className="size-4 text-[var(--studio-muted)]" aria-hidden />
                     {translate("storage.cloudStorage")}
                 </h2>
-                <Button icon={<Plus className="size-4" aria-hidden />} onClick={() => setExpansionOpen(true)}>
-                    {translate("storage.expandCapacity")}
-                </Button>
+                <Space size={8}>
+                    <Button icon={<History className="size-4" aria-hidden />} onClick={() => setRecordsOpen(true)}>
+                        {translate("storage.capacityRecords")}
+                    </Button>
+                    <Button icon={<Plus className="size-4" aria-hidden />} onClick={() => setExpansionOpen(true)}>
+                        {translate("storage.expandCapacity")}
+                    </Button>
+                </Space>
             </div>
             {capacity.isError ? (
                 <Alert
@@ -102,6 +128,76 @@ export function StorageOverview() {
                 <Skeleton className="mt-4" active paragraph={{ rows: 3 }} />
             ) : null}
             <StorageCapacityModal open={expansionOpen} onClose={() => setExpansionOpen(false)} />
+            <Modal
+                title={translate("storage.capacityRecords")}
+                open={recordsOpen}
+                centered
+                width={600}
+                style={{ maxWidth: "calc(100vw - 32px)" }}
+                mask={{ closable: true }}
+                footer={null}
+                onCancel={() => setRecordsOpen(false)}
+            >
+                <div className="py-1">
+                    {recordsQuery.isPending ? (
+                        <Skeleton active paragraph={{ rows: 4 }} />
+                    ) : recordsQuery.isError ? (
+                        <Alert
+                            type="error"
+                            showIcon
+                            title={translate("storage.capacityRecordsLoadFailed")}
+                            action={
+                                <Button size="small" onClick={() => void recordsQuery.refetch()}>
+                                    {translate("storage.retry")}
+                                </Button>
+                            }
+                        />
+                    ) : !recordsQuery.data?.length ? (
+                        <Empty description={translate("storage.noCapacityRecords")} />
+                    ) : (
+                        <div className="flex max-h-96 flex-col gap-2.5 overflow-y-auto pr-1">
+                            {recordsQuery.data.map((record) => {
+                                const isNegative = record.changeBytes.startsWith("-");
+                                const absBytes = isNegative ? record.changeBytes.slice(1) : record.changeBytes;
+                                const formattedSize = formatStorageFileBytes(absBytes);
+                                const deltaLabel = `${isNegative ? "-" : "+"}${formattedSize}`;
+                                const hasCredits = creditAmount(record.credits || "0").gt(0);
+                                const summary =
+                                    record.recordType === "purchase"
+                                        ? record.title || translate("storage.permanentExpansion")
+                                        : translate(isNegative ? "storage.capacityRecordAdminDeducted" : "storage.capacityRecordAdminAdded", { value0: formattedSize });
+                                return (
+                                    <div
+                                        key={`${record.recordType}-${record.id}`}
+                                        className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-3.5 py-2.5 text-sm"
+                                    >
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                                <Tag color={isNegative ? "red" : "green"} className="m-0! tabular-nums">
+                                                    {deltaLabel}
+                                                </Tag>
+                                                <Tag color={record.recordType === "purchase" ? "blue" : "purple"} className="m-0!">
+                                                    {translate(record.recordType === "purchase" ? "storage.capacityRecordTypePurchase" : "storage.capacityRecordTypeAdmin")}
+                                                </Tag>
+                                                <span className="font-medium text-[var(--studio-ink)]">{summary}</span>
+                                            </div>
+                                            <span className="text-xs tabular-nums text-[var(--studio-muted)]">
+                                                {hasCredits
+                                                    ? translate("storage.capacityRecordDeductedCredits", { value0: creditText(record.credits) })
+                                                    : translate("storage.capacityRecordFree")}
+                                            </span>
+                                        </div>
+                                        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--studio-muted)]">
+                                            <span>{record.reason || "—"}</span>
+                                            <span className="tabular-nums">{new Date(record.createdAt).toLocaleString(currentLanguageTag())}</span>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
+            </Modal>
         </section>
     );
 }

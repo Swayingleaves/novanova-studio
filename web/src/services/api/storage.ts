@@ -39,7 +39,17 @@ export type StorageCapacityAdjustment = {
     operatorName: string;
     changeBytes: string;
     purchasedBytesAfter: string;
+    deductedCredits: string;
     reason: string;
+    createdAt: string;
+};
+export type UserStorageCapacityRecord = {
+    id: string;
+    recordType: "purchase" | "admin_adjustment";
+    title: string;
+    reason: string;
+    changeBytes: string;
+    credits: string;
     createdAt: string;
 };
 export type AdminUserStorageCapacity = {
@@ -50,14 +60,19 @@ export type AdjustUserStorageCapacityRequest = {
     userId: number;
     changeGigabytes: number;
     reason: string;
+    deductCredits?: string | null;
 };
 export type AdjustUserStorageCapacityResult = AdminUserStorageCapacity & {
     adjustmentId: string;
     userId: number;
     changeBytes: string;
     purchasedBytesAfter: string;
+    deductedCredits: string;
+    creditBalanceAfter: string;
 };
 
+export const listMyStorageCapacityRecords = () =>
+    serverGet<UserStorageCapacityRecord[]>("/storage/listCapacityRecords");
 export const getAdminUserStorageCapacity = (userId: number, signal?: AbortSignal) =>
     serverGet<AdminUserStorageCapacity>(`/storage/getUserCapacity?userId=${userId}`, { signal });
 export const adjustAdminUserStorageCapacity = (request: AdjustUserStorageCapacityRequest) =>

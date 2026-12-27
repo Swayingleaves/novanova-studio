@@ -811,5 +811,9 @@
   "failedToAdjustUserStorage": "调整用户云存储容量失败",
   "failedToLoadUserStorage": "加载用户云存储容量失败",
   "storageAdjustmentHistory": "最近手动调整记录",
-  "noStorageAdjustments": "暂无手动调整记录"
+  "noStorageAdjustments": "暂无手动调整记录",
+  "storageAdjustmentCreditsLabel": "同步扣减积分（可选，默认 0 积分免费）",
+  "storageAdjustmentCreditsPlaceholder": "留空或填 0 为免费调整；填正数将从用户钱包扣减",
+  "storageAdjustmentCreditsHint": "无论是否扣积分，均会向用户发送站内通知并写入一条积分流水记录（免费调整记录为 0 积分）。",
+  "storageAdjustmentCreditsDisabledHint": "扣减存储容量时不支持同时扣减积分。"
 }

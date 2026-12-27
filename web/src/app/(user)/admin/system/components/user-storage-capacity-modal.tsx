@@ -8,6 +8,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 import { notifyStorageCapacityChanged } from "@/features/storage/capacity-events";
 import { formatStorageGigabytes, storageUsageSegments } from "@/features/storage/capacity-format";
 import { adjustAdminUserStorageCapacity, getAdminUserStorageCapacity } from "@/services/api/storage";
+import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import { formatStorageDeltaGigabytes, previewStorageCapacityAdjustment, STORAGE_ADJUSTMENT_PRESETS } from "./user-storage-capacity-utils";
 
 export type UserStorageCapacityTarget = {
@@ -28,6 +29,7 @@ export function UserStorageCapacityModal({
     const translate = useTranslation();
     const { message } = App.useApp();
     const [changeGigabytes, setChangeGigabytes] = useState<number | null>(null);
+    const [deductCredits, setDeductCredits] = useState<string | null>(null);
     const [reason, setReason] = useState("");
     const [saving, setSaving] = useState(false);
 
@@ -43,14 +45,23 @@ export function UserStorageCapacityModal({
     useEffect(() => {
         if (!target) return;
         setChangeGigabytes(null);
+        setDeductCredits(null);
         setReason("");
     }, [target?.userId]);
+
+    useEffect(() => {
+        if (changeGigabytes !== null && changeGigabytes < 0 && deductCredits !== null) {
+            setDeductCredits(null);
+        }
+    }, [changeGigabytes, deductCredits]);
 
     const capacity = query.data?.capacity;
     const adjustments = query.data?.adjustments ?? [];
     const segments = capacity ? storageUsageSegments(capacity) : null;
     const preview = previewStorageCapacityAdjustment(capacity, changeGigabytes);
     const exceedsPurchased = Boolean(preview?.exceedsPurchased);
+    const isShrinking = changeGigabytes !== null && changeGigabytes < 0;
+    const normalizedDeductCredits = !isShrinking && deductCredits && creditAmount(deductCredits).gt(0) ? deductCredits : undefined;
     const canSubmit = Boolean(target && capacity && changeGigabytes !== null && Number.isInteger(changeGigabytes) && changeGigabytes !== 0 && !exceedsPurchased && reason.trim());
 
     const submit = async () => {
@@ -69,10 +80,12 @@ export function UserStorageCapacityModal({
                 userId: target.userId,
                 changeGigabytes,
                 reason: reason.trim(),
+                ...(normalizedDeductCredits ? { deductCredits: normalizedDeductCredits } : {}),
             });
             notifyStorageCapacityChanged();
             message.success(translate("administration.userStorageAdjusted"));
             setChangeGigabytes(null);
+            setDeductCredits(null);
             setReason("");
             onAdjusted?.();
             onClose();
@@ -188,6 +201,25 @@ export function UserStorageCapacityModal({
                             ) : null}
                         </div>
 
+                        <div>
+                            <label className="mb-2 block text-sm text-[var(--studio-text)]">
+                                {translate("administration.storageAdjustmentCreditsLabel")}
+                            </label>
+                            <InputNumber<string>
+                                stringMode
+                                value={isShrinking ? null : deductCredits}
+                                min="0"
+                                precision={6}
+                                disabled={saving || isShrinking}
+                                className="w-full!"
+                                placeholder={translate("administration.storageAdjustmentCreditsPlaceholder")}
+                                onChange={(value) => setDeductCredits(value === null || value === "" ? null : String(value))}
+                            />
+                            <p className="mt-1.5 mb-0! text-xs text-[var(--studio-muted)]">
+                                {translate(isShrinking ? "administration.storageAdjustmentCreditsDisabledHint" : "administration.storageAdjustmentCreditsHint")}
+                            </p>
+                        </div>
+
                         <div className="pb-2">
                             <label className="mb-2 block text-sm text-[var(--studio-text)]">
                                 {translate("administration.storageAdjustmentReasonLabel")}
@@ -222,6 +254,11 @@ export function UserStorageCapacityModal({
                                                     <div className="flex flex-wrap items-center gap-2">
                                                         <Tag color={isPositive ? "green" : "red"} className="m-0! tabular-nums">
                                                             {formatStorageDeltaGigabytes(item.changeBytes)}
+                                                        </Tag>
+                                                        <Tag color={creditAmount(item.deductedCredits || "0").gt(0) ? "orange" : "default"} className="m-0! tabular-nums">
+                                                            {creditAmount(item.deductedCredits || "0").gt(0)
+                                                                ? translate("storage.capacityRecordDeductedCredits", { value0: creditText(item.deductedCredits) })
+                                                                : translate("storage.capacityRecordFree")}
                                                         </Tag>
                                                         <span className="truncate font-medium text-[var(--studio-ink)]">{item.reason}</span>
                                                     </div>

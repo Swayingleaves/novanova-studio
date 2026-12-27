@@ -132,5 +132,15 @@
     "temporaryLinkExpiredVideo": "临时视频链接可能已过期（未保存到云存储）",
     "temporaryLinkExpiredImage": "临时图片链接可能已过期（未保存到云存储）",
     "temporaryLinkExpiredHint": "该文件生成时未上传云存储，临时地址过期后无法显示和下载。",
-    "temporaryLinkDownloadExpired": "临时链接可能已过期（未保存到云存储），无法下载"
+    "temporaryLinkDownloadExpired": "临时链接可能已过期（未保存到云存储），无法下载",
+    "storageAdjustment": "存储容量调整",
+    "capacityRecords": "扩容记录",
+    "noCapacityRecords": "暂无云存储扩容或调整记录",
+    "capacityRecordsLoadFailed": "加载容量记录失败，请重试",
+    "capacityRecordTypePurchase": "套餐购买",
+    "capacityRecordTypeAdmin": "管理员调整",
+    "capacityRecordFree": "免费（0 积分）",
+    "capacityRecordDeductedCredits": "扣减 {value0} 积分",
+    "capacityRecordAdminAdded": "管理员为您增加了 {value0} 永久云存储",
+    "capacityRecordAdminDeducted": "管理员扣减了 {value0} 永久云存储"
 }

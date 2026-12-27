@@ -132,5 +132,15 @@
     "temporaryLinkExpiredVideo": "Temporary video link may have expired (not saved to cloud storage)",
     "temporaryLinkExpiredImage": "Temporary image link may have expired (not saved to cloud storage)",
     "temporaryLinkExpiredHint": "This file was not uploaded to cloud storage when generated; temporary links cannot be viewed or downloaded after expiry.",
-    "temporaryLinkDownloadExpired": "The temporary link may have expired (not saved to cloud storage) and cannot be downloaded"
+    "temporaryLinkDownloadExpired": "The temporary link may have expired (not saved to cloud storage) and cannot be downloaded",
+    "storageAdjustment": "Storage adjustment",
+    "capacityRecords": "Capacity records",
+    "noCapacityRecords": "No storage expansion or adjustment records yet",
+    "capacityRecordsLoadFailed": "Failed to load capacity records. Please retry.",
+    "capacityRecordTypePurchase": "Package purchase",
+    "capacityRecordTypeAdmin": "Admin adjustment",
+    "capacityRecordFree": "Free (0 credits)",
+    "capacityRecordDeductedCredits": "-{value0} credits",
+    "capacityRecordAdminAdded": "Admin added {value0} permanent cloud storage",
+    "capacityRecordAdminDeducted": "Admin deducted {value0} permanent cloud storage"
 }

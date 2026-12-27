@@ -811,5 +811,9 @@
   "failedToAdjustUserStorage": "Failed to adjust user cloud storage",
   "failedToLoadUserStorage": "Failed to load user cloud storage",
   "storageAdjustmentHistory": "Recent manual adjustments",
-  "noStorageAdjustments": "No manual adjustments yet"
+  "noStorageAdjustments": "No manual adjustments yet",
+  "storageAdjustmentCreditsLabel": "Deduct credits (optional, 0 for free)",
+  "storageAdjustmentCreditsPlaceholder": "Leave blank or 0 for free; enter positive credits to deduct",
+  "storageAdjustmentCreditsHint": "Always sends an in-app notification and logs a credit ledger entry (0 credits when free).",
+  "storageAdjustmentCreditsDisabledHint": "Credits cannot be deducted when reducing storage capacity."
 }

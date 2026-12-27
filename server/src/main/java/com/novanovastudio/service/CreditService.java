@@ -1048,7 +1048,7 @@ public class CreditService {
         if (direction != null && !List.of("all", "add", "spend").contains(direction)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.creditDirectionMustBeAllAddOrSpend"));
         }
-        if (source != null && !List.of("image", "video", "audio", "text", TRANSACTION_TOKEN_CHARGE, "task_refund", TRANSACTION_TASK_TOKEN_REFUND, TRANSACTION_TASK_TOKEN_CHARGE, "card_redeem", "admin_adjustment", "initial_grant", "invitation_reward", TRANSACTION_DAILY_CHECK_IN, TRANSACTION_CREDIT_EXPIRED, "storage_purchase", "storage_charge", "credit_purchase", "first_purchase_bonus").contains(source)) {
+        if (source != null && !List.of("image", "video", "audio", "text", TRANSACTION_TOKEN_CHARGE, "task_refund", TRANSACTION_TASK_TOKEN_REFUND, TRANSACTION_TASK_TOKEN_CHARGE, "card_redeem", "admin_adjustment", "initial_grant", "invitation_reward", TRANSACTION_DAILY_CHECK_IN, TRANSACTION_CREDIT_EXPIRED, "storage_purchase", "storage_adjustment", "storage_charge", "credit_purchase", "first_purchase_bonus").contains(source)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidCreditSourceFilter"));
         }
         OffsetDateTime startAt = startDate.atStartOfDay(CREDIT_TIME_ZONE).toOffsetDateTime();

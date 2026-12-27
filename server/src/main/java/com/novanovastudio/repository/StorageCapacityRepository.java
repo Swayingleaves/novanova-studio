@@ -309,7 +309,7 @@ public class StorageCapacityRepository {
     }
 
     /**
-     * 记录管理员手动调整永久云存储容量的审计流水。
+     * 记录管理员手动调整永久云存储容量的审计流水（兼容未传扣减积分的调用方，默认 0 积分）。
      *
      * @param id 调整记录标识
      * @param userId 目标用户标识
@@ -320,9 +320,26 @@ public class StorageCapacityRepository {
      * @return 写入完成信号
      */
     public Mono<Void> recordAdjustment(String id, long userId, long operatorUserId, long changeBytes, long purchasedBytesAfter, String reason) {
+        return recordAdjustment(id, userId, operatorUserId, changeBytes, purchasedBytesAfter, reason, BigDecimal.ZERO, 0L);
+    }
+
+    /**
+     * 记录管理员手动调整永久云存储容量的审计流水。
+     *
+     * @param id 调整记录标识
+     * @param userId 目标用户标识
+     * @param operatorUserId 操作管理员标识
+     * @param changeBytes 本次调整字节数
+     * @param purchasedBytesAfter 调整后的永久扩容字节数
+     * @param reason 调整原因
+     * @param deductedCredits 同步扣减积分（0 表示免费调整）
+     * @param walletTeamId 扣款或记录对应的钱包空间标识
+     * @return 写入完成信号
+     */
+    public Mono<Void> recordAdjustment(String id, long userId, long operatorUserId, long changeBytes, long purchasedBytesAfter, String reason, BigDecimal deductedCredits, long walletTeamId) {
         return databaseClient.sql("""
-                INSERT INTO storage_capacity_adjustments(id, user_id, operator_user_id, change_bytes, purchased_bytes_after, reason)
-                VALUES (:id, :user, :operator, :change, :after, :reason)
+                INSERT INTO storage_capacity_adjustments(id, user_id, operator_user_id, change_bytes, purchased_bytes_after, reason, deducted_credits, wallet_team_id)
+                VALUES (:id, :user, :operator, :change, :after, :reason, :credits, :wallet)
                 """)
                 .bind("id", id)
                 .bind("user", userId)
@@ -330,6 +347,37 @@ public class StorageCapacityRepository {
                 .bind("change", changeBytes)
                 .bind("after", purchasedBytesAfter)
                 .bind("reason", reason)
+                .bind("credits", deductedCredits == null ? BigDecimal.ZERO : deductedCredits)
+                .bind("wallet", walletTeamId)
+                .fetch().rowsUpdated().then();
+    }
+
+    /**
+     * 写入管理员手动调整云存储对应的积分流水（免费调整时为 0 积分）。
+     *
+     * @param adjustmentId 调整记录标识
+     * @param userId 目标用户标识
+     * @param operatorUserId 操作管理员标识
+     * @param walletTeamId 钱包空间标识
+     * @param deductedCredits 本次扣减积分（0 表示免费调整）
+     * @param balanceAfter 调整后的钱包余额
+     * @param reason 流水原因说明
+     * @return 写入完成信号
+     */
+    public Mono<Void> recordAdjustmentCreditTransaction(String adjustmentId, long userId, long operatorUserId, long walletTeamId, BigDecimal deductedCredits, BigDecimal balanceAfter, String reason) {
+        BigDecimal normalizedCredits = deductedCredits == null ? BigDecimal.ZERO : deductedCredits;
+        BigDecimal changeAmount = normalizedCredits.signum() > 0 ? normalizedCredits.negate() : BigDecimal.ZERO;
+        return databaseClient.sql("""
+                INSERT INTO user_credit_transactions(user_id, wallet_team_id, beneficiary_team_id, transaction_type, operator_user_id, change_amount, balance_after, reason, billing_reference)
+                VALUES (:user, :wallet, :wallet, 'storage_adjustment', :operator, :amount, :balance, :reason, :reference)
+                """)
+                .bind("user", userId)
+                .bind("wallet", walletTeamId)
+                .bind("operator", operatorUserId)
+                .bind("amount", changeAmount)
+                .bind("balance", balanceAfter == null ? BigDecimal.ZERO : balanceAfter)
+                .bind("reason", reason)
+                .bind("reference", "storage-adjustment:" + adjustmentId)
                 .fetch().rowsUpdated().then();
     }
 
@@ -346,11 +394,48 @@ public class StorageCapacityRepository {
                        COALESCE(NULLIF(trim(op.nickname), ''), NULLIF(trim(op.username), ''), op.email, op.id::TEXT) AS operator_name,
                        a.change_bytes::TEXT AS change_bytes,
                        a.purchased_bytes_after::TEXT AS purchased_bytes_after,
+                       a.deducted_credits::TEXT AS deducted_credits,
                        a.reason, a.created_at
                 FROM storage_capacity_adjustments a
                 LEFT JOIN users op ON op.id = a.operator_user_id
                 WHERE a.team_id = current_team_id() AND a.user_id = :user
                 ORDER BY a.created_at DESC
+                LIMIT :limit
+                """, Map.of("user", userId, "limit", limit));
+    }
+
+    /**
+     * 查询当前空间下用户自己的永久云存储扩容及管理员手动调整记录。
+     *
+     * @param userId 目标用户标识
+     * @param limit 最大返回条数
+     * @return 容量变更记录流
+     */
+    public Flux<JSONObject> listUserCapacityRecords(long userId, int limit) {
+        return teamRepository.query("""
+                SELECT id, record_type, title, reason, change_bytes, credits, created_at
+                FROM (
+                    SELECT p.id,
+                           'purchase' AS record_type,
+                           COALESCE(p.package_snapshot->>'name', '永久存储扩容') AS title,
+                           '' AS reason,
+                           p.capacity_bytes::TEXT AS change_bytes,
+                           p.credits::TEXT AS credits,
+                           p.created_at
+                    FROM storage_capacity_purchases p
+                    WHERE p.team_id = current_team_id() AND p.user_id = :user
+                    UNION ALL
+                    SELECT a.id,
+                           'admin_adjustment' AS record_type,
+                           '' AS title,
+                           a.reason,
+                           a.change_bytes::TEXT AS change_bytes,
+                           a.deducted_credits::TEXT AS credits,
+                           a.created_at
+                    FROM storage_capacity_adjustments a
+                    WHERE a.team_id = current_team_id() AND a.user_id = :user
+                ) records
+                ORDER BY created_at DESC
                 LIMIT :limit
                 """, Map.of("user", userId, "limit", limit));
     }
