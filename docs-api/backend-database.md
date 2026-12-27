@@ -1103,6 +1103,7 @@ R2DBC连接在每次借出时切换至无登录、无RLS绕过权限的 `novanov
 | `storage_capacity_packages` | 提供方`team_id`、名称、整数`capacity_gigabytes`、六位小数正数`credits`、`enabled`及`revision`；只读平台套餐按授权可见 |
 | `storage_capacity_purchases` | `(team_id,user_id,client_request_id)`唯一；保存套餐版本、实际钱包、增加字节数、实付积分及完整快照 |
 | `storage_upload_reservations` | 配置及对象键唯一，所属用户空间、真实大小、状态、租约、清理错误；账户查询索引和失败清理轮转索引 |
+| `storage_capacity_adjustments` | 管理员手动增减用户永久扩容容量的审计记录，包含 `team_id`、`user_id`、`operator_user_id`、`change_bytes`（非零，1 G = 1,000,000,000 字节）、`purchased_bytes_after`（非负）、`reason` 及 `created_at`；启用强制 RLS 按空间隔离，建有 `(team_id, user_id, created_at DESC)` 索引 |
 
 所有新增表和字段带中文注释，并强制行级空间隔离。容量字节数在接口中以十进制字符串传输。已用量聚合`storage_objects.deleted_at IS NULL`的实际对象，不含远程链接；预占统计所有未释放租约，包括删除失败的对象。成员移除后保留容量账户与购买审计，重新加入原空间恢复已购容量。
 

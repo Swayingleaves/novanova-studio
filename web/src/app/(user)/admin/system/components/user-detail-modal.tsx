@@ -3,19 +3,24 @@
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Avatar, Button, Modal, Skeleton, Tag, Tooltip } from "antd";
 import { CircleHelp, Copy, UserRound } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { formatCredits } from "@/app/(user)/credits/credit-page-utils";
 import { oauth2ProviderIconPath } from "@/features/auth/lib/oauth2-provider-icons";
 import { currentLanguageTag } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
+import { formatStorageGigabytes, storageUsageSegments } from "@/features/storage/capacity-format";
 import { getServerUserDetail } from "@/services/api/server-auth";
+import { getAdminUserStorageCapacity } from "@/services/api/storage";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { creditAmount } from "@/shared/lib/credit-amounts";
+import { adminCreditUserLabel } from "../admin-credit-utils";
+import { UserStorageCapacityModal, type UserStorageCapacityTarget } from "./user-storage-capacity-modal";
 
 /** 只读用户详情，关闭后释放查询，下次打开重新获取该用户的最新数据。 */
 export function UserDetailModal({ userId, onClose }: { userId: number; onClose: () => void }) {
     const translate = useTranslation();
     const copyText = useCopyText();
+    const [storageTarget, setStorageTarget] = useState<UserStorageCapacityTarget | null>(null);
     const { data, isError, isPending, refetch } = useQuery({
         queryKey: ["admin-user-detail", userId],
         queryFn: ({ signal }) => getServerUserDetail(userId, signal),
@@ -23,7 +28,16 @@ export function UserDetailModal({ userId, onClose }: { userId: number; onClose: 
         staleTime: 0,
         retry: false,
     });
+    const storageQuery = useQuery({
+        queryKey: ["admin-user-storage-capacity", userId],
+        queryFn: ({ signal }) => getAdminUserStorageCapacity(userId, signal),
+        gcTime: 0,
+        staleTime: 0,
+        retry: false,
+    });
     const { user, statistics } = data ?? {};
+    const storageCapacity = storageQuery.data?.capacity;
+    const storageSegments = storageCapacity ? storageUsageSegments(storageCapacity) : null;
     const locked = user?.passwordLockedUntil && new Date(user.passwordLockedUntil).getTime() > Date.now();
     const formatTime = (value: string) => value ? new Date(value).toLocaleString(currentLanguageTag()) : translate("profile.noRecords");
     const formatPayment = (value: string) => `¥ ${creditAmount(value).toFixed(2)}`;
@@ -101,6 +115,35 @@ export function UserDetailModal({ userId, onClose }: { userId: number; onClose: 
                         </dl>
                     </section>
                     <section className="py-4">
+                        <div className="mb-3 flex items-center justify-between gap-2">
+                            <h3 className="mb-0! text-sm font-semibold">{translate("administration.storageQuotaSection")}</h3>
+                            <Button size="small" onClick={() => setStorageTarget({ userId: user.id, label: adminCreditUserLabel(user) })}>
+                                {translate("administration.adjustStorage")}
+                            </Button>
+                        </div>
+                        {storageQuery.isPending ? (
+                            <Skeleton active title={false} paragraph={{ rows: 1 }} />
+                        ) : storageQuery.isError ? (
+                            <Alert
+                                type="error"
+                                showIcon
+                                title={translate("administration.failedToLoadUserStorage")}
+                                action={
+                                    <Button size="small" onClick={() => void storageQuery.refetch()}>
+                                        {translate("profile.retry")}
+                                    </Button>
+                                }
+                            />
+                        ) : storageCapacity && storageSegments ? (
+                            <dl className="mb-0! grid grid-cols-2 gap-3 sm:grid-cols-4">
+                                {metric(translate("administration.storageUsedTotal"), `${formatStorageGigabytes(storageCapacity.usedBytes)} / ${formatStorageGigabytes(storageCapacity.totalBytes)} G`)}
+                                {metric(translate("administration.storageFreeQuota"), `${formatStorageGigabytes(storageCapacity.freeBytes)} G`)}
+                                {metric(translate("administration.storagePurchasedQuota"), `${formatStorageGigabytes(storageCapacity.purchasedBytes)} G`)}
+                                {metric(translate("administration.storageAvailableQuota"), `${formatStorageGigabytes(storageSegments.availableBytes)} G`)}
+                            </dl>
+                        ) : null}
+                    </section>
+                    <section className="py-4">
                         <h3 className="mb-3! flex items-center gap-1.5 text-sm font-semibold">{translate("administration.usageSummary")}{help(translate("administration.taskCountHint"))}</h3>
                         <dl className="mb-0! grid grid-cols-3 gap-3">
                             {metric(translate("administration.successfulImageTasks"), statistics.imageTaskCount.toLocaleString(currentLanguageTag()))}
@@ -125,6 +168,11 @@ export function UserDetailModal({ userId, onClose }: { userId: number; onClose: 
                     </section>
                 </div>
             )}
+            <UserStorageCapacityModal
+                target={storageTarget}
+                onClose={() => setStorageTarget(null)}
+                onAdjusted={() => void storageQuery.refetch()}
+            />
         </Modal>
     );
 }

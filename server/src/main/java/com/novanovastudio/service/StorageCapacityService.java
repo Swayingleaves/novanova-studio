@@ -15,6 +15,7 @@ import com.novanovastudio.repository.TeamRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.security.TeamScope;
 import com.novanovastudio.storage.ObjectStorageService;
+import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Duration;
 import java.util.Objects;
@@ -358,6 +359,99 @@ public class StorageCapacityService {
                     log.error("上传预占对象清理失败，保留容量等待重试：reservationId={}", item.getString("id"), error);
                     return repository.cleanupError(item.getString("id"), error.getMessage() == null ? "对象删除失败" : error.getMessage());
                 })).then().contextWrite(context -> context.put(TeamScope.SYSTEM_KEY, true));
+    }
+
+    /**
+     * 查询管理员可见的目标用户容量及最近手动调整记录。
+     *
+     * @param userId 目标用户标识
+     * @return 容量快照与调整记录
+     */
+    public Mono<JSONObject> getUserCapacityForAdmin(long userId) {
+        return requireManageableUser(userId)
+                .then(Mono.zip(repository.capacity(userId), repository.listAdjustments(userId, 20).collectList()))
+                .map(values -> {
+                    JSONObject result = new JSONObject();
+                    result.put("capacity", values.getT1());
+                    result.put("adjustments", values.getT2());
+                    return result;
+                });
+    }
+
+    /**
+     * 管理员手动增减目标用户永久云存储容量（单位 G，一 G 为十亿字节）。
+     *
+     * @param request 调整目标、整数 G 变动量与原因
+     * @return 调整回执、最新容量与调整记录
+     */
+    public Mono<JSONObject> adjustUserCapacity(StorageCapacityDtos.AdjustUserCapacityRequest request) {
+        if (request.changeGigabytes() == null || request.changeGigabytes() == 0) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "调整容量不能为 0"));
+        }
+        String reason = request.reason() == null ? "" : request.reason().trim();
+        if (reason.isEmpty()) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "调整原因不能为空"));
+        }
+        long userId = request.userId();
+        long deltaBytes = request.changeGigabytes().longValue() * GIGABYTE_BYTES;
+        return currentUserProvider.currentUserId()
+                .flatMap(operatorUserId -> requireManageableUser(userId)
+                        .then(Mono.defer(() -> repository.lockAccount(userId)))
+                        .then(Mono.defer(() -> repository.getPurchasedBytes(userId)))
+                        .flatMap(currentPurchased -> {
+                            BigInteger nextPurchased = BigInteger.valueOf(currentPurchased).add(BigInteger.valueOf(deltaBytes));
+                            if (nextPurchased.signum() < 0) {
+                                return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
+                                        "可扣减的永久扩容容量不足，当前已扩容 " + formatGigabytesText(currentPurchased) + " G（免费容量请在存储空间设置中统一调整）"));
+                            }
+                            long nextPurchasedBytes = nextPurchased.longValueExact();
+                            String adjustmentId = UUID.randomUUID().toString();
+                            return repository.adjustPurchasedBytes(userId, deltaBytes)
+                                    .then(repository.recordAdjustment(adjustmentId, userId, operatorUserId, deltaBytes, nextPurchasedBytes, reason))
+                                    .then(Mono.zip(repository.capacity(userId), repository.listAdjustments(userId, 20).collectList()))
+                                    .map(values -> {
+                                        JSONObject result = new JSONObject();
+                                        result.put("adjustmentId", adjustmentId);
+                                        result.put("userId", userId);
+                                        result.put("changeBytes", String.valueOf(deltaBytes));
+                                        result.put("purchasedBytesAfter", nextPurchased.toString());
+                                        result.put("capacity", values.getT1());
+                                        result.put("adjustments", values.getT2());
+                                        return result;
+                                    })
+                                    .doOnSuccess(ignored -> log.info("管理员调整用户永久云存储容量：operatorUserId={}, userId={}, changeGigabytes={}, purchasedBytesAfter={}, reason={}",
+                                            operatorUserId, userId, request.changeGigabytes(), nextPurchasedBytes, reason));
+                        })
+                        .as(transactionalOperator::transactional));
+    }
+
+    /**
+     * 校验目标用户存在，且在团队空间下必须是当前团队成员。
+     *
+     * @param userId 目标用户标识
+     * @return 校验完成信号
+     */
+    private Mono<Void> requireManageableUser(long userId) {
+        return repository.userExists(userId)
+                .flatMap(exists -> Boolean.TRUE.equals(exists)
+                        ? Mono.empty()
+                        : Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.userNotFound"))))
+                .then(TeamScope.current())
+                .flatMap(scope -> scope.teamId() == 0
+                        ? Mono.empty()
+                        : teamRepository.findMembership(scope.teamId(), userId)
+                                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "该用户不是当前团队成员")))
+                                .then());
+    }
+
+    /**
+     * 将字节数格式化为去除尾零的十进制 G 文本。
+     *
+     * @param bytes 字节数
+     * @return G 数值文本
+     */
+    private static String formatGigabytesText(long bytes) {
+        return BigDecimal.valueOf(bytes).divide(BigDecimal.valueOf(GIGABYTE_BYTES)).stripTrailingZeros().toPlainString();
     }
 
     /**

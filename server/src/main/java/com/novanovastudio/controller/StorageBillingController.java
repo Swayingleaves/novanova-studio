@@ -96,6 +96,32 @@ public class StorageBillingController {
     public Mono<ApiResponse<JSONObject>> getCapacitySettings() { return adminGuard.requireAdmin().then(capacityService.getSettings()).map(ApiResponse::ok); }
 
     /**
+     * 查询指定用户的云存储容量与最近手动调整记录。
+     *
+     * @param userId 目标用户标识
+     * @return 容量快照与调整记录
+     */
+    @GetMapping("/getUserCapacity")
+    public Mono<ApiResponse<JSONObject>> getUserCapacity(@RequestParam Long userId) {
+        return adminGuard.requireAdmin()
+                .then(capacityService.getUserCapacityForAdmin(userId))
+                .map(ApiResponse::ok);
+    }
+
+    /**
+     * 管理员手动增减指定用户的永久云存储容量。
+     *
+     * @param request 调整目标、整数G变动量及原因
+     * @return 调整回执、最新容量与调整记录
+     */
+    @PostMapping("/adjustUserCapacity")
+    public Mono<ApiResponse<JSONObject>> adjustUserCapacity(@Valid @RequestBody StorageCapacityDtos.AdjustUserCapacityRequest request) {
+        return adminGuard.requireAdmin()
+                .then(capacityService.adjustUserCapacity(request))
+                .map(ApiResponse::ok);
+    }
+
+    /**
      * 保存结果。
      *
      * @param request 当前空间免费容量

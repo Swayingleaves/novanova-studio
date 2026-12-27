@@ -37,4 +37,16 @@ public final class StorageCapacityDtos {
      */
     public record PurchaseRequest(@NotBlank @Size(max = 64) String packageId, @NotNull @Min(1) Integer revision,
                                   @NotBlank @Size(max = 64) String clientRequestId) { }
+
+    /**
+     * 管理员手动调整用户永久云存储容量请求。
+     *
+     * @param userId 目标用户标识
+     * @param changeGigabytes 调整容量（单位G，正数增加、负数扣减，不能为0）
+     * @param reason 调整原因
+     */
+    public record AdjustUserCapacityRequest(
+            @NotNull @Min(1) Long userId,
+            @NotNull @Min(-1_000_000) @Max(1_000_000) Integer changeGigabytes,
+            @NotBlank @Size(max = 200) String reason) { }
 }

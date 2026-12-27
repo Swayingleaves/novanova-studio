@@ -16,6 +16,7 @@ import { type ServerUserProfile, type ServerUserRole } from "@/features/auth/sto
 import { adminCreditUserLabel } from "../admin-credit-utils";
 import { AdminUserLabel } from "./admin-user-label";
 import { UserDetailModal } from "./user-detail-modal";
+import { UserStorageCapacityModal, type UserStorageCapacityTarget } from "./user-storage-capacity-modal";
 import { ResetAccountPasswordModal } from "./reset-account-password-modal";
 import { AdminChartPanel, PAGE_SIZE, UserTrendChart } from "@/app/(user)/admin/system/components/admin-system-shared";
 
@@ -46,6 +47,7 @@ export function UserManagement() {
     const [creditChangeAmount, setCreditChangeAmount] = useState<CreditAmount | null>(null);
     const [creditReason, setCreditReason] = useState("");
     const [creditSaving, setCreditSaving] = useState(false);
+    const [storageTarget, setStorageTarget] = useState<UserStorageCapacityTarget | null>(null);
     const [remarkUser, setRemarkUser] = useState<ServerUserProfile | null>(null);
     const [remarkValue, setRemarkValue] = useState("");
     const [remarkSaving, setRemarkSaving] = useState(false);
@@ -279,13 +281,14 @@ export function UserManagement() {
         },
         {
             title: translate("administration.actions"),
-            width: 316,
+            width: 408,
             fixed: screens.md ? "end" : false,
             onCell: () => ({ style: { backgroundColor: "var(--studio-surface)" } }),
             render: (_, user) => (
                 <Space size="small">
                     <Button onClick={() => setDetailUserId(user.id)}>{translate("administration.details")}</Button>
                     <Button onClick={() => openCreditAdjustment(user)}>{translate("administration.adjustCredits")}</Button>
+                    <Button onClick={() => setStorageTarget({ userId: user.id, label: adminCreditUserLabel(user) })}>{translate("administration.adjustStorage")}</Button>
                     <Dropdown
                         trigger={["click"]}
                         menu={{ items: [
@@ -430,12 +433,13 @@ export function UserManagement() {
                 <Button type="primary" icon={<Plus className="size-4" />} onClick={() => setCreateUserOpen(true)}>
                     {translate("administration.addUser")}</Button>
             </div>
-            <Table rowKey="id" columns={columns} dataSource={users} loading={loading} pagination={false} scroll={{ x: 1_420 }} />
+            <Table rowKey="id" columns={columns} dataSource={users} loading={loading} pagination={false} scroll={{ x: 1_520 }} />
             <div className="mt-4 flex justify-end">
                 <Pagination current={page} pageSize={PAGE_SIZE} total={total} showSizeChanger={false} onChange={setPage} />
             </div>
 
             {detailUserId !== null && <UserDetailModal userId={detailUserId} onClose={() => setDetailUserId(null)} />}
+            <UserStorageCapacityModal target={storageTarget} onClose={() => setStorageTarget(null)} />
             <ResetAccountPasswordModal target={passwordTarget ? { userId: passwordTarget.id, username: passwordTarget.username } : null} onClose={() => setPasswordTarget(null)} onReset={() => loadUsers(page)} />
             <Modal title={translate("administration.addUser")} open={createUserOpen} onOk={handleCreateUser} onCancel={() => setCreateUserOpen(false)} okText={translate("administration.create")} cancelText={translate("administration.cancel")}>
                 <div className="flex flex-col gap-4">
