@@ -22,6 +22,7 @@
     "questionContinue": "继续",
     "questionSubmitting": "提交中...",
     "questionCustomPlaceholder": "或输入补充说明…",
+    "questionAttachedAssets": "已附带 {count} 个素材：",
     "choiceSelectedTag": "已选择",
     "choiceCustomReplyLabel": "自定义回答"
 }

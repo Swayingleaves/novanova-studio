@@ -545,7 +545,8 @@ public class AgenticLoopRunner {
         Map<String, Object> optionSchema = schema(Map.of(
                 "label", prop("string", "选项展示标题"),
                 "value", prop("string", "用户选中时返回的值"),
-                "description", prop("string", "可选的补充说明")),
+                "description", prop("string", "可选的补充说明"),
+                "action", prop("string", "可选内置动作标识：ask_user_upload_image（打开上传图片，不中断卡片）、ask_user_upload_video（打开上传视频，不中断卡片）、ask_user_model_config（打开模型设置）。普通选项请省略")),
                 List.of("label", "value"));
         Map<String, Object> questionSchema = schema(Map.of(
                 "id", prop("string", "问题唯一编号，如 video_model"),
@@ -557,9 +558,10 @@ public class AgenticLoopRunner {
 
         ToolSchema externalSchema = ToolSchema.builder()
                 .name("ask_user_questions")
-                .description("向用户发起结构化多步确认卡片（最多 5 题）并立即暂停等待用户回答。"
-                        + "适用于：缺少关键模型/尺寸参数、发现预算/时长超限或方案分歧、删除/覆盖重要内容前需拍板、多方案选型。"
-                        + "调用此工具后本轮将自动挂起，待用户点击「继续」后从断点携带回答恢复执行。")
+                .description("向用户发起结构化多步确认卡片（1~5 题）并立即暂停等待用户回答。"
+                        + "适用于：缺少关键设定/风格/题材/模型/尺寸参数、需要上传参考图或视频、发现预算/时长超限或方案分歧、多方案选型。"
+                        + "选项可按需携带 action（ask_user_upload_image / ask_user_upload_video / ask_user_model_config）让用户在卡片内直接上传素材或打开模型设置。"
+                        + "调用此工具后本轮将自动挂起，待用户全部作答并点击「继续」后从断点携带回答与已上传素材恢复执行。")
                 .parameters(schema(Map.of(
                         "questions", arrayProp("待用户确认的问题数组（1~5 题）", questionSchema)),
                         List.of("questions")))
@@ -617,10 +619,32 @@ public class AgenticLoopRunner {
 
     /** 将断点回答构造为回灌给 ReActAgent 的 Tool 消息。 */
     public static Msg buildResumeQuestionMsg(String expectedCallId, boolean skipped, Object answers) {
-        String toolResultJson = JSON.toJSONString(Map.of(
-                "ok", true,
-                "skipped", skipped,
-                "answers", answers == null ? List.of() : answers));
+        return buildResumeQuestionMsg(expectedCallId, skipped, answers, List.of());
+    }
+
+    /**
+     * 将断点回答及卡片内新上传的参考素材构造为回灌给 ReActAgent 的 Tool 消息。
+     *
+     * @param expectedCallId String 挂起时的工具调用ID
+     * @param skipped boolean 用户是否跳过提问
+     * @param answers Object 用户各题回答列表
+     * @param attachments List&lt;AgentChatRequest.Attachment&gt; 用户在提问卡片内上传的参考素材（可为空）
+     * @return Msg 回灌给 ReActAgent 的 Tool 消息
+     */
+    public static Msg buildResumeQuestionMsg(
+            String expectedCallId,
+            boolean skipped,
+            Object answers,
+            List<AgentChatRequest.Attachment> attachments) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("ok", true);
+        payload.put("skipped", skipped);
+        payload.put("answers", answers == null ? List.of() : answers);
+        if (attachments != null && !attachments.isEmpty()) {
+            payload.put("attachmentCount", attachments.size());
+            payload.put("attachments", attachments);
+        }
+        String toolResultJson = JSON.toJSONString(payload);
         ToolResultBlock answerBlock = ToolResultBlock.of(
                 expectedCallId, "ask_user_questions", TextBlock.builder().text(toolResultJson).build());
         return Msg.builder()
@@ -855,6 +879,10 @@ public class AgenticLoopRunner {
                     if (Boolean.TRUE.equals(om.get("recommended"))) {
                         opt.put("recommended", true);
                     }
+                    String action = normalizeQuestionAction(str(om.get("action")));
+                    if (action != null) {
+                        opt.put("action", action);
+                    }
                     opts.add(opt);
                 }
             }
@@ -862,6 +890,27 @@ public class AgenticLoopRunner {
             result.add(item);
         }
         return result;
+    }
+
+    /** 规范化提问卡片选项支持的内置动作标识，兼容历史 upload_image / upload_video 别名及可选 @ 前缀。 */
+    private static String normalizeQuestionAction(String rawAction) {
+        if (!StringUtils.hasText(rawAction)) {
+            return null;
+        }
+        String action = rawAction.trim();
+        if (action.startsWith("@")) {
+            action = action.substring(1);
+        }
+        if ("upload_image".equals(action) || SkillPromptActions.ASK_USER_UPLOAD_IMAGE.equals(action)) {
+            return SkillPromptActions.ASK_USER_UPLOAD_IMAGE;
+        }
+        if ("upload_video".equals(action) || SkillPromptActions.ASK_USER_UPLOAD_VIDEO.equals(action)) {
+            return SkillPromptActions.ASK_USER_UPLOAD_VIDEO;
+        }
+        if (SkillPromptActions.ASK_USER_MODEL_CONFIG.equals(action)) {
+            return SkillPromptActions.ASK_USER_MODEL_CONFIG;
+        }
+        return null;
     }
 
     private static List<Map<String, Object>> normalizeModelQuestionOptions(

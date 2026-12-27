@@ -969,34 +969,50 @@ export default function ImagePage() {
         const currentQuestion = pendingQuestion;
         setSubmittingQuestion(true);
         try {
+            const attachments = imageReferenceAttachments(references);
+            const chatAttachments = attachments.map((attachment, index) => ({
+                id: `question-ref-${index}-${attachment.storageKey || attachment.url || "unknown"}`,
+                name: attachment.name,
+                url: attachment.url,
+                type: attachment.type,
+                ...(attachment.storageKey ? { storageKey: attachment.storageKey } : {}),
+            }));
             await submitQuestionAnswers({
                 sessionId: targetSessionId,
                 callId: currentQuestion.callId,
                 skipped,
                 answers,
+                ...(attachments.length ? { attachments } : {}),
                 creationSettings: agentCreationSettings,
             });
             const answeredItem = buildAnsweredAskUserTimelineItem(currentQuestion, answers, skipped, Date.now());
             const echoMsgId = `ask-user-${answeredItem.id}`;
             setChatMessages((prev) => {
-                const next = prev.some((item) => item.id === echoMsgId)
-                    ? prev.map((item) => (item.id === echoMsgId ? { ...item, questionEcho: answeredItem } : item))
-                    : [...prev, { id: echoMsgId, role: "system" as const, text: "", questionEcho: answeredItem }];
+                const withAttachments = chatAttachments.length
+                    ? [...prev, { id: nanoid(), role: "user" as const, text: "", attachments: chatAttachments, skill: selectedSkill }]
+                    : prev;
+                const next = withAttachments.some((item) => item.id === echoMsgId)
+                    ? withAttachments.map((item) => (item.id === echoMsgId ? { ...item, questionEcho: answeredItem } : item))
+                    : [...withAttachments, { id: echoMsgId, role: "system" as const, text: "", questionEcho: answeredItem }];
                 chatMessagesRef.current = next;
                 return next;
             });
             setSessionTimeline((prev) => mergeTimelineItems(prev, [answeredItem]));
             setPendingQuestion(null);
+            if (attachments.length) {
+                setReferences([]);
+            }
         } finally {
             setSubmittingQuestion(false);
         }
     };
 
-    /** 技能引导中"上传图片"按钮选择文件后：上传参考图并在对话区回显，随后自动发送带附件的消息。 */
+    /** 技能引导中"上传图片"按钮选择文件后：提问卡片挂起时仅挂载到输入框随卡片提交，否则自动发送带附件的消息。 */
     const handleUploadFromChoice = async (files?: FileList | null) => {
         if (!files?.length) return;
         if (!ensureModelConfiguration("image", model) || !ensureModelConfiguration("text")) return;
         const uploaded = await addReferences(files);
+        if (pendingQuestion) return;
         if (!uploaded.length || isStreaming || isQueued) return;
         const text = translate("image.productImageUploaded");
         const attachments = imageReferenceAttachments(uploaded);
@@ -1610,6 +1626,13 @@ export default function ImagePage() {
                         <AgentQuestionCard
                             payload={pendingQuestion}
                             submitting={submittingQuestion}
+                            attachedReferences={references.map((reference) => ({
+                                id: reference.id,
+                                name: reference.name,
+                                kind: "image" as const,
+                            }))}
+                            onUploadImage={() => uploadChoiceInputRef.current?.click()}
+                            onOpenModelConfig={() => setSettingsOpen(true)}
                             onSubmit={(answers, skipped) => void handleSubmitQuestionAnswers(answers, skipped)}
                         />
                     ) : undefined

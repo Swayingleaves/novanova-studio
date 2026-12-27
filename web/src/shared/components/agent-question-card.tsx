@@ -1,8 +1,9 @@
 "use client";
 
-import { Check, ChevronLeft, ChevronRight } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, ImageIcon, Settings2, Upload, VideoIcon } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { SuspendedQuestionPayload } from "@/services/api/canvas-agent";
+import { ASK_USER_MODEL_CONFIG, ASK_USER_UPLOAD_IMAGE, ASK_USER_UPLOAD_VIDEO } from "@/features/skill-market/lib/skill-prompt-actions";
+import type { AgentQuestionOption, SuspendedQuestionPayload } from "@/services/api/canvas-agent";
 import { useTranslation } from "@/features/locale/use-translation";
 
 type QuestionAnswerEntry = {
@@ -11,14 +12,41 @@ type QuestionAnswerEntry = {
     customText?: string;
 };
 
+export type QuestionAttachedReference = {
+    id: string;
+    name: string;
+    kind: "image" | "video";
+};
+
 type AgentQuestionCardProps = {
     payload: SuspendedQuestionPayload;
     submitting?: boolean;
+    /** 当前已挂载到输入框、随本卡片一起提交的参考素材摘要。 */
+    attachedReferences?: QuestionAttachedReference[];
+    onUploadImage?: () => void;
+    onUploadVideo?: () => void;
+    onOpenModelConfig?: () => void;
     onSubmit: (answers: QuestionAnswerEntry[], skipped: boolean) => void;
 };
 
+function resolveOptionAction(action?: string): "upload_image" | "upload_video" | "model_config" | null {
+    const normalized = (action || "").trim().replace(/^@/, "");
+    if (normalized === "upload_image" || normalized === ASK_USER_UPLOAD_IMAGE) return "upload_image";
+    if (normalized === "upload_video" || normalized === ASK_USER_UPLOAD_VIDEO) return "upload_video";
+    if (normalized === ASK_USER_MODEL_CONFIG) return "model_config";
+    return null;
+}
+
 /** 通用创作页的多步交互提问卡片（由 ask_user_questions 工具触发，回答后断点恢复）。 */
-export function AgentQuestionCard({ payload, submitting = false, onSubmit }: AgentQuestionCardProps) {
+export function AgentQuestionCard({
+    payload,
+    submitting = false,
+    attachedReferences = [],
+    onUploadImage,
+    onUploadVideo,
+    onOpenModelConfig,
+    onSubmit,
+}: AgentQuestionCardProps) {
     const translate = useTranslation();
     const questions = payload.questions || [];
     const [currentIndex, setCurrentIndex] = useState(0);
@@ -36,18 +64,58 @@ export function AgentQuestionCard({ payload, submitting = false, onSubmit }: Age
     const current = questions[Math.min(currentIndex, questions.length - 1)];
     const currentAnswer = answers[current.id] || { selectedValues: [], customText: "" };
 
-    const toggleOption = (value: string) => {
+    const handleOptionClick = (option: AgentQuestionOption) => {
         if (submitting) return;
+        const action = resolveOptionAction(option.action);
+        if (action === "upload_image" && onUploadImage) {
+            onUploadImage();
+            setAnswers((prev) => {
+                const existing = prev[current.id] || { selectedValues: [], customText: "" };
+                const nextValues = current.multiple
+                    ? existing.selectedValues.includes(option.value)
+                        ? existing.selectedValues
+                        : [...existing.selectedValues, option.value]
+                    : [option.value];
+                return { ...prev, [current.id]: { ...existing, selectedValues: nextValues } };
+            });
+            return;
+        }
+        if (action === "upload_video" && onUploadVideo) {
+            onUploadVideo();
+            setAnswers((prev) => {
+                const existing = prev[current.id] || { selectedValues: [], customText: "" };
+                const nextValues = current.multiple
+                    ? existing.selectedValues.includes(option.value)
+                        ? existing.selectedValues
+                        : [...existing.selectedValues, option.value]
+                    : [option.value];
+                return { ...prev, [current.id]: { ...existing, selectedValues: nextValues } };
+            });
+            return;
+        }
+        if (action === "model_config" && onOpenModelConfig) {
+            onOpenModelConfig();
+            setAnswers((prev) => {
+                const existing = prev[current.id] || { selectedValues: [], customText: "" };
+                const nextValues = current.multiple
+                    ? existing.selectedValues.includes(option.value)
+                        ? existing.selectedValues
+                        : [...existing.selectedValues, option.value]
+                    : [option.value];
+                return { ...prev, [current.id]: { ...existing, selectedValues: nextValues } };
+            });
+            return;
+        }
         setAnswers((prev) => {
             const existing = prev[current.id] || { selectedValues: [], customText: "" };
-            const selected = existing.selectedValues.includes(value);
+            const selected = existing.selectedValues.includes(option.value);
             const nextValues = current.multiple
                 ? selected
-                    ? existing.selectedValues.filter((item) => item !== value)
-                    : [...existing.selectedValues, value]
+                    ? existing.selectedValues.filter((item) => item !== option.value)
+                    : [...existing.selectedValues, option.value]
                 : selected
                   ? []
-                  : [value];
+                  : [option.value];
             return { ...prev, [current.id]: { ...existing, selectedValues: nextValues } };
         });
     };
@@ -75,6 +143,12 @@ export function AgentQuestionCard({ payload, submitting = false, onSubmit }: Age
         });
         onSubmit(formatted, false);
     };
+
+    const hasUploadOption = current.options.some((option) => {
+        const action = resolveOptionAction(option.action);
+        return action === "upload_image" || action === "upload_video";
+    });
+    const visibleAttached = hasUploadOption ? attachedReferences : [];
 
     return (
         <section
@@ -120,12 +194,17 @@ export function AgentQuestionCard({ payload, submitting = false, onSubmit }: Age
             <div className="mt-2.5 space-y-1.5">
                 {current.options.map((option, optionIndex) => {
                     const selected = currentAnswer.selectedValues.includes(option.value);
+                    const action = resolveOptionAction(option.action);
+                    const showActionIcon =
+                        (action === "upload_image" && Boolean(onUploadImage)) ||
+                        (action === "upload_video" && Boolean(onUploadVideo)) ||
+                        (action === "model_config" && Boolean(onOpenModelConfig));
                     return (
                         <button
                             key={option.value}
                             type="button"
                             disabled={submitting}
-                            onClick={() => toggleOption(option.value)}
+                            onClick={() => handleOptionClick(option)}
                             className={`flex w-full items-start gap-2.5 rounded-xl border px-2.5 py-2 text-left text-xs! text-[var(--studio-ink)]! transition-colors ${
                                 selected
                                     ? "border-[var(--studio-ink)]/40 bg-[var(--studio-ink)]/[0.06]"
@@ -149,10 +228,39 @@ export function AgentQuestionCard({ payload, submitting = false, onSubmit }: Age
                                     </div>
                                 ) : null}
                             </div>
+                            {showActionIcon ? (
+                                action === "model_config" ? (
+                                    <Settings2 className="mt-0.5 size-3.5 shrink-0 text-[var(--studio-muted)]" aria-hidden="true" />
+                                ) : (
+                                    <Upload className="mt-0.5 size-3.5 shrink-0 text-[var(--studio-muted)]" aria-hidden="true" />
+                                )
+                            ) : null}
                         </button>
                     );
                 })}
             </div>
+
+            {visibleAttached.length > 0 ? (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-[var(--studio-muted)]">
+                        {translate("chat.questionAttachedAssets", { count: visibleAttached.length })}
+                    </span>
+                    {visibleAttached.map((ref) => (
+                        <span
+                            key={ref.id}
+                            className="inline-flex max-w-44 items-center gap-1 rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface-hover)] px-2 py-0.5 text-[11px] text-[var(--studio-ink)]"
+                            title={ref.name}
+                        >
+                            {ref.kind === "video" ? (
+                                <VideoIcon className="size-3 shrink-0 text-[var(--studio-action)]" aria-hidden="true" />
+                            ) : (
+                                <ImageIcon className="size-3 shrink-0 text-[var(--studio-action)]" aria-hidden="true" />
+                            )}
+                            <span className="truncate">{ref.name}</span>
+                        </span>
+                    ))}
+                </div>
+            ) : null}
 
             {current.allowCustom !== false ? (
                 <input

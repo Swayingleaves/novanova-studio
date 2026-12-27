@@ -22,6 +22,7 @@
     "questionContinue": "Continue",
     "questionSubmitting": "Submitting...",
     "questionCustomPlaceholder": "Or add custom notes...",
+    "questionAttachedAssets": "{count} attached:",
     "choiceSelectedTag": "Selected",
     "choiceCustomReplyLabel": "Custom reply"
 }

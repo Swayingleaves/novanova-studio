@@ -54,6 +54,7 @@ type AgentChatSSEReturn = {
     callId: string;
     skipped?: boolean;
     answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>;
+    attachments?: AgentAttachment[];
     creationSettings?: CreationSettings;
     skillIdOverride?: string;
     skillIdsOverride?: string[];
@@ -481,6 +482,7 @@ export function useAgentChatSSE(props: UseAgentChatSSEProps): AgentChatSSEReturn
     callId: string;
     skipped?: boolean;
     answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>;
+    attachments?: AgentAttachment[];
     creationSettings?: CreationSettings;
     skillIdOverride?: string;
     skillIdsOverride?: string[];
@@ -511,6 +513,7 @@ export function useAgentChatSSE(props: UseAgentChatSSEProps): AgentChatSSEReturn
         callId: params.callId,
         skipped: params.skipped,
         answers: params.answers,
+        ...(params.attachments?.length ? { attachments: params.attachments } : {}),
         creationSettings: params.creationSettings || creationSettings,
         skillId: params.skillIdOverride ?? skillId,
         skillIds: params.skillIdsOverride ?? skillIds,

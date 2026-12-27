@@ -165,6 +165,8 @@ export type AgentQuestionOption = {
     value: string;
     description?: string;
     recommended?: boolean;
+    /** 可选内置动作：ask_user_upload_image / ask_user_upload_video / ask_user_model_config */
+    action?: string;
 };
 
 export type AgentQuestionItem = {
@@ -273,6 +275,7 @@ export function submitAgentQuestionAnswers(params: {
     callId: string;
     skipped?: boolean;
     answers: Array<{ questionId: string; selectedValues: string[]; customText?: string }>;
+    attachments?: AgentAttachment[];
     canvasSnapshot?: Record<string, unknown>;
     creationSettings?: CreationSettings;
     approvalMode?: "auto" | "manual";

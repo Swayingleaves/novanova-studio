@@ -64,6 +64,7 @@ export function buildChatThreadSection(
     const hasPendingRoundContent = () =>
         Boolean(
             currentUserText
+            || currentUserAttachments
             || currentActivities.length
             || currentQuestionEchoes.length
             || currentAssistantText
