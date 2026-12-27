@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-import { MediaPreview } from "@/features/generation/components/media-fallback";
+import { useMediaFallback } from "@/features/generation/components/media-fallback";
 import { listThumbnailCacheKey } from "@/features/generation/lib/image-list-thumbnail";
 import { loadRemoteVideoCover, loadVideoListCover, VIDEO_LIST_COVER_READY_EVENT } from "@/features/generation/lib/video-list-cover";
 
@@ -57,8 +57,9 @@ export function useVideoListCover(storageKey?: string, url?: string) {
     return state;
 }
 
-/** 视频任务列表封面。没有封面时展示占位图，不读取原视频。 */
+/** 视频任务列表封面。没有封面时展示视频占位图，不读取原视频。 */
 export function VideoListCover({ storageKey, url, className }: { storageKey?: string; url?: string; className?: string }) {
     const cover = useVideoListCover(storageKey, url);
-    return <MediaPreview kind="image" src={cover.src} className={className} />;
+    const { onError, displaySrc } = useMediaFallback(cover.src, "video");
+    return <img src={displaySrc} alt="" className={className} onError={onError} />;
 }

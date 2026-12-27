@@ -3380,7 +3380,7 @@ function buildVideoConversationItems(conversations: Conversation[], activeId: st
             subtitle: translate("video.rounds", { value0: formatConversationTime(conversation.updatedAt), value1: conversation.rounds.length }),
             preview: latestVideo?.storageKey
                 ? <VideoListCover storageKey={latestVideo.storageKey} className="size-10 rounded-xl object-cover" />
-                : <MediaPreview kind="image" className="size-10 rounded-xl object-cover" />,
+                : <MediaPreview kind="video" className="size-10 rounded-xl object-cover" />,
             active: activeId === conversation.id,
             selected: selectedIds.includes(conversation.id),
             status: isSessionBusy(conversation.id) ? "running" : getGenerationConversationStatus(conversation),
@@ -3784,7 +3784,7 @@ function ResultCard({
     // 有存储键时通过接口换取当前临时地址，视频加载失败会再续签一次。
     const media = useMediaUrl({ storageKey: video.storageKey, url: video.url, objectStorage: video.objectStorage, kind: "media" });
     const displaySrc = media.url || video.url;
-    const preview = useMediaFallback(displaySrc);
+    const preview = useMediaFallback(displaySrc, "video");
     useEffect(() => {
         const storageKey = video.storageKey.trim();
         if (!storageKey || !video.objectStorage?.url || !cover.ready || cover.src || coverCreationAttempted.current === storageKey) return;
