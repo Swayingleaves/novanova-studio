@@ -67,3 +67,26 @@ test("同一文档的立即保存按调用顺序串行执行", async () => {
 
     assert.deepEqual(savedTitles, ["第一次", "第二次"]);
 });
+
+test("flush 仅冲刷待保存文档并正确报告脏状态", async () => {
+    const savedTitles: string[] = [];
+    const scheduler = createCanvasDocumentSaveScheduler({
+        delayMilliseconds: 500,
+        saveDocument: async (document) => {
+            savedTitles.push(document.identity.title);
+        },
+        onError: () => assert.fail("不应保存失败"),
+    });
+    const cleanDoc = createCanvasDocument({ id: "doc-clean", title: "干净", now: "2026-12-27T00:00:00.000Z" });
+    const dirtyDoc = createCanvasDocument({ id: "doc-dirty", title: "待保存", now: "2026-12-27T00:00:00.000Z" });
+
+    assert.equal(scheduler.isDirty(cleanDoc.identity.id), false);
+    scheduler.schedule(dirtyDoc);
+    assert.equal(scheduler.isDirty(dirtyDoc.identity.id), true);
+
+    await scheduler.flush(cleanDoc.identity.id, true);
+    await scheduler.flush(dirtyDoc.identity.id, true);
+
+    assert.deepEqual(savedTitles, ["待保存"]);
+    assert.equal(scheduler.isDirty(dirtyDoc.identity.id), false);
+});

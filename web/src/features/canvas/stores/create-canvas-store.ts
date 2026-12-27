@@ -17,7 +17,10 @@ export interface CanvasStoreState {
     hydrated: boolean;
     documents: CanvasDocument[];
     saveErrors: Record<string, string>;
+    saveConflicts: Record<string, string>;
     hydrateDocuments: () => Promise<void>;
+    refreshDocument: (documentId: string) => Promise<CanvasDocument>;
+    overwriteDocument: (documentId: string) => Promise<CanvasDocument | null>;
     createDocument: (title?: string) => string;
     importDocument: (document: CanvasDocument) => string;
     findDocument: (documentId: string) => CanvasDocument | null;
@@ -46,6 +49,7 @@ export function createCanvasStore(dependencies: CreateCanvasStoreDependencies) {
         hydrated: false,
         documents: [],
         saveErrors: {},
+        saveConflicts: {},
         hydrateDocuments: () => {
             if (get().hydrated) return Promise.resolve();
             if (hydrationPromise) return hydrationPromise;
@@ -56,6 +60,50 @@ export function createCanvasStore(dependencies: CreateCanvasStoreDependencies) {
                     hydrationPromise = null;
                 });
             return hydrationPromise;
+        },
+        refreshDocument: async (documentId) => {
+            dependencies.saveScheduler.cancel(documentId);
+            const latest = await dependencies.persistence.loadDocument(documentId);
+            set((state) => {
+                const nextErrors = { ...state.saveErrors };
+                const nextConflicts = { ...state.saveConflicts };
+                delete nextErrors[documentId];
+                delete nextConflicts[documentId];
+                const exists = state.documents.some((document) => document.identity.id === documentId);
+                return {
+                    saveErrors: nextErrors,
+                    saveConflicts: nextConflicts,
+                    documents: exists
+                        ? state.documents.map((document) => (document.identity.id === documentId ? latest : document))
+                        : [latest, ...state.documents],
+                };
+            });
+            return latest;
+        },
+        overwriteDocument: async (documentId) => {
+            const latest = await dependencies.persistence.loadDocument(documentId);
+            const current = get().findDocument(documentId);
+            if (!current) return null;
+            const merged: CanvasDocument = {
+                ...current,
+                identity: {
+                    ...current.identity,
+                    revision: latest.identity.revision,
+                },
+            };
+            set((state) => {
+                const nextErrors = { ...state.saveErrors };
+                const nextConflicts = { ...state.saveConflicts };
+                delete nextErrors[documentId];
+                delete nextConflicts[documentId];
+                return {
+                    saveErrors: nextErrors,
+                    saveConflicts: nextConflicts,
+                    documents: state.documents.map((document) => (document.identity.id === documentId ? merged : document)),
+                };
+            });
+            await dependencies.saveScheduler.saveNow(merged, true);
+            return get().findDocument(documentId);
         },
         createDocument: (title = DEFAULT_DOCUMENT_TITLE) => {
             const document = createCanvasDocument({
@@ -85,26 +133,38 @@ export function createCanvasStore(dependencies: CreateCanvasStoreDependencies) {
         findDocument: (documentId) => get().documents.find((document) => document.identity.id === documentId) || null,
         renameDocument: (documentId, title) => {
             const updated = updateDocument(set, documentId, (document) => renameCanvasDocument(document, title, dependencies.createTimestamp()));
-            if (updated) void dependencies.saveScheduler.saveNow(updated);
+            if (updated && !get().saveConflicts[documentId]) void dependencies.saveScheduler.saveNow(updated);
         },
         replaceScene: (documentId, scene, options) => {
             const updated = updateDocument(set, documentId, (document) => replaceCanvasScene(document, scene, dependencies.createTimestamp()));
-            if (!updated) return;
+            if (!updated || get().saveConflicts[documentId]) return;
             if (options?.immediate) void dependencies.saveScheduler.saveNow(updated);
             else dependencies.saveScheduler.schedule(updated);
         },
         replaceConversation: (documentId, conversation) => {
             const updated = updateDocument(set, documentId, (document) => replaceCanvasConversation(document, conversation, dependencies.createTimestamp()));
-            if (updated) dependencies.saveScheduler.schedule(updated);
+            if (updated && !get().saveConflicts[documentId]) dependencies.saveScheduler.schedule(updated);
         },
         updatePreferences: (documentId, preferences) => {
             const updated = updateDocument(set, documentId, (document) => updateCanvasPreferences(document, preferences, dependencies.createTimestamp()));
-            if (updated) dependencies.saveScheduler.schedule(updated);
+            if (updated && !get().saveConflicts[documentId]) dependencies.saveScheduler.schedule(updated);
         },
         deleteDocuments: (documentIds) => {
             if (!documentIds.length) return;
             documentIds.forEach(dependencies.saveScheduler.cancel);
-            set((state) => ({ documents: removeCanvasDocuments(state.documents, documentIds) }));
+            set((state) => {
+                const nextErrors = { ...state.saveErrors };
+                const nextConflicts = { ...state.saveConflicts };
+                documentIds.forEach((id) => {
+                    delete nextErrors[id];
+                    delete nextConflicts[id];
+                });
+                return {
+                    documents: removeCanvasDocuments(state.documents, documentIds),
+                    saveErrors: nextErrors,
+                    saveConflicts: nextConflicts,
+                };
+            });
             void dependencies.persistence.deleteDocuments(documentIds).catch((error) => dependencies.onDeleteError(documentIds, error));
         },
         replaceDocuments: (documents) => {

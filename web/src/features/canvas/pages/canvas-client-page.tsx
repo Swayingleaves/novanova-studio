@@ -1,5 +1,5 @@
 "use client";
-import { saveCanvasForShare } from "../stores/use-canvas-store";
+import { isCanvasDocumentDirty, saveCanvasForShare } from "../stores/use-canvas-store";
 import { useSharedWorkStore } from "@/features/shared-work/stores/use-shared-work-store";
 import { isInsufficientCreditsError, showInsufficientCredits } from "@/features/credits/insufficient-credits";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
@@ -14,7 +14,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useParams, useRouter } from "@/shared/lib/team-navigation";
 import dynamic from "next/dynamic";
-import { Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
 import { saveAs } from "file-saver";
 import { requestEdit, requestGeneration, requestImageQuestion } from "@/services/api/image";
 import { requestVideoGeneration, storeGeneratedVideo } from "@/services/api/video";
@@ -54,7 +54,7 @@ import { useAssetStore, type AssetLibrary } from "@/features/assets/stores/use-a
 import { useUserStore } from "@/features/auth/stores/use-user-store";
 import { cropDataUrl, splitDataUrl } from "../utils/canvas-image-data";
 import { fitNodeSize } from "../utils/canvas-node-size";
-import { App } from "antd";
+import { App, Button } from "antd";
 import type { OnConnectEnd, OnConnectStartParams } from "@xyflow/react";
 import { CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, createAssetCardNode, createAudioNode, createBackgroundNode, createScriptNode, getCanvasNodeTemplate } from "../constants";
 import { parseCanvasScriptFile } from "../../../services/api/canvas-script";
@@ -330,11 +330,14 @@ function CanvasWorkspacePage() {
     const cleanupAssetImages = useAssetStore((state) => state.cleanupImages);
     const hydrated = useCanvasStore((state) => state.hydrated);
     const findDocument = useCanvasStore((state) => state.findDocument);
+    const refreshDocument = useCanvasStore((state) => state.refreshDocument);
+    const overwriteDocument = useCanvasStore((state) => state.overwriteDocument);
     const replaceScene = useCanvasStore((state) => state.replaceScene);
     const replaceConversation = useCanvasStore((state) => state.replaceConversation);
     const updatePreferences = useCanvasStore((state) => state.updatePreferences);
     const renameDocument = useCanvasStore((state) => state.renameDocument);
     const currentDocument = useCanvasStore((state) => state.documents.find((document) => document.identity.id === projectId));
+    const saveConflict = useCanvasStore((state) => state.saveConflicts[projectId]);
     const theme = useCanvasTheme();
     const [nodes, setNodes] = useState<CanvasDomainNode[]>([]);
     const [connections, setConnections] = useState<CanvasConnection[]>([]);
@@ -412,6 +415,11 @@ function CanvasWorkspacePage() {
     const [projectLoaded, setProjectLoaded] = useState(false);
     /** 进入项目后图片等媒体地址还在后台换取，期间不把未水合的地址写回服务端。 */
     const [hydratingMedia, setHydratingMedia] = useState(false);
+    const [reloadNonce, setReloadNonce] = useState(0);
+    const [conflictAction, setConflictAction] = useState<"refresh" | "overwrite" | null>(null);
+    const skipHydratedNodesRef = useRef<CanvasDomainNode[] | null>(null);
+    const skipHydratedConnectionsRef = useRef<CanvasConnection[] | null>(null);
+    const skipHydratedSessionsRef = useRef<CanvasAssistantSession[] | null>(null);
     const [toolbarNodeId, setToolbarNodeId] = useState<string | null>(null);
     const [nodeImageSettingsOpen, setNodeImageSettingsOpen] = useState(false);
     const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
@@ -751,15 +759,27 @@ function CanvasWorkspacePage() {
 
     useEffect(() => {
         if (!hydrated) return;
+        let cancelled = false;
         setProjectLoaded(false);
         agentResumeAttemptedRef.current = false;
-        const document = findDocument(projectId);
-        if (!document) {
+        const cachedDocument = findDocument(projectId);
+        if (!cachedDocument) {
             router.replace("/canvas");
             return;
         }
 
         const restore = async () => {
+            // 再次进入已落库画布时静默拉取最新修订号，避免沿用旧缓存直接撞 4004。
+            const shouldRefreshFromServer =
+                reloadNonce === 0
+                && cachedDocument.identity.revision !== undefined
+                && !isCanvasDocumentDirty(projectId)
+                && !useCanvasStore.getState().saveConflicts[projectId];
+            const document = shouldRefreshFromServer
+                ? await refreshDocument(projectId).catch(() => cachedDocument)
+                : cachedDocument;
+            if (cancelled) return [];
+
             const baseNodes = normalizeBackgroundBoardMembers(resetInterruptedCanvasNodes(document.scene.nodes));
             const nodeIdSet = new Set(baseNodes.map((node) => node.id));
             const backgroundNodeIdSet = new Set(baseNodes.filter(isBackgroundNode).map((node) => node.id));
@@ -768,6 +788,9 @@ function CanvasWorkspacePage() {
             );
             // 先用项目里保存的地址直接进入画布，媒体签名在后台并行换取，避免等全部图片加载完才可见。
             const initialNodes = synchronizeVideoCompositionInputs(baseNodes, restoredConnections);
+            const sceneChangedOnRestore =
+                JSON.stringify(initialNodes) !== JSON.stringify(document.scene.nodes)
+                || JSON.stringify(restoredConnections) !== JSON.stringify(document.scene.connections);
             setNodes(initialNodes);
             setConnections(restoredConnections);
             setActiveChatId(document.conversation.activeSessionId);
@@ -799,15 +822,29 @@ function CanvasWorkspacePage() {
                 hydrateCanvasImages(baseNodes),
                 hydrateAssistantImages(document.conversation.sessions),
             ]);
+            if (cancelled) return [];
             const refreshedNodes = synchronizeVideoCompositionInputs(hydratedNodes, restoredConnections);
-            // 只回填媒体地址，保留用户在水合期间做的拖拽和编辑。
-            setNodes((currentNodes) => mergeHydratedMedia(currentNodes, refreshedNodes));
+            const canSkipSceneSave = !sceneChangedOnRestore && !hasNewNodeStorageKey(baseNodes, refreshedNodes);
+            const canSkipConversationSave = !hasNewSessionStorageKey(document.conversation.sessions, restoredSessions);
+            // 只回填媒体地址，保留用户在水合期间做的拖拽和编辑；仅签名续期时不触发无意义写库。
+            setNodes((currentNodes) => {
+                const nextNodes = mergeHydratedMedia(currentNodes, refreshedNodes);
+                if (canSkipSceneSave && currentNodes === initialNodes) {
+                    skipHydratedNodesRef.current = nextNodes;
+                    skipHydratedConnectionsRef.current = restoredConnections;
+                }
+                return nextNodes;
+            });
+            if (canSkipConversationSave) {
+                skipHydratedSessionsRef.current = restoredSessions;
+            }
             setChatSessions(restoredSessions);
             setActiveChatId(document.conversation.activeSessionId);
             setHydratingMedia(false);
             return refreshedNodes;
         };
         void restore().then(async (restoredNodes) => {
+            if (cancelled) return;
             const loadingStoryboardAssetNodes = restoredNodes.filter((node): node is CanvasStoryboardNode => isStoryboardNode(node) && node.storyboard.assetGeneration?.phase === "running");
             loadingStoryboardAssetNodes.forEach((node) => {
                 void resumeStoryboardAssetGeneration(node, setNodes);
@@ -862,7 +899,10 @@ function CanvasWorkspacePage() {
                     });
             }
         });
-    }, [findDocument, hydrated, monitorVideoCompositionTask, projectId, router]);
+        return () => {
+            cancelled = true;
+        };
+    }, [findDocument, hydrated, monitorVideoCompositionTask, projectId, refreshDocument, reloadNonce, router]);
 
     useEffect(() => {
         if (!projectLoaded || !initialPrompt || initialPromptHandledRef.current) return;
@@ -902,6 +942,11 @@ function CanvasWorkspacePage() {
 
     useEffect(() => {
         if (!projectLoaded || hydratingMedia || historyPausedRef.current) return;
+        if (skipHydratedNodesRef.current === nodes && skipHydratedConnectionsRef.current === connections) {
+            skipHydratedNodesRef.current = null;
+            skipHydratedConnectionsRef.current = null;
+            return;
+        }
         replaceScene(projectId, {
             nodes,
             connections,
@@ -931,6 +976,10 @@ function CanvasWorkspacePage() {
 
     useEffect(() => {
         if (!projectLoaded || hydratingMedia || historyPausedRef.current) return;
+        if (skipHydratedSessionsRef.current === chatSessions) {
+            skipHydratedSessionsRef.current = null;
+            return;
+        }
         replaceConversation(projectId, {
             sessions: chatSessions,
             activeSessionId: activeChatId,
@@ -7499,6 +7548,33 @@ function CanvasWorkspacePage() {
         await saveCanvasForShare(projectId);
     });
 
+    const handleReloadLatestCanvas = async () => {
+        if (conflictAction) return;
+        setConflictAction("refresh");
+        try {
+            await refreshDocument(projectId);
+            setReloadNonce((nonce) => nonce + 1);
+            message.success(translate("canvas.canvasReloadedLatest"));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : translate("canvas.canvasConflictActionFailed"));
+        } finally {
+            setConflictAction(null);
+        }
+    };
+
+    const handleOverwriteCanvas = async () => {
+        if (conflictAction) return;
+        setConflictAction("overwrite");
+        try {
+            await overwriteDocument(projectId);
+            message.success(translate("canvas.canvasOverwritten"));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : translate("canvas.canvasConflictActionFailed"));
+        } finally {
+            setConflictAction(null);
+        }
+    };
+
     return (
         <main
             className="flex h-full min-h-0 overflow-hidden"
@@ -7523,6 +7599,42 @@ function CanvasWorkspacePage() {
                     agentOpen={assistantOpen}
                     onToggleAgent={() => (assistantOpen ? closeAgent() : openAgent())}
                 />
+
+                {saveConflict ? (
+                    <div
+                        role="alert"
+                        className="pointer-events-auto absolute top-16 left-1/2 z-[135] flex max-w-[min(92vw,720px)] -translate-x-1/2 flex-wrap items-center gap-3 rounded-xl border px-4 py-2.5 shadow-sm backdrop-blur-md"
+                        style={{
+                            background: theme.toolbar.panel,
+                            borderColor: theme.toolbar.border,
+                            color: theme.node.text,
+                        }}
+                    >
+                        <AlertTriangle className="size-4 shrink-0 text-amber-500" />
+                        <span className="text-sm">{translate("canvas.canvasConflictDetected")}</span>
+                        <div className="flex items-center gap-2">
+                            <Button
+                                size="small"
+                                type="primary"
+                                icon={<RefreshCw className="size-3.5" />}
+                                loading={conflictAction === "refresh"}
+                                disabled={conflictAction !== null}
+                                onClick={() => void handleReloadLatestCanvas()}
+                            >
+                                {translate("canvas.reloadLatestCanvas")}
+                            </Button>
+                            <Button
+                                size="small"
+                                icon={<Save className="size-3.5" />}
+                                loading={conflictAction === "overwrite"}
+                                disabled={conflictAction !== null}
+                                onClick={() => void handleOverwriteCanvas()}
+                            >
+                                {translate("canvas.overwriteCanvas")}
+                            </Button>
+                        </div>
+                    </div>
+                ) : null}
 
                 <NodeActionProvider value={nodeActions}>
                     <CanvasFlow
@@ -8107,4 +8219,55 @@ function CanvasWorkspacePage() {
             </CreationSettingsModal>
         </main>
     );
+}
+
+function collectNodeStorageKeys(nodes: CanvasDomainNode[]): Set<string> {
+    const keys = new Set<string>();
+    for (const node of nodes) {
+        if (isImageNode(node) || isVideoNode(node) || isAudioNode(node)) {
+            if (node.content.storageKey) keys.add(node.content.storageKey);
+        }
+        if (isVideoNode(node)) {
+            for (const audio of node.generation.audioReferences || []) {
+                if (audio.storageKey) keys.add(audio.storageKey);
+            }
+        }
+        if (isStoryboardNode(node)) {
+            for (const asset of node.storyboard.assets || []) {
+                if (asset.image?.storageKey) keys.add(asset.image.storageKey);
+            }
+        }
+        if (isAssetCardNode(node) && node.assetCard.cover?.storageKey) {
+            keys.add(node.assetCard.cover.storageKey);
+        }
+    }
+    return keys;
+}
+
+function hasNewNodeStorageKey(before: CanvasDomainNode[], after: CanvasDomainNode[]): boolean {
+    const beforeKeys = collectNodeStorageKeys(before);
+    for (const key of collectNodeStorageKeys(after)) {
+        if (!beforeKeys.has(key)) return true;
+    }
+    return false;
+}
+
+function collectSessionStorageKeys(sessions: CanvasAssistantSession[]): Set<string> {
+    const keys = new Set<string>();
+    for (const session of sessions) {
+        for (const msg of session.messages || []) {
+            for (const ref of msg.references || []) {
+                if (ref.storageKey) keys.add(ref.storageKey);
+            }
+        }
+    }
+    return keys;
+}
+
+function hasNewSessionStorageKey(before: CanvasAssistantSession[], after: CanvasAssistantSession[]): boolean {
+    const beforeKeys = collectSessionStorageKeys(before);
+    for (const key of collectSessionStorageKeys(after)) {
+        if (!beforeKeys.has(key)) return true;
+    }
+    return false;
 }

@@ -1009,5 +1009,11 @@
     "canvasArranged": "已整理 {value0} 个节点",
     "canvasAlreadyArranged": "当前节点已整齐，无需调整",
     "notEnoughNodesToArrange": "至少需要 2 个节点才能整理",
-    "arrangeNodesShortcut": "一键整理画布或选中节点"
+    "arrangeNodesShortcut": "一键整理画布或选中节点",
+    "canvasConflictDetected": "画布已在其他窗口或插件更新，自动保存已暂停",
+    "reloadLatestCanvas": "加载最新",
+    "overwriteCanvas": "覆盖保存",
+    "canvasReloadedLatest": "已加载最新画布内容",
+    "canvasOverwritten": "已用当前内容覆盖保存",
+    "canvasConflictActionFailed": "处理画布冲突失败，请稍后重试"
 }

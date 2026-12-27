@@ -4,6 +4,8 @@ export interface CanvasDocumentSaveScheduler {
     saveNow: (document: CanvasDocument, propagateError?: boolean) => Promise<void>;
     schedule: (document: CanvasDocument) => void;
     cancel: (documentId: string) => void;
+    flush: (documentId: string, propagateError?: boolean) => Promise<void>;
+    isDirty: (documentId: string) => boolean;
 }
 
 interface CreateCanvasDocumentSaveSchedulerOptions {
@@ -14,13 +16,16 @@ interface CreateCanvasDocumentSaveSchedulerOptions {
 
 export function createCanvasDocumentSaveScheduler(options: CreateCanvasDocumentSaveSchedulerOptions): CanvasDocumentSaveScheduler {
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    const pendingDocuments = new Map<string, CanvasDocument>();
     const activeSaves = new Map<string, Promise<void>>();
 
     const cancel = (documentId: string) => {
         const timer = timers.get(documentId);
-        if (!timer) return;
-        clearTimeout(timer);
-        timers.delete(documentId);
+        if (timer) {
+            clearTimeout(timer);
+            timers.delete(documentId);
+        }
+        pendingDocuments.delete(documentId);
     };
 
     const saveNow = async (document: CanvasDocument, propagateError = false) => {
@@ -42,14 +47,29 @@ export function createCanvasDocumentSaveScheduler(options: CreateCanvasDocumentS
 
     const schedule = (document: CanvasDocument) => {
         cancel(document.identity.id);
+        const documentId = document.identity.id;
+        pendingDocuments.set(documentId, document);
         timers.set(
-            document.identity.id,
+            documentId,
             setTimeout(() => {
-                timers.delete(document.identity.id);
+                timers.delete(documentId);
+                pendingDocuments.delete(documentId);
                 void saveNow(document);
             }, options.delayMilliseconds),
         );
     };
 
-    return { saveNow, schedule, cancel };
+    const flush = async (documentId: string, propagateError = false) => {
+        const pending = pendingDocuments.get(documentId);
+        if (pending) {
+            await saveNow(pending, propagateError);
+            return;
+        }
+        const activeSave = activeSaves.get(documentId);
+        if (activeSave) await activeSave;
+    };
+
+    const isDirty = (documentId: string) => pendingDocuments.has(documentId) || activeSaves.has(documentId);
+
+    return { saveNow, schedule, cancel, flush, isDirty };
 }
