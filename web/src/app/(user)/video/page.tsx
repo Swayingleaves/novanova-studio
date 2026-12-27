@@ -3150,11 +3150,23 @@ function splitChatAttachments(attachments: ChatAttachment[] | undefined): { imag
     const images: ReferenceImage[] = [];
     const videos: ReferenceVideo[] = [];
     for (const attachment of attachments || []) {
-        if (!attachment.url.trim()) continue;
+        if (!attachment.url.trim() && !attachment.storageKey?.trim()) continue;
         if (attachment.type?.startsWith("video/")) {
-            videos.push({ id: attachment.id, name: attachment.name, type: attachment.type || "video/*", url: attachment.url });
+            videos.push({
+                id: attachment.id,
+                name: attachment.name,
+                type: attachment.type || "video/*",
+                url: attachment.url,
+                ...(attachment.storageKey ? { storageKey: attachment.storageKey } : {}),
+            });
         } else if (!attachment.type?.startsWith("audio/")) {
-            images.push({ id: attachment.id, name: attachment.name, type: attachment.type || "image/*", dataUrl: attachment.url });
+            images.push({
+                id: attachment.id,
+                name: attachment.name,
+                type: attachment.type || "image/*",
+                dataUrl: attachment.url,
+                ...(attachment.storageKey ? { storageKey: attachment.storageKey } : {}),
+            });
         }
     }
     return { images, videos };
@@ -3404,6 +3416,7 @@ function buildVideoThreadSections(
                 name: reference.name,
                 label: seedanceReferenceLabel("image", index),
                 previewUrl: reference.dataUrl,
+                ...(reference.storageKey ? { storageKey: reference.storageKey } : {}),
                 kind: "image" as const,
             })),
             ...round.videoReferences.filter((reference) => hasPlayableVideoUrl(reference.url)).map((reference, index) => ({
@@ -3411,6 +3424,7 @@ function buildVideoThreadSections(
                 name: reference.name,
                 label: seedanceReferenceLabel("video", index),
                 previewUrl: reference.url,
+                ...(reference.storageKey ? { storageKey: reference.storageKey } : {}),
                 kind: "video" as const,
             })),
             ...(round.audioReferences || []).map((reference, index) => ({
@@ -3418,6 +3432,7 @@ function buildVideoThreadSections(
                 name: reference.name,
                 label: seedanceReferenceLabel("audio", index),
                 previewUrl: reference.url,
+                ...(reference.storageKey ? { storageKey: reference.storageKey } : {}),
                 kind: "audio" as const,
             })),
         ];
@@ -3975,12 +3990,13 @@ function isPendingWorkflowTask(value: WorkflowTaskSnapshot): value is WorkflowTa
     return typeof value.taskId === "string" && (value.status === "pending" || value.status === "running");
 }
 
-function buildChatAttachments(attachments: AgentAttachment[]) {
+function buildChatAttachments(attachments: AgentAttachment[]): ChatAttachment[] {
     return attachments.map((attachment, index) => ({
         id: `reference-${index}-${attachment.storageKey || attachment.url || "unknown"}`,
         name: attachment.name,
         url: attachment.url,
         type: attachment.type,
+        ...(attachment.storageKey ? { storageKey: attachment.storageKey } : {}),
     }));
 }
 

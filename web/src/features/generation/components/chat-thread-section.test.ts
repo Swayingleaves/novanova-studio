@@ -245,3 +245,18 @@ test("buildChatThreadSection 将音频附件渲染为用户消息附件胶囊", 
     const serialized = JSON.stringify(userAttachments);
     assert.match(serialized, /旁白录音\.mp3/);
 });
+
+test("buildChatThreadSection 保留仅携带 storageKey 的图片附件用于续签回显", () => {
+    const attachments = [
+        { id: "asset-1", name: "生成结果 1", url: "", type: "image/png", storageKey: "image:asset-1" },
+    ];
+    const messages: ChatMessageItem[] = [{ id: "user-asset-1", role: "user", text: "人物参考 @图片1", attachments }];
+
+    const section = buildChatThreadSection(messages, [], null, null, [], () => null);
+    const userAttachments = section?.rounds[0]?.userAttachments as React.ReactElement | null;
+
+    assert.ok(userAttachments);
+    const serialized = JSON.stringify(userAttachments);
+    assert.match(serialized, /image:asset-1/);
+    assert.match(serialized, /生成结果 1/);
+});

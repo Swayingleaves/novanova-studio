@@ -890,6 +890,7 @@ export default function ImagePage() {
             name: attachment.name,
             url: attachment.url,
             type: attachment.type,
+            ...(attachment.storageKey ? { storageKey: attachment.storageKey } : {}),
         }));
         // Add user message to chat
         setChatMessages((prev) => {
@@ -1004,6 +1005,7 @@ export default function ImagePage() {
             name: attachment.name,
             url: attachment.url,
             type: attachment.type,
+            ...(attachment.storageKey ? { storageKey: attachment.storageKey } : {}),
         }));
         setChatMessages((prev) => {
             const next = [...prev, { id: nanoid(), role: "user" as const, text, attachments: chatAttachments, skill: selectedSkill }];
@@ -1783,12 +1785,13 @@ function readObjectStorage(value: unknown): ObjectStorageFile | undefined {
 function chatAttachmentsToImageReferences(attachments: ChatAttachment[] | undefined): ReferenceImage[] {
     if (!attachments?.length) return [];
     return attachments
-        .filter((attachment) => Boolean(attachment.url.trim()) && (!attachment.type || attachment.type.startsWith("image/")))
+        .filter((attachment) => Boolean(attachment.url.trim() || attachment.storageKey?.trim()) && (!attachment.type || attachment.type.startsWith("image/")))
         .map((attachment) => ({
             id: attachment.id,
             name: attachment.name,
             type: attachment.type || "image/*",
             dataUrl: attachment.url,
+            ...(attachment.storageKey ? { storageKey: attachment.storageKey } : {}),
         }));
 }
 
@@ -1863,6 +1866,7 @@ function buildImageThreadSections(
             name: reference.name,
             label: imageReferenceLabel(index),
             previewUrl: reference.dataUrl,
+            ...(reference.storageKey ? { storageKey: reference.storageKey } : {}),
             kind: "image",
         }));
         const roundEchoes = questionEchoesByRoundId.get(round.id);
