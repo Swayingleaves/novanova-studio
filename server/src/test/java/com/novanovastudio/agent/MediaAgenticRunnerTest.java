@@ -2,6 +2,7 @@ package com.novanovastudio.agent;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.agent.AgenticLoopRunner.ConfiguredModelCatalog;
 import com.novanovastudio.agent.dto.AgentChatRequest;
 import com.novanovastudio.agent.dto.AgentChoice;
 import com.novanovastudio.agent.dto.AgentEvent;
@@ -22,6 +23,7 @@ import io.agentscope.core.model.ChatResponse;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
+import java.lang.reflect.Method;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
@@ -629,6 +631,30 @@ class MediaAgenticRunnerTest {
                 Mockito.anyString(),
                 Mockito.eq("已上传参考素材"),
                 Mockito.contains("image:mecha-1"));
+    }
+
+    /**
+     * 视频页 Agent 模式必须带上「生成音频」开关；确认时换成别的模型后，按新模型的默认。
+     *
+     * @throws Exception 反射调用失败时抛出
+     */
+    @Test
+    void shouldPassAudioSwitchForVideoPageModelOnly() throws Exception {
+        Method method = MediaAgenticRunner.class.getDeclaredMethod("mergeMediaArguments", String.class, Map.class,
+                AgentChatRequest.class, boolean.class, ConfiguredModelCatalog.class, boolean.class);
+        method.setAccessible(true);
+        MediaAgenticRunner runner = newHarness(Mockito.mock(Model.class)).runner();
+        AgentChatRequest request = new AgentChatRequest("video-sess", CreationEntrySource.VIDEO_PAGE, "海边日出", null,
+                List.of(), List.of(), List.of(),
+                JSON.parseObject("{\"model\":\"page-model\",\"generateAudio\":false}", CreationSettings.class), null);
+
+        Map<?, ?> samePick = (Map<?, ?>) method.invoke(runner, "generate_video", Map.of("prompt", "海边日出"), request, true, null, false);
+        Map<?, ?> otherPick = (Map<?, ?>) method.invoke(runner, "generate_video", Map.of("prompt", "海边日出", "model", "other-model"), request, true, null, true);
+
+        Assertions.assertEquals("page-model", samePick.get("model"));
+        Assertions.assertEquals(false, samePick.get("generateAudio"));
+        Assertions.assertEquals("other-model", otherPick.get("model"));
+        Assertions.assertFalse(otherPick.containsKey("generateAudio"));
     }
 
     private Harness newHarness(Model fakeModel) {

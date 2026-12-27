@@ -1686,6 +1686,7 @@ export default function VideoPage() {
             quality: workflowImageConfirmNext ? (workflowVideoResolution.includes("1080") ? "high" : workflowVideoResolution.includes("480") ? "low" : "medium") : quality.includes("1080") ? "high" : quality.includes("480") ? "low" : "medium",
             seconds: workflowImageConfirmNext ? workflowVideoSeconds : seconds,
             watermark: String(watermark).toLowerCase() === "true",
+            ...videoAudioParameter(effectiveConfig, videoModel),
             videoGenerationMode: config.videoGenerationMode,
             ...(effectiveSelectedStyles.length ? { generationStyleIds: effectiveSelectedStyles.map((style) => style.id) } : {}),
         });
@@ -1784,6 +1785,7 @@ export default function VideoPage() {
                       quality: workflowVideoResolution.includes("1080") ? "high" : workflowVideoResolution.includes("480") ? "low" : "medium",
                       seconds: workflowVideoSeconds,
                       watermark: String(config.videoWatermark).toLowerCase() === "true",
+                      ...videoAudioParameter(effectiveConfig, model),
                       videoGenerationMode: config.videoGenerationMode,
                   }
                 : undefined;
@@ -1951,6 +1953,7 @@ export default function VideoPage() {
             quality: quality.includes("1080") ? "high" : quality.includes("480") ? "low" : "medium",
             seconds,
             watermark: String(watermark).toLowerCase() === "true",
+            ...videoAudioParameter(effectiveConfig, videoModel, "reference-to-video"),
             videoGenerationMode: "reference-to-video",
             ...(effectiveSelectedStyles.length ? { generationStyleIds: effectiveSelectedStyles.map((style) => style.id) } : {}),
         });
@@ -2016,6 +2019,7 @@ export default function VideoPage() {
             quality: quality.includes("1080") ? "high" : quality.includes("480") ? "low" : "medium",
             seconds,
             watermark: String(watermark).toLowerCase() === "true",
+            ...videoAudioParameter(effectiveConfig, videoModel, mode),
             videoGenerationMode: mode,
             ...(effectiveSelectedStyles.length ? { generationStyleIds: effectiveSelectedStyles.map((style) => style.id) } : {}),
         });

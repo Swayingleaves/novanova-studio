@@ -26,6 +26,8 @@ export type CreationSettings = {
     count?: number;
     seconds?: string;
     watermark?: boolean;
+    /** 是否生成声音，只在能开关声音的视频模型上带。 */
+    generateAudio?: boolean;
     generationStyleIds?: number[];
     generationStyleSnapshots?: GenerationStyleSnapshot[];
     generationStyleIdsByType?: { image?: number[]; video?: number[] };

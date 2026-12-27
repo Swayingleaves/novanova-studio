@@ -14,6 +14,7 @@ import com.novanovastudio.agent.dto.AgentTimelineItem;
 import com.novanovastudio.agent.dto.CreationSettings;
 import com.novanovastudio.ai.AiErrorDetails;
 import com.novanovastudio.ai.AiErrorSupport;
+import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.dto.GenerationStyleDtos;
 import com.novanovastudio.entity.SkillRecords;
@@ -386,6 +387,10 @@ public class MediaAgenticRunner {
                 }
                 if (args.get("watermark") == null && settings.watermark() != null) {
                     args.put("watermark", settings.watermark());
+                }
+                // 开关是按页面模型判断的，确认时换了模型就按新模型的默认
+                if (settings.generateAudio() != null && candidateModel.equals(defaultModel)) {
+                    args.put(VideoAudioSupport.PARAMETER, settings.generateAudio());
                 }
                 if (!StringUtils.hasText(str(args.get("videoGenerationMode")))) {
                     args.put("videoGenerationMode", VideoGenerationMode.defaultIfBlank(settings.videoGenerationMode()));
