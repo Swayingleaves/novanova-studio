@@ -910,6 +910,7 @@ export function apiFormatLabel(apiFormat: ApiCallFormat) {
     if (apiFormat === "minimax") return "MiniMax";
     if (apiFormat === "dashscope") return translate("appShell.dashscopeNative");
     if (apiFormat === "loopling") return "loopling";
+    if (apiFormat === "haryai") return "HaryAI";
     if (apiFormat === "custom") return translate("appShell.custom");
     return "OpenAI";
 }

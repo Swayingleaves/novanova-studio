@@ -45,6 +45,9 @@ export function videoAudioOutput(apiFormat: string, model: string): VideoAudioOu
             return "unknown";
         case "loopling":
             return LOOPLING_ALWAYS.includes(name) ? "always" : LOOPLING_SWITCHABLE.includes(name) ? "switchable" : seedanceAudioOutput(name);
+        case "haryai":
+            // HaryAI 的可灵固定带声，Seedance 用 generate_audio 开关。
+            return name.startsWith("kling-") ? "always" : seedanceAudioOutput(name);
         case "openai":
             return alwaysAudible(name) ? "always" : "unknown";
         default:

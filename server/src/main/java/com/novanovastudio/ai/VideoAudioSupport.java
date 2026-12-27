@@ -106,6 +106,8 @@ public final class VideoAudioSupport {
             // 只看模型名判断不了，界面上不提供开关，按模型默认；自定义模型可在约束里声明。
             case "martllm" -> UNKNOWN;
             case "loopling" -> LOOPLING_ALWAYS.contains(name) ? ALWAYS : LOOPLING_SWITCHABLE.contains(name) ? SWITCHABLE : seedanceOutput(name);
+            // HaryAI 的可灵固定带声，Seedance 用 generate_audio 开关。
+            case "haryai" -> name.startsWith("kling-") ? ALWAYS : seedanceOutput(name);
             case "openai" -> alwaysAudible(name) ? ALWAYS : UNKNOWN;
             default -> UNKNOWN;
         };

@@ -57,6 +57,23 @@ class AiHttpClientTest {
         }
     }
 
+    /** HaryAI 的模型列表只保留图片模型和方舟格式的视频模型。 */
+    @Test
+    void shouldFetchHaryAIImageAndArkVideoModels() throws IOException {
+        HttpServer server = startJsonServer(200, "{\"object\":\"list\",\"data\":["
+                + "{\"id\":\"doubao-seedance-2-6-261215\",\"model_type\":\"video\",\"api\":\"ark\"},"
+                + "{\"id\":\"happywan\",\"model_type\":\"video\",\"api\":\"dashscope\"},"
+                + "{\"id\":\"dola-seedream-5-5-261028\",\"model_type\":\"image\"},"
+                + "{\"id\":\"doubao-seed-audio-1-5-261128\",\"model_type\":\"audio\",\"api\":\"ark\"},"
+                + "{\"id\":\"deepseek-flash\",\"model_type\":\"text\"}]}", exchange -> { });
+        try {
+            var result = new AiHttpClient().fetchChannelModelList(baseUrl(server) + "/v1", "test-key", "haryai").block();
+            Assertions.assertEquals(List.of("dola-seedream-5-5-261028", "doubao-seedance-2-6-261215"), result.models());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     /** loopling 的模型列表只保留当前可用的视频模型。 */
     @Test
     void shouldFetchAvailableLooplingVideoModels() throws IOException {

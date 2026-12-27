@@ -14,7 +14,7 @@ public interface AiProviderAdapter {
     /**
      * 获取渠道调用格式
      *
-     * @return String 渠道调用格式，例如openai、nana、newapi、evolink、imagineart、agnes、gemini、seedance、minimax、loopling
+     * @return String 渠道调用格式，例如openai、nana、newapi、evolink、imagineart、agnes、gemini、seedance、minimax、loopling、haryai
      */
     String apiFormat();
 

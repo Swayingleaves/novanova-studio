@@ -1264,7 +1264,7 @@ public class AiHttpClient {
             throw new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.aPIFormatIsRequired"));
         }
         String normalizedFormat = apiFormat.trim().toLowerCase(Locale.ROOT);
-        Set<String> supportedFormats = Set.of("openai", "pixelrouter", "martllm", "openrouter", "nana", "newapi", "evolink", "imagineart", "gemini", "anthropic", "agnes", "seedance", "minimax", "dashscope", "loopling", "custom");
+        Set<String> supportedFormats = Set.of("openai", "pixelrouter", "martllm", "openrouter", "nana", "newapi", "evolink", "imagineart", "gemini", "anthropic", "agnes", "seedance", "minimax", "dashscope", "loopling", "haryai", "custom");
         if (!supportedFormats.contains(normalizedFormat)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.unsupportedAPIFormat", normalizedFormat));
         }
@@ -1460,6 +1460,11 @@ public class AiHttpClient {
                 }
                 // loopling 的列表包含图片模型和暂停服务的模型，渠道只接入当前可用的视频模型。
                 if ("loopling".equals(apiFormat) && (!"video".equals(model.getString("type")) || Boolean.FALSE.equals(model.getBoolean("available")))) {
+                    continue;
+                }
+                // HaryAI 的列表包含文本、音频和 DashScope 协议的视频模型，渠道只接入图片模型和方舟格式的视频模型。
+                if ("haryai".equals(apiFormat) && !"image".equals(model.getString("model_type"))
+                        && !("video".equals(model.getString("model_type")) && "ark".equals(model.getString("api")))) {
                     continue;
                 }
                 String modelName = model.getString(modelField);

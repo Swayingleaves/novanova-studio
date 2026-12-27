@@ -22,7 +22,7 @@ import type { TextBillingConfiguration } from "@/shared/lib/token-billing";
 
 export type { OffPeakPricingConfiguration, PeakTimeWindow, StoryBibleCapacityConfiguration, TextBillingConfiguration } from "@/shared/lib/token-billing";
 
-export type ApiCallFormat = "openai" | "pixelrouter" | "martllm" | "openrouter" | "nana" | "newapi" | "evolink" | "imagineart" | "gemini" | "agnes" | "anthropic" | "seedance" | "minimax" | "dashscope" | "loopling" | "custom";
+export type ApiCallFormat = "openai" | "pixelrouter" | "martllm" | "openrouter" | "nana" | "newapi" | "evolink" | "imagineart" | "gemini" | "agnes" | "anthropic" | "seedance" | "minimax" | "dashscope" | "loopling" | "haryai" | "custom";
 export type ModelCapability = "image" | "video" | "text" | "audio";
 export type ModelCreditUnit = "generation" | "second" | "token";
 export type VideoGenerationMode = "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale" | "deep-motion-capture";
@@ -519,6 +519,7 @@ export function defaultBaseUrlForApiFormat(apiFormat: ApiCallFormat) {
     if (apiFormat === "minimax") return "https://api.minimaxi.com";
     if (apiFormat === "dashscope") return "https://dashscope.aliyuncs.com";
     if (apiFormat === "loopling") return "https://loopling.ai/v1";
+    if (apiFormat === "haryai") return "https://api.haryai.com/v1";
     if (apiFormat === "agnes") return "";
     if (apiFormat === "custom") return "";
     return "https://api.openai.com/v1";
@@ -900,7 +901,7 @@ function parseModelOption(value: string) {
 }
 
 function normalizeApiFormat(value: unknown): ApiCallFormat {
-    if (value === "pixelrouter" || value === "martllm" || value === "openrouter" || value === "nana" || value === "newapi" || value === "evolink" || value === "imagineart" || value === "gemini" || value === "agnes" || value === "anthropic" || value === "seedance" || value === "minimax" || value === "dashscope" || value === "loopling" || value === "custom") return value;
+    if (value === "pixelrouter" || value === "martllm" || value === "openrouter" || value === "nana" || value === "newapi" || value === "evolink" || value === "imagineart" || value === "gemini" || value === "agnes" || value === "anthropic" || value === "seedance" || value === "minimax" || value === "dashscope" || value === "loopling" || value === "haryai" || value === "custom") return value;
     return "openai";
 }
 

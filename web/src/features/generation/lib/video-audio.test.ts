@@ -69,3 +69,9 @@ test("MartLLM 内置模型声音按模型默认，不提供开关", () => {
     assert.equal(videoAudioOutput("martllm", "bytedance/seedance-v2-0-text-to-video"), "unknown");
     assert.equal(videoAudioOutput(" MartLLM ", "alibaba/happy-wan/image-to-video"), "unknown");
 });
+
+test("HaryAI 的 Seedance 可开关声音，可灵固定带声", () => {
+    assert.equal(videoAudioOutput("haryai", "doubao-seedance-2-6-261215"), "switchable");
+    assert.equal(videoAudioOutput("haryai", "kling-4.5-preview-cn"), "always");
+    assert.equal(videoAudioOutput("haryai", "some-new-model"), "unknown");
+});

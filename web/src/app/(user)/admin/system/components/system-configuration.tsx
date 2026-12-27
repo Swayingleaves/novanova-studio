@@ -214,6 +214,7 @@ const createApiFormatOptions = (translator: typeof translate = translate): Array
         value: "dashscope",
     },
     { label: "loopling", value: "loopling" },
+    { label: "HaryAI", value: "haryai" },
     {
         get label() {
             return translator("appShell.custom");
