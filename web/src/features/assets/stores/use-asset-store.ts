@@ -133,6 +133,7 @@ type AssetStore = {
     addAsset: (asset: Omit<Asset, "id" | "createdAt" | "updatedAt">) => string;
     updateAsset: (id: string, patch: Partial<Omit<Asset, "id" | "createdAt">>) => void;
     removeAsset: (id: string) => void;
+    removeAssets: (ids: string[]) => Promise<void>;
     replaceAssets: (assets: Asset[]) => void;
     cleanupImages: (extra?: unknown) => void;
 };
@@ -170,6 +171,13 @@ export const useAssetStore = create<AssetStore>()((set, get) => ({
         set((state) => ({ assets: state.assets.filter((asset) => asset.id !== id) }));
         get().cleanupImages({ assets: get().assets });
         void deleteAsset([id]).catch((error) => console.error("删除素材失败", error));
+    },
+    removeAssets: async (ids) => {
+        const uniqueIds = [...new Set(ids)].filter(Boolean);
+        if (!uniqueIds.length) return;
+        await deleteAsset(uniqueIds);
+        const idSet = new Set(uniqueIds);
+        set((state) => ({ assets: state.assets.filter((asset) => !idSet.has(asset.id)) }));
     },
     replaceAssets: (assets) => {
         set({ assets });

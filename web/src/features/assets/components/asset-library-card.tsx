@@ -3,9 +3,10 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { Button, Tag } from "antd";
+import { Button, Checkbox, Tag } from "antd";
 import { Copy, Download, PencilLine, Trash2 } from "lucide-react";
 
+import { cn } from "@/shared/lib/utils";
 import { characterStageLabelKey, filledCharacterStages } from "../lib/character-profile";
 import { filledSceneStages, sceneStageLabelKey } from "../lib/setting-profiles";
 import { formatAssetSummary } from "../lib/asset-summary";
@@ -15,6 +16,9 @@ import type { Asset } from "../stores/use-asset-store";
 
 type AssetLibraryCardProps = {
     asset: Asset;
+    selectable?: boolean;
+    selected?: boolean;
+    onSelectedChange?: (checked: boolean) => void;
     onPreview: () => void;
     onEdit: () => void;
     onCopy: () => void;
@@ -22,7 +26,7 @@ type AssetLibraryCardProps = {
     onDelete: () => void;
 };
 
-export function AssetLibraryCard({ asset, onPreview, onEdit, onCopy, onDownload, onDelete }: AssetLibraryCardProps) {
+export function AssetLibraryCard({ asset, selectable = false, selected = false, onSelectedChange, onPreview, onEdit, onCopy, onDownload, onDelete }: AssetLibraryCardProps) {
     const translate = useTranslation();
     const wide = asset.library === "character" || asset.library === "scene";
     const details = (
@@ -38,7 +42,19 @@ export function AssetLibraryCard({ asset, onPreview, onEdit, onCopy, onDownload,
         </div>
     );
     return (
-        <article className="studio-panel-solid overflow-hidden">
+        <article className={cn("studio-panel-solid relative overflow-hidden transition", selected && "ring-2 ring-[var(--studio-action)]")}>
+            {selectable ? (
+                <div
+                    className="absolute left-2.5 top-2.5 z-10 flex items-center justify-center rounded-md border border-[var(--studio-line-strong)] bg-[var(--studio-surface)]/90 p-1 shadow-xs"
+                    onClick={(event) => event.stopPropagation()}
+                >
+                    <Checkbox
+                        checked={selected}
+                        aria-label={`${translate("assets.selectAsset")} ${asset.title}`}
+                        onChange={(event) => onSelectedChange?.(event.target.checked)}
+                    />
+                </div>
+            ) : null}
             {asset.kind === "audio" ? (
                 <>
                     <AudioAssetCover asset={asset} onOpen={onPreview} />

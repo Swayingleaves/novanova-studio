@@ -218,6 +218,37 @@ public class StorageReferenceRepository {
     }
 
     /**
+     * 批量查询云空间对象当前被哪些业务用途引用，单次扫描即可返回对象标识与用途标签的配对结果。
+     *
+     * @param teamId    long 对象所属空间
+     * @param userId    long 对象所属用户
+     * @param objectIds List<Long> 台账对象标识列表
+     * @return Flux<ObjectUsage> 按对象标识和用途名称排序的引用关系
+     */
+    public Flux<ObjectUsage> referencedObjectUsagesByIds(long teamId, long userId, List<Long> objectIds) {
+        if (objectIds.isEmpty()) return Flux.empty();
+        return scopedQuery(teamId, userId, """
+                SELECT file.id AS identifier, media.storage_key, file.storage_id, file.object_key,
+                       media.metadata->>'coverObjectKey' AS cover_key, media.object_storage_url AS object_url, media.source_url
+                FROM storage_objects file LEFT JOIN media_files media
+                  ON media.team_id = file.team_id AND media.user_id = file.user_id AND media.object_storage_config_id = file.storage_id
+                 AND (media.object_storage_key = file.object_key OR media.metadata->>'coverObjectKey' = file.object_key)
+                WHERE file.team_id = :teamId AND file.user_id = :userId AND file.id IN (:objectIds)
+                """, "SELECT DISTINCT identifier, usage_label FROM matched_usages ORDER BY identifier, usage_label")
+                .bind("objectIds", objectIds)
+                .map((row, metadata) -> new ObjectUsage(row.get("identifier", Long.class), row.get("usage_label", String.class)))
+                .all();
+    }
+
+    /**
+     * 对象与引用来源用途标签的配对记录。
+     *
+     * @param objectId   Long 台账对象标识
+     * @param usageLabel String 引用来源中文用途名称
+     */
+    public record ObjectUsage(Long objectId, String usageLabel) { }
+
+    /**
      * 绑定业务作用域，候选与输出投影由仓储内部固定提供。
      *
      * @param teamId     long 业务空间

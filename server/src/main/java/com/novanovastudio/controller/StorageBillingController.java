@@ -69,6 +69,15 @@ public class StorageBillingController {
     }
 
     /**
+     * @param request 本人对象标识列表
+     * @return 批量删除汇总及逐项结果，支持部分成功
+     */
+    @PostMapping("/deleteFiles")
+    public Mono<ApiResponse<JSONObject>> deleteFiles(@Valid @RequestBody StorageFileDtos.BatchDeleteRequest request) {
+        return fileService.deleteFiles(request.objectIds()).map(ApiResponse::ok);
+    }
+
+    /**
      * 当前用户的云存储扩容与管理员手动调整记录。
      *
      * @return 容量变更记录列表

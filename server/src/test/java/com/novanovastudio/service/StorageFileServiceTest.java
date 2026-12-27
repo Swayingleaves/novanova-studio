@@ -11,6 +11,8 @@ import com.novanovastudio.repository.StorageFileRepository;
 import com.novanovastudio.repository.StorageReferenceRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.storage.MediaAccessService;
+import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
@@ -77,5 +79,51 @@ class StorageFileServiceTest {
         assertNotNull(result);
         assertEquals("pendingDeletion", result.getString("status"));
         verify(repository).requestDeletion(42L, 100L);
+    }
+
+    /** 批量删除支持去重和部分成功：无引用的入队删除，已删除的幂等返回，被引用和不存在的逐项报告原因。 */
+    @Test
+    void batchDeletesWithPartialSuccessAndDeduplication() {
+        JSONObject deletable = JSONObject.of("objectId", "101", "fileName", "free.mp4");
+        JSONObject blocked = JSONObject.of("objectId", "102", "fileName", "used.mp4");
+        JSONObject alreadyDeleted = JSONObject.of("objectId", "103", "fileName", "gone.mp4", "deletedAt", Instant.now().toString());
+        when(repository.lockOwnedBatch(42L, List.of(101L, 102L, 103L, 104L)))
+                .thenReturn(Flux.just(deletable, blocked, alreadyDeleted));
+        when(referenceRepository.referencedObjectUsagesByIds(0L, 42L, List.of(101L, 102L)))
+                .thenReturn(Flux.just(new StorageReferenceRepository.ObjectUsage(102L, "漫剧项目")));
+        when(repository.requestDeletionBatch(42L, List.of(101L))).thenReturn(Mono.empty());
+
+        JSONObject result = service.deleteFiles(List.of("101", "102", "101", "103", "104")).block();
+
+        assertNotNull(result);
+        assertEquals(4, result.getIntValue("total"));
+        assertEquals(1, result.getIntValue("pendingDeletionCount"));
+        assertEquals(1, result.getIntValue("deletedCount"));
+        assertEquals(2, result.getIntValue("failedCount"));
+        verify(repository).requestDeletionBatch(42L, List.of(101L));
+
+        var items = result.getJSONArray("results");
+        assertEquals("pendingDeletion", items.getJSONObject(0).getString("status"));
+        assertEquals("failed", items.getJSONObject(1).getString("status"));
+        assertTrue(items.getJSONObject(1).getString("reason").contains("漫剧项目"));
+        assertEquals("deleted", items.getJSONObject(2).getString("status"));
+        assertEquals("failed", items.getJSONObject(3).getString("status"));
+        assertTrue(items.getJSONObject(3).getString("reason").contains("不存在"));
+    }
+
+    /** 全部文件都被引用时不调用批量标记删除 SQL。 */
+    @Test
+    void batchDeleteSkipsUpdateWhenAllFilesAreBlocked() {
+        JSONObject blocked = JSONObject.of("objectId", "201", "fileName", "locked.png");
+        when(repository.lockOwnedBatch(42L, List.of(201L))).thenReturn(Flux.just(blocked));
+        when(referenceRepository.referencedObjectUsagesByIds(0L, 42L, List.of(201L)))
+                .thenReturn(Flux.just(new StorageReferenceRepository.ObjectUsage(201L, "画布项目")));
+
+        JSONObject result = service.deleteFiles(List.of("201")).block();
+
+        assertNotNull(result);
+        assertEquals(0, result.getIntValue("pendingDeletionCount"));
+        assertEquals(1, result.getIntValue("failedCount"));
+        verify(repository, never()).requestDeletionBatch(anyLong(), anyList());
     }
 }

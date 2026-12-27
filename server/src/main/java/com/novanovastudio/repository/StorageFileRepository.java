@@ -1,6 +1,7 @@
 package com.novanovastudio.repository;
 
 import com.alibaba.fastjson2.JSONObject;
+import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
@@ -68,6 +69,18 @@ public class StorageFileRepository {
     }
 
     /**
+     * 按标识升序批量锁定本人对象，防止并发批量删除死锁。
+     * @param userId 当前用户
+     * @param objectIds 对象标识列表
+     * @return 已锁定的本人对象集合，不可直接返回客户端
+     */
+    public Flux<JSONObject> lockOwnedBatch(long userId, List<Long> objectIds) {
+        if (objectIds == null || objectIds.isEmpty()) return Flux.empty();
+        return teamRepository.query("SELECT id::TEXT object_id, storage_id, object_key, file_name, file_category category, mime_type, deletion_requested_at, deleted_at FROM storage_objects WHERE team_id = current_team_id() AND user_id = :user AND id IN (:ids) ORDER BY id ASC FOR UPDATE",
+                Map.of("user", userId, "ids", objectIds));
+    }
+
+    /**
      * @param userId 当前用户
      * @param objectId 已校验所有权的对象标识
      * @return 标记完成信号，物理删除成功前仍占用容量
@@ -75,5 +88,17 @@ public class StorageFileRepository {
     public Mono<Void> requestDeletion(long userId, long objectId) {
         return databaseClient.sql("UPDATE storage_objects SET deletion_requested_at = COALESCE(deletion_requested_at, CURRENT_TIMESTAMP), deletion_error = NULL, deletion_last_attempt_at = NULL WHERE team_id = current_team_id() AND user_id = :user AND id = :id AND deleted_at IS NULL")
                 .bind("user", userId).bind("id", objectId).fetch().rowsUpdated().then();
+    }
+
+    /**
+     * 批量标记本人对象进入异步清理队列。
+     * @param userId 当前用户
+     * @param objectIds 已校验所有权且无引用的对象标识列表
+     * @return 标记完成信号，物理删除成功前仍占用容量
+     */
+    public Mono<Void> requestDeletionBatch(long userId, List<Long> objectIds) {
+        if (objectIds == null || objectIds.isEmpty()) return Mono.empty();
+        return databaseClient.sql("UPDATE storage_objects SET deletion_requested_at = COALESCE(deletion_requested_at, CURRENT_TIMESTAMP), deletion_error = NULL, deletion_last_attempt_at = NULL WHERE team_id = current_team_id() AND user_id = :user AND id IN (:ids) AND deleted_at IS NULL")
+                .bind("user", userId).bind("ids", objectIds).fetch().rowsUpdated().then();
     }
 }

@@ -30,7 +30,21 @@ export const saveStorageCapacityPackage = (request: Omit<StorageCapacityPackage,
 
 export const listStorageFiles = (query: StorageFileQuery) => serverGet<StorageFilePage>(`/storage/listFiles?${new URLSearchParams({ ...query, page: String(query.page), pageSize: String(query.pageSize) })}`);
 export const getStorageFileAccess = (objectId: string, purpose: "preview" | "download") => serverGet<{ url: string; expiresAt: string }>(`/storage/getFileAccess?${new URLSearchParams({ objectId, purpose })}`);
+export type StorageFileBatchDeleteItem = {
+    objectId: string;
+    fileName: string;
+    status: "pendingDeletion" | "deleted" | "failed";
+    reason?: string;
+};
+export type StorageFileBatchDeleteResult = {
+    total: number;
+    pendingDeletionCount: number;
+    deletedCount: number;
+    failedCount: number;
+    results: StorageFileBatchDeleteItem[];
+};
 export const deleteStorageFile = (objectId: string) => serverPost<{ objectId: string; status: "pendingDeletion" | "deleted" }>("/storage/deleteFile", { objectId });
+export const deleteStorageFiles = (objectIds: string[]) => serverPost<StorageFileBatchDeleteResult>("/storage/deleteFiles", { objectIds });
 
 export type StorageCapacityAdjustment = {
     id: string;
