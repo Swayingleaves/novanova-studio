@@ -117,19 +117,19 @@ public final class AiImageSizeSupport {
      */
     private static Map<String, Map<String, String>> createDefaultMappings() {
         Map<String, Map<String, String>> mappings = new LinkedHashMap<>();
-        mappings.put("1:1", Map.of("1K", "1024x1024", "2K", "2048x2048", "4K", "2880x2880"));
-        mappings.put("1:2", Map.of("1K", "512x1024", "2K", "1024x2048", "4K", "1648x3296"));
-        mappings.put("2:1", Map.of("1K", "1024x512", "2K", "2048x1024", "4K", "3296x1648"));
-        mappings.put("9:16", Map.of("1K", "720x1280", "2K", "1152x2048", "4K", "2160x3840"));
-        mappings.put("16:9", Map.of("1K", "1280x720", "2K", "2048x1152", "4K", "3840x2160"));
-        mappings.put("3:4", Map.of("1K", "864x1152", "2K", "1536x2048", "4K", "2448x3264"));
-        mappings.put("4:3", Map.of("1K", "1152x864", "2K", "2048x1536", "4K", "3264x2448"));
-        mappings.put("3:2", Map.of("1K", "1536x1024", "2K", "2400x1600", "4K", "3456x2304"));
-        mappings.put("2:3", Map.of("1K", "1024x1536", "2K", "1600x2400", "4K", "2304x3456"));
-        mappings.put("5:4", Map.of("1K", "1120x896", "2K", "2240x1792", "4K", "3200x2560"));
-        mappings.put("4:5", Map.of("1K", "896x1120", "2K", "1792x2240", "4K", "2560x3200"));
-        mappings.put("21:9", Map.of("1K", "1344x576", "2K", "2016x864", "4K", "3808x1632"));
-        mappings.put("9:21", Map.of("1K", "576x1344", "2K", "864x2016", "4K", "1632x3808"));
+        mappings.put("1:1", Map.of("1K", "1024x1024", "2K", "2048x2048", "4K", "2880x2880", "8K", "5760x5760"));
+        mappings.put("1:2", Map.of("1K", "512x1024", "2K", "1024x2048", "4K", "1648x3296", "8K", "3296x6592"));
+        mappings.put("2:1", Map.of("1K", "1024x512", "2K", "2048x1024", "4K", "3296x1648", "8K", "6592x3296"));
+        mappings.put("9:16", Map.of("1K", "720x1280", "2K", "1152x2048", "4K", "2160x3840", "8K", "4320x7680"));
+        mappings.put("16:9", Map.of("1K", "1280x720", "2K", "2048x1152", "4K", "3840x2160", "8K", "7680x4320"));
+        mappings.put("3:4", Map.of("1K", "864x1152", "2K", "1536x2048", "4K", "2448x3264", "8K", "4896x6528"));
+        mappings.put("4:3", Map.of("1K", "1152x864", "2K", "2048x1536", "4K", "3264x2448", "8K", "6528x4896"));
+        mappings.put("3:2", Map.of("1K", "1536x1024", "2K", "2400x1600", "4K", "3456x2304", "8K", "6912x4608"));
+        mappings.put("2:3", Map.of("1K", "1024x1536", "2K", "1600x2400", "4K", "2304x3456", "8K", "4608x6912"));
+        mappings.put("5:4", Map.of("1K", "1120x896", "2K", "2240x1792", "4K", "3200x2560", "8K", "6400x5120"));
+        mappings.put("4:5", Map.of("1K", "896x1120", "2K", "1792x2240", "4K", "2560x3200", "8K", "5120x6400"));
+        mappings.put("21:9", Map.of("1K", "1344x576", "2K", "2016x864", "4K", "3808x1632", "8K", "7616x3264"));
+        mappings.put("9:21", Map.of("1K", "576x1344", "2K", "864x2016", "4K", "1632x3808", "8K", "3264x7616"));
         return Collections.unmodifiableMap(mappings);
     }
 
