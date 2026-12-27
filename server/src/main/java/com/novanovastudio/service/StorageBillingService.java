@@ -228,7 +228,8 @@ public class StorageBillingService {
                         new DeletionOwner(object.getLongValue("teamId"), object.getLongValue("userId")))).entrySet()))
                 .concatMap(group -> {
                     DeletionOwner owner = group.getKey();
-                    List<Long> protectedCandidates = group.getValue().stream().filter(object -> !object.getBooleanValue("ownerRemoved"))
+                    List<Long> protectedCandidates = group.getValue().stream()
+                            .filter(object -> !object.getBooleanValue("ownerRemoved") && !object.getBooleanValue("forceDelete"))
                             .map(object -> object.getLongValue("id")).toList();
                     return referenceRepository.referencedObjects(owner.teamId(), owner.userId(), protectedCandidates)
                             .collect(Collectors.toSet())

@@ -448,12 +448,11 @@ class StorageCapacityServiceIntegrationTest {
         assertEquals("0", run(service.getCapacity()).getString("pendingDeletionBytes"));
         assertEquals("110", run(service.getCapacity()).getString("usedBytes"));
         assertEquals("1", query("SELECT status FROM media_files WHERE storage_key='video:queued-" + userId + "'"));
-        assertThrows(BusinessException.class, () -> run(fileService.deleteFile(videoId)));
-        assertThrows(BusinessException.class, () -> run(fileService.deleteFile(coverId)));
         verify(objectStorage, never()).deletePrivateObject(any(), anyString());
 
-        execute("UPDATE canvas_projects SET status=0 WHERE id='late-reference-" + userId + "'");
-        run(fileService.deleteFile(videoId));
+        var forcedDelete = run(fileService.deleteFile(videoId));
+        assertEquals("pendingDeletion", forcedDelete.getString("status"));
+        assertTrue(forcedDelete.getList("referencedUsages", String.class).contains("画布项目"));
         run(billing.deletePendingObjects());
         verify(objectStorage).deletePrivateObject(any(), eq("queued-video.mp4"));
         assertEquals("0", query("SELECT status FROM media_files WHERE storage_key='video:queued-" + userId + "'"));

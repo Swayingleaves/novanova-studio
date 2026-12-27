@@ -55,21 +55,21 @@ class StorageFileServiceTest {
                 transactionalOperator);
     }
 
-    /** 文件被爆款复刻角色档案及任务引用时阻止删除，并在错误消息中列出全部用途。 */
+    /** 文件被爆款复刻角色档案及任务引用时仍允许删除，并返回全部引用用途供前端提示删除后无法显示。 */
     @Test
-    void blocksDeleteWithSpecificUsageLabels() {
+    void allowsDeleteWithReferencedUsagesNotice() {
         when(referenceRepository.referencedObjectUsages(0L, 42L, 100L))
                 .thenReturn(Flux.just("爆款复刻任务", "爆款复刻角色档案"));
 
-        BusinessException ex = assertThrows(BusinessException.class, () -> service.deleteFile("100").block());
+        JSONObject result = service.deleteFile("100").block();
 
-        assertEquals(ErrorCode.DATA_CONFLICT, ex.getCode());
-        assertTrue(ex.getMessage().contains("爆款复刻任务"));
-        assertTrue(ex.getMessage().contains("爆款复刻角色档案"));
-        verify(repository, never()).requestDeletion(anyLong(), anyLong());
+        assertNotNull(result);
+        assertEquals("pendingDeletion", result.getString("status"));
+        assertEquals(List.of("爆款复刻任务", "爆款复刻角色档案"), result.getList("referencedUsages", String.class));
+        verify(repository).requestDeletion(42L, 100L);
     }
 
-    /** 解除全部引用后允许正常登记删除。 */
+    /** 解除全部引用后允许正常登记删除且不返回引用提示。 */
     @Test
     void allowsDeleteWhenNoReferencesExist() {
         when(referenceRepository.referencedObjectUsages(0L, 42L, 100L)).thenReturn(Flux.empty());
@@ -78,46 +78,45 @@ class StorageFileServiceTest {
 
         assertNotNull(result);
         assertEquals("pendingDeletion", result.getString("status"));
+        assertNull(result.get("referencedUsages"));
         verify(repository).requestDeletion(42L, 100L);
     }
 
-    /** 批量删除支持去重和部分成功：无引用的入队删除，已删除的幂等返回，被引用和不存在的逐项报告原因。 */
+    /** 批量删除支持去重和部分成功：有引用的也允许入队并返回用途提示，已删除的幂等返回，不存在的报告失败。 */
     @Test
-    void batchDeletesWithPartialSuccessAndDeduplication() {
+    void batchDeletesWithReferencedUsagesAndMissingFile() {
         JSONObject deletable = JSONObject.of("objectId", "101", "fileName", "free.mp4");
-        JSONObject blocked = JSONObject.of("objectId", "102", "fileName", "used.mp4");
+        JSONObject referenced = JSONObject.of("objectId", "102", "fileName", "used.mp4");
         JSONObject alreadyDeleted = JSONObject.of("objectId", "103", "fileName", "gone.mp4", "deletedAt", Instant.now().toString());
         when(repository.lockOwnedBatch(42L, List.of(101L, 102L, 103L, 104L)))
-                .thenReturn(Flux.just(deletable, blocked, alreadyDeleted));
+                .thenReturn(Flux.just(deletable, referenced, alreadyDeleted));
         when(referenceRepository.referencedObjectUsagesByIds(0L, 42L, List.of(101L, 102L)))
                 .thenReturn(Flux.just(new StorageReferenceRepository.ObjectUsage(102L, "漫剧项目")));
-        when(repository.requestDeletionBatch(42L, List.of(101L))).thenReturn(Mono.empty());
+        when(repository.requestDeletionBatch(42L, List.of(101L, 102L))).thenReturn(Mono.empty());
 
         JSONObject result = service.deleteFiles(List.of("101", "102", "101", "103", "104")).block();
 
         assertNotNull(result);
         assertEquals(4, result.getIntValue("total"));
-        assertEquals(1, result.getIntValue("pendingDeletionCount"));
+        assertEquals(2, result.getIntValue("pendingDeletionCount"));
         assertEquals(1, result.getIntValue("deletedCount"));
-        assertEquals(2, result.getIntValue("failedCount"));
-        verify(repository).requestDeletionBatch(42L, List.of(101L));
+        assertEquals(1, result.getIntValue("failedCount"));
+        verify(repository).requestDeletionBatch(42L, List.of(101L, 102L));
 
         var items = result.getJSONArray("results");
         assertEquals("pendingDeletion", items.getJSONObject(0).getString("status"));
-        assertEquals("failed", items.getJSONObject(1).getString("status"));
-        assertTrue(items.getJSONObject(1).getString("reason").contains("漫剧项目"));
+        assertNull(items.getJSONObject(0).get("referencedUsages"));
+        assertEquals("pendingDeletion", items.getJSONObject(1).getString("status"));
+        assertEquals(List.of("漫剧项目"), items.getJSONObject(1).getList("referencedUsages", String.class));
         assertEquals("deleted", items.getJSONObject(2).getString("status"));
         assertEquals("failed", items.getJSONObject(3).getString("status"));
         assertTrue(items.getJSONObject(3).getString("reason").contains("不存在"));
     }
 
-    /** 全部文件都被引用时不调用批量标记删除 SQL。 */
+    /** 全部文件都不存在时不调用批量标记删除 SQL。 */
     @Test
-    void batchDeleteSkipsUpdateWhenAllFilesAreBlocked() {
-        JSONObject blocked = JSONObject.of("objectId", "201", "fileName", "locked.png");
-        when(repository.lockOwnedBatch(42L, List.of(201L))).thenReturn(Flux.just(blocked));
-        when(referenceRepository.referencedObjectUsagesByIds(0L, 42L, List.of(201L)))
-                .thenReturn(Flux.just(new StorageReferenceRepository.ObjectUsage(201L, "画布项目")));
+    void batchDeleteSkipsUpdateWhenNoOwnedFilesExist() {
+        when(repository.lockOwnedBatch(42L, List.of(201L))).thenReturn(Flux.empty());
 
         JSONObject result = service.deleteFiles(List.of("201")).block();
 

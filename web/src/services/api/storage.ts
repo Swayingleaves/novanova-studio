@@ -35,6 +35,7 @@ export type StorageFileBatchDeleteItem = {
     fileName: string;
     status: "pendingDeletion" | "deleted" | "failed";
     reason?: string;
+    referencedUsages?: string[];
 };
 export type StorageFileBatchDeleteResult = {
     total: number;
@@ -43,7 +44,8 @@ export type StorageFileBatchDeleteResult = {
     failedCount: number;
     results: StorageFileBatchDeleteItem[];
 };
-export const deleteStorageFile = (objectId: string) => serverPost<{ objectId: string; status: "pendingDeletion" | "deleted" }>("/storage/deleteFile", { objectId });
+export const deleteStorageFile = (objectId: string) =>
+    serverPost<{ objectId: string; status: "pendingDeletion" | "deleted"; referencedUsages?: string[] }>("/storage/deleteFile", { objectId });
 export const deleteStorageFiles = (objectIds: string[]) => serverPost<StorageFileBatchDeleteResult>("/storage/deleteFiles", { objectIds });
 
 export type StorageCapacityAdjustment = {

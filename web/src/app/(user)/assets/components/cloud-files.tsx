@@ -117,10 +117,14 @@ export function CloudFiles() {
         if (!deletingFile || deleting) return;
         setDeleting(true);
         try {
-            await deleteStorageFile(deletingFile.objectId);
+            const result = await deleteStorageFile(deletingFile.objectId);
             setSelectedRowKeys((current) => current.filter((key) => key !== deletingFile.objectId));
             setDeletingFile(null);
-            message.success(translate("storage.fileDeletionQueued"));
+            if (result.referencedUsages?.length) {
+                message.warning(translate("storage.fileDeletionQueuedWithReferences", { value0: result.referencedUsages.join("、") }));
+            } else {
+                message.success(translate("storage.fileDeletionQueued"));
+            }
             void files.refetch();
             void queryClient.invalidateQueries({ queryKey: ["storageCapacity"] });
         } catch (error) {
@@ -140,8 +144,20 @@ export function CloudFiles() {
             void files.refetch();
             void queryClient.invalidateQueries({ queryKey: ["storageCapacity"] });
             if (failedKeys.length === 0) {
+                const referencedItems = result.results.filter((item) => item.status === "pendingDeletion" && item.referencedUsages?.length);
                 const suffix = result.deletedCount > 0 ? translate("storage.filesAlreadyDeletedNotice", { value0: result.deletedCount }) : "";
-                message.success(`${translate("storage.filesDeletionQueued", { value0: result.pendingDeletionCount })}${suffix}`);
+                if (referencedItems.length > 0) {
+                    const usages = [...new Set(referencedItems.flatMap((item) => item.referencedUsages || []))].join("、");
+                    message.warning(
+                        `${translate("storage.filesDeletionQueuedWithReferences", {
+                            value0: result.pendingDeletionCount,
+                            value1: referencedItems.length,
+                            value2: usages,
+                        })}${suffix}`,
+                    );
+                } else {
+                    message.success(`${translate("storage.filesDeletionQueued", { value0: result.pendingDeletionCount })}${suffix}`);
+                }
             } else {
                 setBatchResult(result);
             }

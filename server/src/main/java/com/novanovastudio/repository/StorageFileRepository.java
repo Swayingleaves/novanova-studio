@@ -86,19 +86,19 @@ public class StorageFileRepository {
      * @return 标记完成信号，物理删除成功前仍占用容量
      */
     public Mono<Void> requestDeletion(long userId, long objectId) {
-        return databaseClient.sql("UPDATE storage_objects SET deletion_requested_at = COALESCE(deletion_requested_at, CURRENT_TIMESTAMP), deletion_error = NULL, deletion_last_attempt_at = NULL WHERE team_id = current_team_id() AND user_id = :user AND id = :id AND deleted_at IS NULL")
+        return databaseClient.sql("UPDATE storage_objects SET deletion_requested_at = COALESCE(deletion_requested_at, CURRENT_TIMESTAMP), force_delete = TRUE, deletion_error = NULL, deletion_last_attempt_at = NULL WHERE team_id = current_team_id() AND user_id = :user AND id = :id AND deleted_at IS NULL")
                 .bind("user", userId).bind("id", objectId).fetch().rowsUpdated().then();
     }
 
     /**
      * 批量标记本人对象进入异步清理队列。
      * @param userId 当前用户
-     * @param objectIds 已校验所有权且无引用的对象标识列表
+     * @param objectIds 已校验所有权的对象标识列表
      * @return 标记完成信号，物理删除成功前仍占用容量
      */
     public Mono<Void> requestDeletionBatch(long userId, List<Long> objectIds) {
         if (objectIds == null || objectIds.isEmpty()) return Mono.empty();
-        return databaseClient.sql("UPDATE storage_objects SET deletion_requested_at = COALESCE(deletion_requested_at, CURRENT_TIMESTAMP), deletion_error = NULL, deletion_last_attempt_at = NULL WHERE team_id = current_team_id() AND user_id = :user AND id IN (:ids) AND deleted_at IS NULL")
+        return databaseClient.sql("UPDATE storage_objects SET deletion_requested_at = COALESCE(deletion_requested_at, CURRENT_TIMESTAMP), force_delete = TRUE, deletion_error = NULL, deletion_last_attempt_at = NULL WHERE team_id = current_team_id() AND user_id = :user AND id IN (:ids) AND deleted_at IS NULL")
                 .bind("user", userId).bind("ids", objectIds).fetch().rowsUpdated().then();
     }
 }

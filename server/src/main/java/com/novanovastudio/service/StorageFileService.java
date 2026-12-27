@@ -101,8 +101,10 @@ public class StorageFileService {
     }
 
     /**
+     * 登记本人云文件删除；即使存在业务引用也允许删除，并返回引用用途供前端提示删除后无法显示。
+     *
      * @param objectId 用户可见的对象标识
-     * @return 幂等的异步删除状态
+     * @return 幂等的异步删除状态及可选的引用用途提示
      * @throws BusinessException 对象不存在或不属于本人当前空间时抛出
      */
     public Mono<JSONObject> deleteFile(String objectId) {
@@ -110,12 +112,14 @@ public class StorageFileService {
             if (object.get("deletedAt") != null) return Mono.just(JSONObject.of("objectId", objectId, "status", "deleted"));
             long identifier = object.getLongValue("objectId");
             return TeamScope.current().flatMap(scope -> referenceRepository.referencedObjectUsages(scope.teamId(), userId, identifier).collectList())
-                    .flatMap(usages -> !usages.isEmpty()
-                            ? Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
-                                    "文件仍被以下内容引用：" + String.join("、", usages) + "，请先解除引用再删除"))
-                            : repository.requestDeletion(userId, identifier))
-                    .thenReturn(JSONObject.of("objectId", objectId, "status", "pendingDeletion"))
-                    .doOnSuccess(result -> log.info("登记本人云文件删除：userId={}, objectId={}", userId, objectId));
+                    .flatMap(usages -> repository.requestDeletion(userId, identifier).thenReturn(usages))
+                    .map(usages -> {
+                        JSONObject result = JSONObject.of("objectId", objectId, "status", "pendingDeletion");
+                        if (!usages.isEmpty()) result.put("referencedUsages", usages);
+                        return result;
+                    })
+                    .doOnSuccess(result -> log.info("登记本人云文件删除：userId={}, objectId={}, referencedUsages={}",
+                            userId, objectId, result.getJSONArray("referencedUsages")));
         })).as(transactionalOperator::transactional);
     }
 
@@ -194,13 +198,12 @@ public class StorageFileService {
                                     JSONObject object = ownedMap.get(identifier);
                                     String fileName = object.getString("fileName");
                                     List<String> fileUsages = usageMap.get(identifier);
+                                    deletableIds.add(identifier);
+                                    JSONObject item = statusResult(objectId, fileName, "pendingDeletion");
                                     if (fileUsages != null && !fileUsages.isEmpty()) {
-                                        resultMap.put(objectId, failedResult(objectId, fileName,
-                                                "文件仍被以下内容引用：" + String.join("、", fileUsages) + "，请先解除引用再删除"));
-                                    } else {
-                                        deletableIds.add(identifier);
-                                        resultMap.put(objectId, statusResult(objectId, fileName, "pendingDeletion"));
+                                        item.put("referencedUsages", fileUsages);
                                     }
+                                    resultMap.put(objectId, item);
                                 }
                                 Mono<Void> markAction = deletableIds.isEmpty()
                                         ? Mono.empty()
