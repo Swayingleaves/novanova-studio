@@ -1,8 +1,9 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Input, InputNumber, Popover, Select, Spin, Tooltip } from "antd";
-import { AtSign, Clapperboard, MessageSquarePlus, Sparkles, X } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { App, AutoComplete, Button, Input, InputNumber, Popover, Select, Spin, Tooltip } from "antd";
+import { AtSign, ChevronDown, Clapperboard, MessageSquarePlus, Sparkles, X } from "lucide-react";
 
 import { useTranslation } from "@/features/locale/use-translation";
 import { ModelPicker } from "@/features/settings/components/model-picker";
@@ -41,33 +42,26 @@ import { creditAmount } from "@/shared/lib/credit-amounts";
 import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import {
+    DEFAULT_NARRATIVE_RHYTHM,
+    filterNarrativeRhythmPresets,
+    finalizeNarrativeRhythm,
+    normalizeNarrativeRhythmInput,
+} from "../lib/narrative-rhythm";
+import {
+    collectConfirmedSuggestionKeys,
+    parseComicDramaMessageMeta,
+    type ComicDramaAgentCardAction,
+} from "../lib/agent-card-history";
+import {
     useComicDramaStore,
     type ComicDramaAgentEvent,
     type ComicDramaSplitDraftPayload,
 } from "../stores/use-comic-drama-store";
 import type {
     ComicDramaAgentActionSuggestion,
-    ComicDramaAgentAppliedEdit,
     ComicDramaAgentHistoryMessage,
     ComicDramaShot,
 } from "../types";
-
-type ParsedMessageMeta = {
-    appliedEdits?: ComicDramaAgentAppliedEdit[];
-    suggestions?: ComicDramaAgentActionSuggestion[];
-    tokenUsage?: TokenUsageSummary;
-    timeline?: AgentTimelineItem[];
-};
-
-function parseMeta(raw?: string | null): ParsedMessageMeta {
-    if (!raw) return {};
-    try {
-        const parsed = JSON.parse(raw) as ParsedMessageMeta;
-        return parsed && typeof parsed === "object" ? parsed : {};
-    } catch {
-        return {};
-    }
-}
 
 type ComicDramaAgentPanelProps = {
     /** 当前全局选中的分集标识（具体分集ID或 all）。 */
@@ -85,7 +79,11 @@ type ComicDramaAgentPanelProps = {
     /** 引用当前选中镜头。 */
     onAttachCurrentShot: () => void;
     /** 点击助手建议的动作卡片（直接在对话内确认并执行）。 */
-    onExecuteSuggestion: (suggestion: ComicDramaAgentActionSuggestion) => Promise<boolean | void> | boolean | void;
+    onExecuteSuggestion: (suggestion: ComicDramaAgentActionSuggestion, suggestionKey: string) => Promise<boolean | void> | boolean | void;
+    /** 从历史卡片打开镜头拆分草稿左右对比审核弹窗。 */
+    onOpenDraftReview?: () => void;
+    /** 从历史卡片打开指定镜头的完整提示词预览弹窗。 */
+    onPreviewPromptShot?: (shotId: string) => void;
 };
 
 /** 漫剧工作台右侧 Nana助手对话面板（与画布 Nana助手保持一致的视觉、任务卡片与弹簧对话动效）。 */
@@ -98,7 +96,10 @@ export function ComicDramaAgentPanel({
     onClearMentions,
     onAttachCurrentShot,
     onExecuteSuggestion,
+    onOpenDraftReview,
+    onPreviewPromptShot,
 }: ComicDramaAgentPanelProps) {
+    const router = useRouter();
     const translate = useTranslation();
     const assistantName = translate("comicDrama.nanaAgent");
     const { message } = App.useApp();
@@ -106,10 +107,16 @@ export function ComicDramaAgentPanel({
     const workspace = useComicDramaStore((state) => state.workspace);
     const reloadWorkspace = useComicDramaStore((state) => state.reloadWorkspace);
     const agentEvents = useComicDramaStore((state) => state.agentEvents);
+    const messages = useComicDramaStore((state) => state.agentHistoryMessages);
+    const setAgentHistoryMessages = useComicDramaStore((state) => state.setAgentHistoryMessages);
+    const appendLocalAgentMessage = useComicDramaStore((state) => state.appendLocalAgentMessage);
+    const clearAgentHistory = useComicDramaStore((state) => state.clearAgentHistory);
+    const recordAgentCard = useComicDramaStore((state) => state.recordAgentCard);
+    const recordAgentTextMessage = useComicDramaStore((state) => state.recordAgentTextMessage);
     const updateAgentEvent = useComicDramaStore((state) => state.updateAgentEvent);
-    const clearAgentEvents = useComicDramaStore((state) => state.clearAgentEvents);
+    const removeAgentEvent = useComicDramaStore((state) => state.removeAgentEvent);
+    const navigateToFieldHighlight = useComicDramaStore((state) => state.navigateToFieldHighlight);
 
-    const [messages, setMessages] = useState<ComicDramaAgentHistoryMessage[]>([]);
     const [loadingHistory, setLoadingHistory] = useState(false);
     const [sending, setSending] = useState(false);
     const [animatingMsgId, setAnimatingMsgId] = useState<string | null>(null);
@@ -179,16 +186,13 @@ export function ComicDramaAgentPanel({
                 timeline: mergedTimeline,
             });
             setAnimatingMsgId(assistantId);
-            setMessages((prev) => [
-                ...prev,
-                {
-                    id: assistantId,
-                    role: "assistant",
-                    text: text || "已完成处理。",
-                    meta,
-                    createdAt: new Date().toISOString(),
-                },
-            ]);
+            appendLocalAgentMessage({
+                id: assistantId,
+                role: "assistant",
+                text: text || "已完成处理。",
+                meta,
+                createdAt: new Date().toISOString(),
+            });
             if (tokenUsage && creditAmount(tokenUsage.consumedCredits || 0).greaterThan(0)) {
                 void refreshCreditWallets().catch(() => undefined);
             }
@@ -204,16 +208,7 @@ export function ComicDramaAgentPanel({
                 : timeline;
             resumingHistoryTurnRef.current = false;
             setHistoryTimeline((prev) => stripTrailingTimeline(prev));
-            setMessages((prev) => [
-                ...prev,
-                {
-                    id: `local_cancel_${Date.now()}`,
-                    role: "assistant",
-                    text: stoppedMsg || "已停止生成。",
-                    meta: JSON.stringify({ timeline: mergedTimeline }),
-                    createdAt: new Date().toISOString(),
-                },
-            ]);
+            recordAgentTextMessage("assistant", stoppedMsg || "已停止生成。", { timeline: mergedTimeline });
         },
         onError: (err, timeline) => {
             isActiveTurnAttachedRef.current = false;
@@ -225,7 +220,13 @@ export function ComicDramaAgentPanel({
             if (preservedQuestions.length > 0) {
                 setHistoryTimeline((prev) => mergeTimelineItems(prev, preservedQuestions));
             }
-            message.error(err || `${assistantName}执行失败`);
+            const errorText = err || `${assistantName}执行失败`;
+            recordAgentCard({
+                title: `${assistantName}执行失败`,
+                description: errorText,
+                outcome: "error",
+            }, { focus: false });
+            message.error(errorText);
         },
     });
     streamingRunningRef.current = streamingRunning;
@@ -278,7 +279,7 @@ export function ComicDramaAgentPanel({
             sessionIdRef.current = sid;
             const nextMessages = res.messages || [];
             const nextTimeline = res.timeline || [];
-            setMessages(nextMessages);
+            setAgentHistoryMessages(targetProjectId, nextMessages);
             setHistoryTimeline(nextTimeline);
             if (initialLoad) {
                 setPersistedSkillIds(res.skillIds || []);
@@ -333,7 +334,7 @@ export function ComicDramaAgentPanel({
                     setSessionId("");
                     sessionIdRef.current = "";
                     bindSession("");
-                    setMessages([]);
+                    setAgentHistoryMessages(projectId, []);
                     setHistoryTimeline([]);
                     setSelectedSkills([]);
                 }
@@ -344,7 +345,7 @@ export function ComicDramaAgentPanel({
         return () => {
             cancelled = true;
         };
-    }, [projectId, bindSession, syncSessionHistory]);
+    }, [projectId, bindSession, setAgentHistoryMessages, syncSessionHistory]);
 
     const scrollToBottom = useCallback(() => {
         const container = scrollRef.current;
@@ -472,7 +473,7 @@ export function ComicDramaAgentPanel({
             text,
             createdAt: new Date().toISOString(),
         };
-        setMessages((prev) => [...prev, optimisticUser]);
+        appendLocalAgentMessage(optimisticUser);
         const currentMentions = [...mentionedShotIds];
         onClearMentions();
         setSending(true);
@@ -540,14 +541,13 @@ export function ComicDramaAgentPanel({
             const sid = reset.sessionId || "";
             setSessionId(sid);
             bindSession(sid);
-            setMessages([]);
             resumingHistoryTurnRef.current = false;
             setHistoryTimeline([]);
             setSelectedSkills([]);
             setPersistedSkillIds([]);
             setAnimatingMsgId(null);
             setSuggestionStates({});
-            clearAgentEvents();
+            clearAgentHistory();
             onClearMentions();
             message.success(`已开启新的${assistantName}对话`);
         } catch (error) {
@@ -555,11 +555,42 @@ export function ComicDramaAgentPanel({
         }
     };
 
+    const persistedConfirmedSuggestionKeys = useMemo(
+        () => collectConfirmedSuggestionKeys(messages),
+        [messages],
+    );
+    const hasPendingDraft = Boolean(workspace?.shotDrafts?.some((draft) => draft.status === "pending"));
+    const existingShotIds = useMemo(
+        () => new Set((workspace?.shots || []).map((shot) => shot.id)),
+        [workspace?.shots],
+    );
+
+    const handleCardAction = useCallback((action: ComicDramaAgentCardAction) => {
+        if (action.type === "openDraftReview") {
+            onOpenDraftReview?.();
+            return;
+        }
+        if (action.type === "previewPrompt") {
+            onPreviewPromptShot?.(action.shotId);
+            return;
+        }
+        if (action.target.area === "script") {
+            const scriptProjectId = useComicDramaStore.getState().workspace?.scriptProjectId;
+            if (scriptProjectId) {
+                router.push(`/script/${encodeURIComponent(scriptProjectId)}`);
+            } else {
+                navigateToFieldHighlight({ area: "settings", settingsTab: "readiness" });
+            }
+            return;
+        }
+        navigateToFieldHighlight(action.target);
+    }, [navigateToFieldHighlight, onOpenDraftReview, onPreviewPromptShot, router]);
+
     const handleConfirmSuggestion = async (key: string, suggestion: ComicDramaAgentActionSuggestion) => {
-        if (suggestionStates[key] === "running" || suggestionStates[key] === "done") return;
+        if (suggestionStates[key] === "running" || suggestionStates[key] === "done" || persistedConfirmedSuggestionKeys.has(key)) return;
         setSuggestionStates((prev) => ({ ...prev, [key]: "running" }));
         try {
-            const result = await onExecuteSuggestion(suggestion);
+            const result = await onExecuteSuggestion(suggestion, key);
             setSuggestionStates((prev) => {
                 if (result === false) {
                     const next = { ...prev };
@@ -661,7 +692,51 @@ export function ComicDramaAgentPanel({
                                     </Fragment>
                                 );
                             }
-                            const meta = parseMeta(item.meta);
+                            const meta = parseComicDramaMessageMeta(item.meta);
+                            const eventCard = meta.eventCard;
+                            if (eventCard) {
+                                const action = eventCard.action;
+                                const canRenderAction = Boolean(
+                                    action && (
+                                        (action.type === "openDraftReview" && hasPendingDraft && onOpenDraftReview)
+                                        || (action.type === "previewPrompt" && existingShotIds.has(action.shotId) && onPreviewPromptShot)
+                                        || action.type === "navigateField"
+                                    ),
+                                );
+                                const badgeLabel = eventCard.badge || (
+                                    eventCard.outcome === "confirmed" ? "已确认"
+                                        : eventCard.outcome === "cancelled" ? "已取消"
+                                            : eventCard.outcome === "error" ? "执行失败"
+                                                : "已处理"
+                                );
+                                return (
+                                    <Fragment key={item.id}>
+                                        <NanaApprovalCard
+                                            title={eventCard.title}
+                                            tag={eventCard.tag}
+                                            badge={badgeLabel}
+                                            description={eventCard.description}
+                                            variant={eventCard.outcome === "error" ? "pending" : "done"}
+                                            actions={
+                                                canRenderAction && action ? (
+                                                    <Button size="small" type="primary" onClick={() => handleCardAction(action)}>
+                                                        {action.label}
+                                                    </Button>
+                                                ) : undefined
+                                            }
+                                        >
+                                            {eventCard.details && eventCard.details.length > 0 ? (
+                                                <ul className="m-0 list-disc space-y-1 pl-4 text-xs text-[var(--studio-muted)]">
+                                                    {eventCard.details.map((line, index) => (
+                                                        <li key={index}>{line}</li>
+                                                    ))}
+                                                </ul>
+                                            ) : null}
+                                        </NanaApprovalCard>
+                                        {renderAttached()}
+                                    </Fragment>
+                                );
+                            }
                             const edits = meta.appliedEdits || [];
                             const suggestions = meta.suggestions || [];
                             const roundTimeline = meta.timeline || historyTimelineGroups.byMessageId.get(item.id) || [];
@@ -708,7 +783,8 @@ export function ComicDramaAgentPanel({
 
                                         {suggestions.map((suggestion, index) => {
                                             const key = `${item.id}:${index}`;
-                                            const status = suggestionStates[key];
+                                            const isConfirmed = suggestionStates[key] === "done" || persistedConfirmedSuggestionKeys.has(key);
+                                            const status = isConfirmed ? "done" : suggestionStates[key];
                                             const confirmLabel = suggestion.actionType === "exportVideo" ? "确认导出" : "确认生成";
                                             return (
                                                 <NanaApprovalCard
@@ -929,11 +1005,26 @@ function AgentInlineEventCard({
 }) {
     const config = useEffectiveConfig();
     const { message } = App.useApp();
-    const [rhythm, setRhythm] = useState(event.splitDefaults?.rhythm || "紧凑利落");
+    const recordAgentCard = useComicDramaStore((state) => state.recordAgentCard);
+    const removeAgentEvent = useComicDramaStore((state) => state.removeAgentEvent);
+    const [rhythm, setRhythm] = useState(event.splitDefaults?.rhythm || DEFAULT_NARRATIVE_RHYTHM);
     const [shotDuration, setShotDuration] = useState<ComicDramaShotDurationLevel>(event.splitDefaults?.shotDuration || "medium");
     const [shotCount, setShotCount] = useState<number | null>(event.splitDefaults?.shotCount ?? null);
     const [focus, setFocus] = useState(event.splitDefaults?.focus || "");
     const [splitModel, setSplitModel] = useState(event.splitDefaults?.model || config.textModel || "");
+    const rhythmOptions = useMemo(
+        () =>
+            filterNarrativeRhythmPresets(rhythm).map((item) => ({
+                value: item.value,
+                label: (
+                    <div className="flex items-center justify-between gap-3">
+                        <span>{item.value}</span>
+                        <span className="truncate text-[11px] text-[var(--studio-muted)]">{item.hint}</span>
+                    </div>
+                ),
+            })),
+        [rhythm],
+    );
 
     if (event.status === "running" || event.kind === "running") {
         return (
@@ -954,7 +1045,7 @@ function AgentInlineEventCard({
             }
             const payload: ComicDramaSplitDraftPayload = {
                 episodeId: event.splitDefaults?.episodeId,
-                rhythm,
+                rhythm: finalizeNarrativeRhythm(rhythm),
                 shotDuration,
                 shotCount,
                 focus,
@@ -974,7 +1065,13 @@ function AgentInlineEventCard({
                             size="small"
                             onClick={() => {
                                 event.onCancel?.();
-                                onUpdate({ status: "dismissed" });
+                                recordAgentCard({
+                                    title: event.title,
+                                    tag: event.tag,
+                                    description: event.description,
+                                    outcome: "cancelled",
+                                }, { focus: false });
+                                removeAgentEvent(event.id);
                             }}
                         >
                             {event.cancelLabel || "取消"}
@@ -989,17 +1086,17 @@ function AgentInlineEventCard({
                     <div className="grid grid-cols-2 gap-2">
                         <div>
                             <label className="mb-1 block text-[11px] text-[var(--studio-muted)]">叙事节奏</label>
-                            <Select
+                            <AutoComplete
                                 size="small"
-                                className="w-full"
+                                className="w-full!"
                                 value={rhythm}
-                                onChange={setRhythm}
-                                options={[
-                                    { value: "紧凑利落", label: "紧凑利落" },
-                                    { value: "高潮反转", label: "高潮反转" },
-                                    { value: "舒缓写意", label: "舒缓写意" },
-                                    { value: "激烈打斗", label: "激烈打斗" },
-                                ]}
+                                onChange={(next) => setRhythm(normalizeNarrativeRhythmInput(next))}
+                                placeholder="选择预设或自定义输入"
+                                allowClear
+                                suffixIcon={<ChevronDown className="size-3.5 text-[var(--studio-muted)]" />}
+                                popupMatchSelectWidth={false}
+                                styles={{ popup: { root: { minWidth: 240 } } }}
+                                options={rhythmOptions}
                             />
                         </div>
                         <div>
@@ -1069,7 +1166,20 @@ function AgentInlineEventCard({
                                 size="small"
                                 onClick={() => {
                                     event.onCancel?.();
-                                    onUpdate({ status: "dismissed" });
+                                    recordAgentCard({
+                                        title: event.title,
+                                        tag: event.tag,
+                                        description: event.description,
+                                        details: event.details,
+                                        outcome: "cancelled",
+                                        badge: event.kind === "missing" ? "已忽略" : "已取消",
+                                        action: event.missingTarget ? {
+                                            type: "navigateField",
+                                            label: event.missingActionLabel || event.confirmLabel || "去修改",
+                                            target: event.missingTarget,
+                                        } : undefined,
+                                    }, { focus: false });
+                                    removeAgentEvent(event.id);
                                 }}
                             >
                                 {event.cancelLabel}
@@ -1081,7 +1191,20 @@ function AgentInlineEventCard({
                             danger={event.danger}
                             onClick={() => {
                                 if (event.kind === "missing") {
-                                    onUpdate({ status: "done" });
+                                    recordAgentCard({
+                                        title: event.title,
+                                        tag: event.tag,
+                                        description: event.description,
+                                        details: event.details,
+                                        outcome: "done",
+                                        badge: "已处理",
+                                        action: event.missingTarget ? {
+                                            type: "navigateField",
+                                            label: event.missingActionLabel || event.confirmLabel || "去修改",
+                                            target: event.missingTarget,
+                                        } : undefined,
+                                    }, { focus: false });
+                                    removeAgentEvent(event.id);
                                 }
                                 void event.onConfirm?.();
                             }}

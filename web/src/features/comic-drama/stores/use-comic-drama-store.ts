@@ -7,9 +7,17 @@ import type { VideoCompositionTask } from "@/services/api/video-composition";
 
 import { create } from "zustand";
 import { readPromptBody } from "../lib/prompt-references";
+import {
+    buildComicDramaCardMessage,
+    buildComicDramaTextMessage,
+    mergePersistedAgentMessages,
+    type ComicDramaAgentCardRecord,
+    type ComicDramaFieldHighlightTarget,
+} from "../lib/agent-card-history";
 
 import {
     adoptComicDramaMedia,
+    appendComicDramaAgentMessage,
     bindComicDramaCanvas,
     composeComicDramaPrompt,
     composeComicDramaPrompts,
@@ -39,6 +47,7 @@ import {
 } from "@/services/api/comic-drama";
 import { updateScriptCover } from "@/services/api/script";
 import type {
+    ComicDramaAgentHistoryMessage,
     ComicDramaAsset,
     ComicDramaAssetInput,
     ComicDramaAssetVersion,
@@ -98,6 +107,10 @@ export type ComicDramaAgentEvent = {
     dedupeKey?: string;
     /** 该事件卡片挂载在哪条对话消息之后（null 表示插在对话顶部，undefined 表示尚未锚定）。 */
     afterMessageId?: string | null;
+    /** 缺项引导卡片对应的目标跳转位置，便于持久化到历史后仍可点击跳转。 */
+    missingTarget?: ComicDramaFieldHighlightTarget;
+    /** 缺项引导卡片的跳转按钮文案。 */
+    missingActionLabel?: string;
 };
 
 type ComicDramaState = {
@@ -113,6 +126,10 @@ type ComicDramaState = {
     fieldHighlight: ComicDramaFieldHighlight | null;
     /** Nana助手对话流内的待确认卡片、缺项提示与运行状态。 */
     agentEvents: ComicDramaAgentEvent[];
+    /** 当前项目的 Nana助手历史消息（包含持久化卡片记录）。 */
+    agentHistoryMessages: ComicDramaAgentHistoryMessage[];
+    /** 尚未落库确认的本地乐观消息，用于与并发 history 拉取合并去重。 */
+    inFlightAgentMessages: Array<{ projectId: string; message: ComicDramaAgentHistoryMessage }>;
     /** 每次新增 Agent 内联事件时递增，驱动工作台自动展开右侧 Nana助手。 */
     agentFocusNonce: number;
     selectedShotId: string | null;
@@ -150,6 +167,16 @@ type ComicDramaState = {
     removeAgentEvent: (id: string) => void;
     /** 清空 Agent 对话流内的临时交互卡片。 */
     clearAgentEvents: () => void;
+    /** 用服务端历史消息更新当前项目会话，并与在途本地消息合并去重。 */
+    setAgentHistoryMessages: (projectId: string, serverMessages: ComicDramaAgentHistoryMessage[]) => void;
+    /** 向当前对话流追加一条本地消息（如流式发送与回复完成后立即回显）。 */
+    appendLocalAgentMessage: (message: ComicDramaAgentHistoryMessage) => void;
+    /** 清空当前项目的会话历史与临时卡片（重置会话时调用）。 */
+    clearAgentHistory: () => void;
+    /** 追加并持久化一条交互卡片到当前项目 Nana助手对话历史。 */
+    recordAgentCard: (card: ComicDramaAgentCardRecord, options?: { focus?: boolean; text?: string }) => void;
+    /** 追加并持久化一条文本/时间线记录到当前项目 Nana助手对话历史。 */
+    recordAgentTextMessage: (role: "user" | "assistant", text: string, metaObject?: Record<string, unknown>) => void;
     setSelectedShotId: (id: string | null) => void;
     setSelectedAssetId: (id: string | null) => void;
     /** 跳转到资产库并定位到指定资产版本所属的资产卡片。 */
@@ -268,6 +295,8 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
     activeDrawer: null,
     fieldHighlight: null,
     agentEvents: [],
+    agentHistoryMessages: [],
+    inFlightAgentMessages: [],
     agentFocusNonce: 0,
     selectedShotId: null,
     selectedAssetId: null,
@@ -301,6 +330,8 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
                 focusAssetVersionId: null,
                 pendingGeneration: null,
                 agentEvents: [],
+                agentHistoryMessages: [],
+                inFlightAgentMessages: [],
                 episodeExports: {},
                 episodeExportRequest: null,
             } : {}),
@@ -379,6 +410,66 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
         agentEvents: state.agentEvents.filter((item) => item.id !== id),
     })),
     clearAgentEvents: () => set({ agentEvents: [] }),
+    setAgentHistoryMessages: (projectId, serverMessages) => set((state) => {
+        if (state.workspace?.projectId !== projectId) return state;
+        const pendingForProject = state.inFlightAgentMessages
+            .filter((entry) => entry.projectId === projectId)
+            .map((entry) => entry.message);
+        return {
+            agentHistoryMessages: mergePersistedAgentMessages(serverMessages, pendingForProject),
+        };
+    }),
+    appendLocalAgentMessage: (message) => set((state) => ({
+        agentHistoryMessages: [...state.agentHistoryMessages, message],
+    })),
+    clearAgentHistory: () => set({
+        agentEvents: [],
+        agentHistoryMessages: [],
+        inFlightAgentMessages: [],
+    }),
+    recordAgentCard: (card, options) => {
+        const projectId = get().workspace?.projectId;
+        if (!projectId) return;
+        const { message } = buildComicDramaCardMessage(card, { text: options?.text });
+        set((state) => ({
+            agentHistoryMessages: [...state.agentHistoryMessages, message],
+            inFlightAgentMessages: [...state.inFlightAgentMessages, { projectId, message }],
+            ...(options?.focus === false ? {} : { agentFocusNonce: state.agentFocusNonce + 1 }),
+        }));
+        void appendComicDramaAgentMessage({
+            projectId,
+            role: "assistant",
+            text: message.text,
+            meta: message.meta ?? undefined,
+        })
+            .catch(() => undefined)
+            .finally(() => {
+                set((state) => ({
+                    inFlightAgentMessages: state.inFlightAgentMessages.filter((entry) => entry.message.id !== message.id),
+                }));
+            });
+    },
+    recordAgentTextMessage: (role, text, metaObject) => {
+        const projectId = get().workspace?.projectId;
+        if (!projectId) return;
+        const { message } = buildComicDramaTextMessage(role, text, metaObject);
+        set((state) => ({
+            agentHistoryMessages: [...state.agentHistoryMessages, message],
+            inFlightAgentMessages: [...state.inFlightAgentMessages, { projectId, message }],
+        }));
+        void appendComicDramaAgentMessage({
+            projectId,
+            role,
+            text: message.text,
+            meta: message.meta ?? undefined,
+        })
+            .catch(() => undefined)
+            .finally(() => {
+                set((state) => ({
+                    inFlightAgentMessages: state.inFlightAgentMessages.filter((entry) => entry.message.id !== message.id),
+                }));
+            });
+    },
     setSelectedShotId: (selectedShotId) => set({ selectedShotId }),
     setSelectedAssetId: (selectedAssetId) => set({ selectedAssetId }),
     focusAssetVersion: (focusAssetVersionId) => set({ focusAssetVersionId, ...(focusAssetVersionId ? { activeDrawer: "assets" } : {}) }),
@@ -766,6 +857,8 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
             activeDrawer: null,
             fieldHighlight: null,
             agentEvents: [],
+            agentHistoryMessages: [],
+            inFlightAgentMessages: [],
             agentFocusNonce: 0,
             selectedShotId: null,
             selectedAssetId: null,

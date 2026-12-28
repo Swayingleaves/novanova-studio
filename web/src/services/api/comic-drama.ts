@@ -348,6 +348,16 @@ export function cancelComicDramaAgentChat(projectId: string, sessionId: string) 
     return serverPost<void>(`${COMIC_DRAMA_PATH}/agent/cancelChat`, { projectId, sessionId });
 }
 
+/** 追加一条前端产生的漫剧制片助手对话记录（如确认卡片、缺项引导、任务结果）。 */
+export function appendComicDramaAgentMessage(input: {
+    projectId: string;
+    role: "user" | "assistant";
+    text: string;
+    meta?: string;
+}) {
+    return serverPost<void>(`${COMIC_DRAMA_PATH}/agent/appendMessage`, input);
+}
+
 /** 重置当前项目的制片助手会话。 */
 export function resetComicDramaAgentSession(projectId: string) {
     return serverPost<ComicDramaAgentHistoryResponse>(`${COMIC_DRAMA_PATH}/agent/resetSession`, { projectId });

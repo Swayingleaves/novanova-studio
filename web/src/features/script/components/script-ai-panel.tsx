@@ -538,6 +538,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const streamingRunningRef = useRef(false);
     const sessionIdRef = useRef("");
     const syncSessionHistoryRef = useRef<(targetProjectId: string, initialLoad: boolean) => Promise<void>>(async () => undefined);
+    const pushRecordRef = useRef<(role: "user" | "assistant", text: string, metaObject?: Record<string, unknown>) => void>(() => undefined);
     const trailingHistoryTimelineRef = useRef<AgentTimelineItem[]>([]);
     const resumingHistoryTurnRef = useRef(false);
     const {
@@ -627,20 +628,11 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             turnDraftIdsRef.current = [];
             resumingHistoryTurnRef.current = false;
             setHistoryTimeline((prev) => stripTrailingTimeline(prev));
-            setMessages((prev) => [
-                ...prev,
-                {
-                    id: `local_cancel_${Date.now()}`,
-                    role: "assistant",
-                    text: stoppedMsg || "已停止生成。",
-                    meta: JSON.stringify({
-                        kind: "scriptAgent",
-                        timeline: mergedTimeline,
-                        ...(turnDraftIds.length ? { draftIds: turnDraftIds } : {}),
-                    }),
-                    createdAt: new Date().toISOString(),
-                },
-            ]);
+            pushRecordRef.current("assistant", stoppedMsg || "已停止生成。", {
+                kind: "scriptAgent",
+                timeline: mergedTimeline,
+                ...(turnDraftIds.length ? { draftIds: turnDraftIds } : {}),
+            });
         },
         onError: (err, timeline) => {
             isActiveTurnAttachedRef.current = false;
@@ -653,7 +645,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             if (preservedQuestions.length > 0) {
                 setHistoryTimeline((prev) => mergeTimelineItems(prev, preservedQuestions));
             }
-            message.error(err || `${assistantName}执行失败`);
+            const errorText = err || `${assistantName}执行失败`;
+            pushRecordRef.current("assistant", `执行失败：${errorText}`, { kind: "scriptAgent" });
+            message.error(errorText);
         },
     });
     streamingRunningRef.current = streamingRunning;
@@ -1273,6 +1267,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         setMessages((prev) => [...prev, { id, role, text, meta, createdAt: new Date().toISOString() }]);
         void appendScriptAgentMessage({ projectId: project.id, role, text, meta }).catch(() => undefined);
     };
+    pushRecordRef.current = pushRecord;
 
     /** 把已处理（确认或取消）的审批卡片留在对话历史中。 */
     const recordApprovalCard = (card: ApprovalCardRecord, outcome: "confirmed" | "cancelled") => {

@@ -49,6 +49,8 @@ import { readVideoGenerationConstraintIssue } from "@/features/generation/lib/vi
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { useMediaAutoRefresh } from "../hooks/use-media-auto-refresh";
 import { usePendingImpactTargets } from "../hooks/use-pending-impact-targets";
+import { formatCardErrorMessage, formatSplitConfigDetails } from "../lib/agent-card-history";
+import { DEFAULT_NARRATIVE_RHYTHM } from "../lib/narrative-rhythm";
 import { useComicDramaStore, type ComicDramaSplitDraftPayload } from "../stores/use-comic-drama-store";
 import { useVideoExportSettingsStore } from "../stores/use-video-export-settings-store";
 import {
@@ -161,8 +163,8 @@ export function UnifiedStudioStage({
     const fieldHighlight = useComicDramaStore((state) => state.fieldHighlight);
     const agentFocusNonce = useComicDramaStore((state) => state.agentFocusNonce);
     const pushAgentEvent = useComicDramaStore((state) => state.pushAgentEvent);
-    const updateAgentEvent = useComicDramaStore((state) => state.updateAgentEvent);
     const removeAgentEvent = useComicDramaStore((state) => state.removeAgentEvent);
+    const recordAgentCard = useComicDramaStore((state) => state.recordAgentCard);
     const episodeExportRequest = useComicDramaStore((state) => state.episodeExportRequest);
     const clearEpisodeExportRequest = useComicDramaStore((state) => state.clearEpisodeExportRequest);
     const { handleGenerationError } = useComicDramaErrorGuide();
@@ -455,7 +457,7 @@ export function UnifiedStudioStage({
     const activeShotIndex = activeShot ? episodeShots.findIndex((shot) => shot.id === activeShot.id) : -1;
     const pendingDraft = workspace.shotDrafts.find((draft) => draft.status === "pending") || null;
 
-    const openSplitModal = () => {
+    const openSplitModal = (suggestionKey?: string) => {
         if (!workspace.settings.visualStyle?.trim()) {
             handleGenerationError("视觉风格不能为空");
             return;
@@ -463,16 +465,18 @@ export function UnifiedStudioStage({
         const targetEpisodeId = episodeId !== "all" ? episodeId : workspace.scriptProject.episodes[0]?.id;
         const targetEp = workspace.scriptProject.episodes.find((item) => item.id === targetEpisodeId);
         const targetEpLabel = targetEp ? `第${targetEp.episodeNumber}集《${targetEp.title || "未命名"}》` : "当前分集";
+        const cardTitle = `待确认 · AI 拆分镜头（${targetEpLabel}）`;
+        const cardDescription = "将基于当前分集剧本正文自动拆分为连续镜头草稿，确认参数后开始拆分；生成后可在左右对比弹窗中审阅生效。";
         const eventId = pushAgentEvent({
             kind: "splitConfig",
             status: "pending",
-            title: `待确认 · AI 拆分镜头（${targetEpLabel}）`,
-            description: "将基于当前分集剧本正文自动拆分为连续镜头草稿，确认参数后开始拆分；生成后可在左右对比弹窗中审阅生效。",
+            title: cardTitle,
+            description: cardDescription,
             confirmLabel: "确认拆镜头",
             cancelLabel: "取消",
             splitDefaults: {
                 episodeId: targetEpisodeId,
-                rhythm: "紧凑利落",
+                rhythm: DEFAULT_NARRATIVE_RHYTHM,
                 shotDuration: "medium",
                 shotCount: null,
                 focus: "",
@@ -483,13 +487,29 @@ export function UnifiedStudioStage({
                     message.warning("请先选择拆镜头使用的文本模型");
                     return;
                 }
+                const modelDisplay = modelOptionName(payload.model);
+                recordAgentCard({
+                    title: cardTitle,
+                    tag: modelDisplay,
+                    description: cardDescription,
+                    details: formatSplitConfigDetails(payload, modelDisplay),
+                    outcome: "confirmed",
+                    suggestionKey,
+                });
+                removeAgentEvent(eventId);
                 if (!useComicDramaStore.getState().workspace?.settings.visualStyle?.trim()) {
-                    removeAgentEvent(eventId);
+                    recordAgentCard({
+                        title: `AI 拆分镜头失败 · ${targetEpLabel}`,
+                        tag: modelDisplay,
+                        description: "视觉风格不能为空",
+                        outcome: "error",
+                    }, { focus: false });
                     handleGenerationError("视觉风格不能为空");
                     return;
                 }
                 setSplitting(true);
-                updateAgentEvent(eventId, {
+                const runningEventId = pushAgentEvent({
+                    kind: "info",
                     status: "running",
                     title: `正在拆分镜头 · ${targetEpLabel}`,
                     description: "正在解析分集剧本、规划镜号与景别调度，请稍候…",
@@ -506,21 +526,25 @@ export function UnifiedStudioStage({
                     const count = Array.isArray(draft.draftData?.shots) ? draft.draftData.shots.length : 0;
                     const charged = creditAmount(draft.chargedCredits ?? 0);
                     const costTag = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分` : undefined;
-                    updateAgentEvent(eventId, {
-                        kind: "info",
-                        status: "done",
-                        tag: costTag,
+                    removeAgentEvent(runningEventId);
+                    recordAgentCard({
                         title: `镜头拆分草稿已生成（共 ${count} 镜）`,
+                        tag: costTag,
                         description: charged.greaterThan(0)
                             ? `本次消耗 ${creditText(charged)} 积分，请在左右对比审核弹窗中检查并微调草稿，确认后写入正式分镜清单。`
                             : "请在左右对比审核弹窗中检查并微调草稿，确认后写入正式分镜清单。",
-                        confirmLabel: "审核并左右对比",
-                        cancelLabel: undefined,
-                        onConfirm: () => setDraftReviewOpen(true),
+                        outcome: "done",
+                        action: { type: "openDraftReview", label: "审核并左右对比" },
                     });
                     setDraftReviewOpen(true);
                 } catch (error) {
-                    removeAgentEvent(eventId);
+                    removeAgentEvent(runningEventId);
+                    recordAgentCard({
+                        title: `AI 拆分镜头失败 · ${targetEpLabel}`,
+                        tag: modelDisplay,
+                        description: formatCardErrorMessage(error, "AI 拆镜头失败"),
+                        outcome: "error",
+                    }, { focus: false });
                     handleGenerationError(error, { fallbackMessage: "AI 拆镜头失败" });
                 } finally {
                     setSplitting(false);
@@ -698,26 +722,41 @@ export function UnifiedStudioStage({
         const hasExistingPrompt = adoptedPrompts.has(shot.id);
         const actionVerb = hasExistingPrompt ? "重写" : "生成";
         const modelDisplay = modelOptionName(promptModel);
+        const cardTitle = `待确认 · AI ${actionVerb}镜头 #${shot.shotNumber} 最终提示词`;
+        const cardDescription = `使用文本模型「${modelDisplay}」（${promptBillingRate}），按实际消耗 Token 实时结算。确认后将按导演脚本流生成并自动采用；也可直接在下方输入修改要求交由${assistantName}处理。`;
         setSelectedShotId(shot.id);
         setMentionedShotIds((prev) => (prev.includes(shot.id) ? prev : [...prev, shot.id]));
         const eventId = pushAgentEvent({
             dedupeKey: `composePrompt:${shot.id}`,
             kind: "approval",
             status: "pending",
-            title: `待确认 · AI ${actionVerb}镜头 #${shot.shotNumber} 最终提示词`,
+            title: cardTitle,
             tag: modelDisplay,
-            description: `使用文本模型「${modelDisplay}」（${promptBillingRate}），按实际消耗 Token 实时结算。确认后将按导演脚本流生成并自动采用；也可直接在下方输入修改要求交由${assistantName}处理。`,
+            description: cardDescription,
             confirmLabel: hasExistingPrompt ? "确认重写" : "确认生成",
             cancelLabel: "取消",
             onConfirm: async () => {
+                recordAgentCard({
+                    title: cardTitle,
+                    tag: modelDisplay,
+                    description: cardDescription,
+                    outcome: "confirmed",
+                });
+                removeAgentEvent(eventId);
                 const latestWorkspace = useComicDramaStore.getState().workspace;
                 if (!latestWorkspace?.settings.visualStyle?.trim()) {
-                    removeAgentEvent(eventId);
+                    recordAgentCard({
+                        title: `镜头 #${shot.shotNumber} 最终提示词${actionVerb}失败`,
+                        tag: modelDisplay,
+                        description: "视觉风格不能为空",
+                        outcome: "error",
+                    }, { focus: false });
                     handleGenerationError("视觉风格不能为空");
                     return;
                 }
                 setComposingShotId(shot.id);
-                updateAgentEvent(eventId, {
+                const runningEventId = pushAgentEvent({
+                    kind: "info",
                     status: "running",
                     title: `正在${actionVerb}镜头 #${shot.shotNumber} 最终提示词`,
                     description: `正在使用模型「${modelDisplay}」按导演脚本流生成并自动采用，请稍候…`,
@@ -725,8 +764,15 @@ export function UnifiedStudioStage({
                 try {
                     const res = await composePromptsBatch(latestWorkspace.projectId, [shot.id], promptModel);
                     if (res.succeededShotIds.length === 0) {
-                        removeAgentEvent(eventId);
-                        handleGenerationError(res.failureMessage || "生成最终提示词失败", {
+                        const errMsg = res.failureMessage || "生成最终提示词失败";
+                        removeAgentEvent(runningEventId);
+                        recordAgentCard({
+                            title: `镜头 #${shot.shotNumber} 最终提示词${actionVerb}失败`,
+                            tag: modelDisplay,
+                            description: errMsg,
+                            outcome: "error",
+                        }, { focus: false });
+                        handleGenerationError(errMsg, {
                             fallbackMessage: "生成最终提示词失败",
                             shotId: shot.id,
                         });
@@ -748,20 +794,24 @@ export function UnifiedStudioStage({
                     const costDesc = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分${tokenSuffix}` : `免费${tokenSuffix}`;
                     const versionSuffix = latestAdopted ? ` (v${latestAdopted.versionNumber})` : "";
                     setMentionedShotIds((prev) => (prev.includes(shot.id) ? prev : [...prev, shot.id]));
-                    updateAgentEvent(eventId, {
-                        kind: "info",
-                        status: "done",
-                        tag: costTag,
+                    removeAgentEvent(runningEventId);
+                    recordAgentCard({
                         title: `已完成镜头 #${shot.shotNumber} 最终提示词${actionVerb}${versionSuffix}`,
+                        tag: costTag,
                         description: `已自动采用为最新版本，文本模型「${modelDisplay}」本次${costDesc}。已关联 @#${shot.shotNumber}，可直接继续对话微调或点击查看全文。`,
                         details: previewLines.length > 0 ? previewLines : undefined,
-                        confirmLabel: "查看完整提示词",
-                        cancelLabel: undefined,
-                        onConfirm: () => setPreviewPromptShotId(shot.id),
+                        outcome: "done",
+                        action: { type: "previewPrompt", shotId: shot.id, label: "查看完整提示词" },
                     });
                     message.success(`镜头 #${shot.shotNumber} 最终提示词已${actionVerb}并采用${versionSuffix}`);
                 } catch (error) {
-                    removeAgentEvent(eventId);
+                    removeAgentEvent(runningEventId);
+                    recordAgentCard({
+                        title: `镜头 #${shot.shotNumber} 最终提示词${actionVerb}失败`,
+                        tag: modelDisplay,
+                        description: formatCardErrorMessage(error, "生成最终提示词失败"),
+                        outcome: "error",
+                    }, { focus: false });
                     handleGenerationError(error, { fallbackMessage: "生成最终提示词失败", shotId: shot.id });
                 } finally {
                     setComposingShotId(null);
@@ -772,59 +822,61 @@ export function UnifiedStudioStage({
 
     const executeBatchComposePrompts = async (
         targets: string[],
-        options?: { showAgentCard?: boolean; rethrowOnError?: boolean; existingEventId?: string },
+        options?: { showAgentCard?: boolean; rethrowOnError?: boolean; suggestionKey?: string },
     ): Promise<boolean> => {
-        const showAgentCard = Boolean(options?.showAgentCard || options?.existingEventId);
-        const eventId = options?.existingEventId
-            ? (() => {
-                updateAgentEvent(options.existingEventId, {
-                    status: "running",
-                    title: `正在合成 ${targets.length} 个镜头的最终提示词`,
-                    description: `使用模型「${modelOptionName(promptModel)}」，按实际消耗 Token 实时结算…`,
-                });
-                return options.existingEventId;
-            })()
-            : showAgentCard
-                ? pushAgentEvent({
-                    kind: "info",
-                    status: "running",
-                    title: `正在合成 ${targets.length} 个镜头的最终提示词`,
-                    description: `使用模型「${modelOptionName(promptModel)}」，按实际消耗 Token 实时结算…`,
-                })
-                : "";
+        const showAgentCard = Boolean(options?.showAgentCard);
+        const modelDisplay = modelOptionName(promptModel);
+        const runningEventId = showAgentCard
+            ? pushAgentEvent({
+                kind: "info",
+                status: "running",
+                title: `正在合成 ${targets.length} 个镜头的最终提示词`,
+                description: `使用模型「${modelDisplay}」，按实际消耗 Token 实时结算…`,
+            })
+            : "";
         setBatchComposing(true);
         let handledError = false;
         try {
             const res = await composePromptsBatch(workspace.projectId, targets, promptModel);
             if (res.succeededShotIds.length === 0 && res.failureMessage) {
                 handledError = true;
-                if (eventId) removeAgentEvent(eventId);
+                if (runningEventId) removeAgentEvent(runningEventId);
+                recordAgentCard({
+                    title: "批量合成提示词失败",
+                    tag: modelDisplay,
+                    description: res.failureMessage,
+                    outcome: "error",
+                }, { focus: false });
                 handleGenerationError(res.failureMessage, { fallbackMessage: "批量合成提示词失败", shotId: targets[0] });
                 if (options?.rethrowOnError) throw new Error(res.failureMessage);
                 return false;
             }
-            if (eventId) {
+            if (runningEventId) {
                 const charged = creditAmount(res.tokenUsage?.consumedCredits ?? res.chargedCredits ?? 0);
                 const totalTokens = res.tokenUsage?.totalTokens || 0;
                 const costTag = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分` : "免费";
                 const tokenSuffix = totalTokens > 0 ? `（${formatTokenCount(totalTokens)} tokens）` : "";
                 const costDesc = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分${tokenSuffix}` : `免费${tokenSuffix}`;
-                updateAgentEvent(eventId, {
-                    kind: "info",
-                    status: "done",
-                    tag: costTag,
+                removeAgentEvent(runningEventId);
+                recordAgentCard({
                     title: `已完成 ${res.succeededShotIds.length} 个镜头提示词合成`,
-                    description: `已采用最新版本提示词，文本模型「${modelOptionName(promptModel)}」本次${costDesc}。`,
-                    confirmLabel: undefined,
-                    cancelLabel: undefined,
-                    onConfirm: undefined,
+                    tag: costTag,
+                    description: `已采用最新版本提示词，文本模型「${modelDisplay}」本次${costDesc}。`,
+                    outcome: "done",
+                    suggestionKey: options?.suggestionKey,
                 });
             }
             message.success(`已为 ${res.succeededShotIds.length} 个镜头合成并采用最终提示词`);
             return true;
         } catch (error) {
-            if (eventId) removeAgentEvent(eventId);
+            if (runningEventId) removeAgentEvent(runningEventId);
             if (!handledError) {
+                recordAgentCard({
+                    title: "批量合成提示词失败",
+                    tag: modelDisplay,
+                    description: formatCardErrorMessage(error, "批量合成提示词失败"),
+                    outcome: "error",
+                }, { focus: false });
                 handleGenerationError(error, { fallbackMessage: "批量合成提示词失败", shotId: targets[0] });
             }
             if (options?.rethrowOnError) throw error;
@@ -851,17 +903,26 @@ export function UnifiedStudioStage({
             return;
         }
         const modelDisplay = modelOptionName(promptModel);
+        const cardTitle = `待确认 · 批量合成 ${targets.length} 个镜头提示词`;
+        const cardDescription = `使用文本模型「${modelDisplay}」（${promptBillingRate}），按实际消耗 Token 实时结算。确认后将并行生成并采用最新版本；也可直接向${assistantName}说明特定镜头要求。`;
         const eventId = pushAgentEvent({
             dedupeKey: `composePromptsBatch:${episodeId}`,
             kind: "approval",
             status: "pending",
-            title: `待确认 · 批量合成 ${targets.length} 个镜头提示词`,
+            title: cardTitle,
             tag: modelDisplay,
-            description: `使用文本模型「${modelDisplay}」（${promptBillingRate}），按实际消耗 Token 实时结算。确认后将并行生成并采用最新版本；也可直接向${assistantName}说明特定镜头要求。`,
+            description: cardDescription,
             confirmLabel: "确认生成",
             cancelLabel: "取消",
             onConfirm: async () => {
-                await executeBatchComposePrompts(targets, { showAgentCard: true, existingEventId: eventId });
+                recordAgentCard({
+                    title: cardTitle,
+                    tag: modelDisplay,
+                    description: cardDescription,
+                    outcome: "confirmed",
+                });
+                removeAgentEvent(eventId);
+                await executeBatchComposePrompts(targets, { showAgentCard: true });
             },
         });
     };
@@ -910,7 +971,7 @@ export function UnifiedStudioStage({
     };
 
     // 响应 AI 制片助手建议卡片：在对话内确认后直接进入预扣费与生成扣费流程，不再弹出二次预算确认窗
-    const handleAgentSuggestion = async (suggestion: ComicDramaAgentActionSuggestion): Promise<boolean> => {
+    const handleAgentSuggestion = async (suggestion: ComicDramaAgentActionSuggestion, suggestionKey: string): Promise<boolean> => {
         switch (suggestion.actionType) {
             case "oneClickEpisode": {
                 const needsSplit = episodeShots.length === 0;
@@ -985,28 +1046,35 @@ export function UnifiedStudioStage({
                         imageModel,
                         videoModel,
                         shotDuration: "medium",
-                        rhythm: "紧凑利落",
+                        rhythm: DEFAULT_NARRATIVE_RHYTHM,
                         videoSize,
                         videoResolution,
                         confirmed: true,
                     });
                     onPipelineStarted?.(pipeline);
                     void refreshCreditWallets().catch(() => undefined);
-                    updateAgentEvent(eventId, {
-                        status: "done",
+                    removeAgentEvent(eventId);
+                    recordAgentCard({
                         title: "一键出集流水线已启动",
                         description: "任务已进入后台队列并按阶段预扣与结算积分，可在顶部进度条查看实时状态。",
+                        outcome: "done",
+                        suggestionKey,
                     });
                     message.success("单集一键出集流水线已启动");
                     return true;
                 } catch (error) {
                     removeAgentEvent(eventId);
+                    recordAgentCard({
+                        title: "启动一键出集失败",
+                        description: formatCardErrorMessage(error, "启动一键出集失败"),
+                        outcome: "error",
+                    }, { focus: false });
                     handleGenerationError(error, { fallbackMessage: "启动一键出集失败" });
                     return false;
                 }
             }
             case "splitEpisode":
-                openSplitModal();
+                openSplitModal(suggestionKey);
                 return true;
             case "generateAssets": {
                 if (!workspace.settings.visualStyle?.trim()) {
@@ -1066,16 +1134,24 @@ export function UnifiedStudioStage({
                     const charged = creditAmount(result.chargedCredits ?? 0);
                     const costTag = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分` : "免费";
                     const costText = charged.greaterThan(0) ? `本次预扣 ${creditText(charged)} 积分` : "本次免费";
-                    updateAgentEvent(eventId, {
-                        status: "done",
-                        tag: costTag,
+                    removeAgentEvent(eventId);
+                    recordAgentCard({
                         title: `已提交 ${result.taskCount} 个资产图生成任务`,
+                        tag: costTag,
                         description: `模型：${modelOptionName(model)}，${costText}并进入后台生成队列（生成失败自动退还）。`,
+                        outcome: "done",
+                        suggestionKey,
                     });
                     message.success(`${translate("comicDrama.createdCountAssetImageTasksCheckProgressInTheMedia", { value0: result.taskCount })}（${costText}）`);
                     return true;
                 } catch (error) {
                     removeAgentEvent(eventId);
+                    recordAgentCard({
+                        title: "提交资产图生成任务失败",
+                        tag: modelOptionName(model),
+                        description: formatCardErrorMessage(error, "提交资产图生成任务失败"),
+                        outcome: "error",
+                    }, { focus: false });
                     handleGenerationError(error);
                     return false;
                 }
@@ -1100,7 +1176,7 @@ export function UnifiedStudioStage({
                     message.info("当前分集所有镜头均已具备最终提示词");
                     return true;
                 }
-                return await executeBatchComposePrompts(targets, { showAgentCard: true });
+                return await executeBatchComposePrompts(targets, { showAgentCard: true, suggestionKey });
             }
             case "generateVideos": {
                 const rawTargets = suggestion.shotIds.length > 0
@@ -1179,11 +1255,13 @@ export function UnifiedStudioStage({
                     const charged = creditAmount(res.chargedCredits ?? 0);
                     const costTag = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分` : "免费";
                     const costText = charged.greaterThan(0) ? `本次预扣 ${creditText(charged)} 积分` : "本次免费";
-                    updateAgentEvent(eventId, {
-                        status: "done",
-                        tag: costTag,
+                    removeAgentEvent(eventId);
+                    recordAgentCard({
                         title: `已提交 ${res.taskCount} 个镜头视频生成任务`,
+                        tag: costTag,
                         description: `模型：${modelOptionName(model)}，${costText}并进入后台生成队列（生成失败自动退还）。`,
+                        outcome: "done",
+                        suggestionKey,
                     });
                     message.success(
                         `${isBatch
@@ -1193,12 +1271,28 @@ export function UnifiedStudioStage({
                     return true;
                 } catch (error) {
                     removeAgentEvent(eventId);
+                    recordAgentCard({
+                        title: "提交镜头视频生成任务失败",
+                        tag: modelOptionName(model),
+                        description: formatCardErrorMessage(error, "提交镜头视频生成任务失败"),
+                        outcome: "error",
+                    }, { focus: false });
                     handleGenerationError(error, { shotId: targetIds[0] });
                     return false;
                 }
             }
-            case "exportVideo":
-                return await handleExportCurrentEpisode();
+            case "exportVideo": {
+                const ok = await handleExportCurrentEpisode();
+                if (ok) {
+                    recordAgentCard({
+                        title: "已启动当前分集成片导出",
+                        description: "已切换至成片预览并开始合成当前分集视频。",
+                        outcome: "done",
+                        suggestionKey,
+                    });
+                }
+                return ok;
+            }
             default:
                 return true;
         }
@@ -1551,7 +1645,7 @@ export function UnifiedStudioStage({
                                     <span className="hidden text-xs text-[var(--studio-muted)] tabular-nums sm:inline">
                                         {episodeShots.length} 镜 · 约 {stats.totalDuration.toFixed(1)}s
                                     </span>
-                                    <Button size="small" icon={<Sparkles className="size-3.5" />} onClick={openSplitModal}>
+                                    <Button size="small" icon={<Sparkles className="size-3.5" />} onClick={() => openSplitModal()}>
                                         AI 拆镜头
                                     </Button>
                                     {episodeShots.length > 0 && stats.missingPrompt > 0 ? (
@@ -1624,7 +1718,7 @@ export function UnifiedStudioStage({
                                             <Button type="primary" icon={<Sparkles className="size-4" />} onClick={onOpenOneClick}>
                                                 一键出集
                                             </Button>
-                                            <Button icon={<Clapperboard className="size-4" />} onClick={openSplitModal}>
+                                            <Button icon={<Clapperboard className="size-4" />} onClick={() => openSplitModal()}>
                                                 先仅 AI 拆镜头
                                             </Button>
                                             <Button icon={<Plus className="size-4" />} onClick={() => void handleAddManualShot()}>
@@ -2223,6 +2317,8 @@ export function UnifiedStudioStage({
                                     if (activeShot) handleMentionShot(activeShot.id);
                                 }}
                                 onExecuteSuggestion={handleAgentSuggestion}
+                                onOpenDraftReview={() => setDraftReviewOpen(true)}
+                                onPreviewPromptShot={(shotId) => setPreviewPromptShotId(shotId)}
                             />
                         ) : (
                             <div className="min-h-0 flex-1 overflow-y-auto">

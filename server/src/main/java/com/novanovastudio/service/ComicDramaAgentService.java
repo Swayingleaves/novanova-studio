@@ -165,6 +165,21 @@ public class ComicDramaAgentService {
     }
 
     /**
+     * 向当前漫剧项目的制片助手会话追加一条前端产生的对话记录，保证刷新后仍能还原完整交互。
+     *
+     * @param request 追加消息请求，包含项目ID、角色、展示文本与卡片元数据JSON
+     * @return 完成信号
+     */
+    public Mono<Void> appendMessage(ComicDramaDtos.AppendAgentMessageRequest request) {
+        String messageId = UUID.randomUUID().toString();
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> ensureSessionId(userId, request.projectId()))
+                .flatMap(sessionId -> "user".equals(request.role())
+                        ? sessionService.appendUserMessage(sessionId, messageId, request.text().trim())
+                        : sessionService.appendAssistantMessage(sessionId, messageId, request.text().trim(), request.meta()));
+    }
+
+    /**
      * 重置当前项目的制片助手会话，开启全新对话上下文。
      *
      * @param projectId 项目ID

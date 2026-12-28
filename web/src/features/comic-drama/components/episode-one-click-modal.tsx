@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, App, Button, Checkbox, Modal, Radio, Select, Spin } from "antd";
+import { Alert, App, AutoComplete, Button, Checkbox, Modal, Radio, Select, Spin } from "antd";
 import { ChevronDown, ChevronRight, Coins, Sparkles } from "lucide-react";
 
 import { sizeFromAspectRatio } from "@/features/generation/components/video-settings-panel";
@@ -16,6 +16,12 @@ import {
 import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
+import {
+    DEFAULT_NARRATIVE_RHYTHM,
+    filterNarrativeRhythmPresets,
+    finalizeNarrativeRhythm,
+    normalizeNarrativeRhythmInput,
+} from "../lib/narrative-rhythm";
 import {
     loadAssetImageLastUsedSettings,
     loadShotGenerationLastUsedSettings,
@@ -63,8 +69,21 @@ export function EpisodeOneClickModal({
     const [imageModel, setImageModel] = useState("");
     const [videoModel, setVideoModel] = useState("");
     const [shotDuration, setShotDuration] = useState<ComicDramaShotDurationLevel>("medium");
-    const [rhythm, setRhythm] = useState("紧凑利落");
+    const [rhythm, setRhythm] = useState(DEFAULT_NARRATIVE_RHYTHM);
     const [videoResolution, setVideoResolution] = useState("720p");
+    const rhythmOptions = useMemo(
+        () =>
+            filterNarrativeRhythmPresets(rhythm).map((item) => ({
+                value: item.value,
+                label: (
+                    <div className="flex items-center justify-between gap-3">
+                        <span>{item.value}</span>
+                        <span className="truncate text-[11px] text-[var(--studio-muted)]">{item.hint}</span>
+                    </div>
+                ),
+            })),
+        [rhythm],
+    );
 
     const [assetCredits, setAssetCredits] = useState<string | null>(null);
     const [videoCredits, setVideoCredits] = useState<string | null>(null);
@@ -236,7 +255,7 @@ export function EpisodeOneClickModal({
                 imageModel,
                 videoModel,
                 shotDuration,
-                rhythm,
+                rhythm: finalizeNarrativeRhythm(rhythm),
                 videoSize,
                 videoResolution,
                 confirmed: true,
@@ -444,16 +463,16 @@ export function EpisodeOneClickModal({
                             <div className="grid grid-cols-3 gap-3">
                                 <div>
                                     <label className="mb-1 block text-xs text-[var(--studio-muted)]">叙事节奏</label>
-                                    <Select
-                                        className="w-full"
+                                    <AutoComplete
+                                        className="w-full!"
                                         value={rhythm}
-                                        onChange={setRhythm}
-                                        options={[
-                                            { value: "紧凑利落", label: "紧凑利落" },
-                                            { value: "高潮反转", label: "高潮反转" },
-                                            { value: "舒缓写意", label: "舒缓写意" },
-                                            { value: "激烈打斗", label: "激烈打斗" },
-                                        ]}
+                                        onChange={(next) => setRhythm(normalizeNarrativeRhythmInput(next))}
+                                        placeholder="选择预设或自定义输入"
+                                        allowClear
+                                        suffixIcon={<ChevronDown className="size-3.5 text-[var(--studio-muted)]" />}
+                                        popupMatchSelectWidth={false}
+                                        styles={{ popup: { root: { minWidth: 240 } } }}
+                                        options={rhythmOptions}
                                     />
                                 </div>
                                 <div>

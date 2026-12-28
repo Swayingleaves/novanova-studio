@@ -488,6 +488,13 @@ public class ComicDramaController {
         return execute("取消漫剧制片助手对话", httpRequest, request, agentService.cancelChat(request));
     }
 
+    /** 向漫剧制片助手会话追加一条前端产生的对话记录（如确认卡片、缺项引导、任务结果）。 */
+    @PostMapping("/agent/appendMessage")
+    public Mono<ApiResponse<Void>> appendAgentMessage(
+            @Valid @RequestBody ComicDramaDtos.AppendAgentMessageRequest request, ServerHttpRequest httpRequest) {
+        return execute("追加漫剧制片助手对话记录", httpRequest, request, agentService.appendMessage(request));
+    }
+
     /** 重置当前项目的制片助手会话。 */
     @PostMapping("/agent/resetSession")
     public Mono<ApiResponse<ComicDramaDtos.AgentHistoryResponse>> resetAgentSession(

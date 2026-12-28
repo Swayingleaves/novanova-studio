@@ -586,6 +586,14 @@ public final class ComicDramaDtos {
             @NotBlank @Size(max = 64) String sessionId) {
     }
 
+    /** 追加一条前端产生的漫剧制片助手对话记录。 */
+    public record AppendAgentMessageRequest(
+            @NotBlank @Size(max = 64) String projectId,
+            @NotBlank @Pattern(regexp = "user|assistant") String role,
+            @NotBlank @Size(max = 4000) String text,
+            @Size(max = 20000) String meta) {
+    }
+
     /** 单集一键出集流水线记录。 */
     public record EpisodePipeline(String id, String projectId, String episodeId, String executionMode,
                                   String currentStep, String status, JSONObject config, JSONObject progress,
