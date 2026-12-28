@@ -1,6 +1,7 @@
 package com.novanovastudio.ai.provider;
 
 import com.novanovastudio.common.TextUtils;
+import com.novanovastudio.ai.VideoPromptReferenceDialect;
 import com.novanovastudio.common.SystemMessage;
 
 import com.alibaba.fastjson2.JSON;
@@ -186,7 +187,7 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
                     List<String> audioUrls = tuple.getT3();
                     Map<String, Object> payload = new LinkedHashMap<>();
                     payload.put("model", context.model());
-                    payload.put("prompt", context.request().prompt());
+                    payload.put("prompt", VideoPromptReferenceDialect.adaptForGenericModel(context.request().prompt()));
                     payload.put("seconds", AiTaskParameterReader.parameterText(context.request().parameters(), "seconds", "6"));
                     String size = AiTaskParameterReader.parameterText(context.request().parameters(), "size", "");
                     if (StringUtils.hasText(size) && !"auto".equals(size)) {

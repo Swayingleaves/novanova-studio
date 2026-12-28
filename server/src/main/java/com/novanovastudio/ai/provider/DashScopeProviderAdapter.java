@@ -22,6 +22,7 @@ import com.novanovastudio.ai.GeneratedBinary;
 import com.novanovastudio.ai.TextTaskUsageSupport;
 import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
+import com.novanovastudio.ai.VideoPromptReferenceDialect;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.common.SystemMessage;
@@ -474,7 +475,13 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
     static Map<String, Object> buildVideoPayload(AiTaskExecutionContext context, String mode,
                                                  List<String> imageUrls, List<String> videoUrls, List<String> audioUrls) {
         Map<String, Object> input = new LinkedHashMap<>();
-        input.put("prompt", context.request().prompt() == null ? "" : context.request().prompt());
+        String rawPrompt = context.request().prompt() == null ? "" : context.request().prompt();
+        String adaptedPrompt = VideoGenerationMode.IMAGE_TO_VIDEO.equals(mode)
+                ? VideoPromptReferenceDialect.adaptForSingleImageModel(rawPrompt, imageUrls.isEmpty() ? 0 : 1)
+                : VideoGenerationMode.TEXT_TO_VIDEO.equals(mode)
+                        ? VideoPromptReferenceDialect.adaptForGenericModel(rawPrompt)
+                        : rawPrompt;
+        input.put("prompt", adaptedPrompt);
         if (VideoGenerationMode.FIRST_LAST_FRAME_TO_VIDEO.equals(mode)) {
             if (!imageUrls.isEmpty()) {
                 input.put("first_frame_url", imageUrls.getFirst());

@@ -25,7 +25,7 @@ const getMediaTypeLabels = (translate = translateMessage): Record<string, string
 
 /** 各类目标在确认更新后需要用户去做的下一步，按类型拼成一句可执行的说明。 */
 const getTargetNextSteps = (translate = translateMessage): Record<string, string> => ({
-    promptVersion: translate("comicDrama.regenerateInPrompts"), media: translate("comicDrama.regenerateInMedia"),
+    promptVersion: "前往工作台筛查「需更新」提示词并一键同步重写", media: translate("comicDrama.regenerateInMedia"),
     shot: translate("comicDrama.adjustTheShotInStoryboard"), asset: translate("comicDrama.regenerateAssetImagesInAssets"),
     voiceTrack: translate("comicDrama.regenerateInSound"),
 });

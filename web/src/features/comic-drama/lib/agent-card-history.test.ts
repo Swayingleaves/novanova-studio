@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+    applyComicDramaOperationEvent,
     buildComicDramaCardMessage,
     buildComicDramaTextMessage,
     collectConfirmedSuggestionKeys,
@@ -8,6 +9,7 @@ import {
     formatSplitConfigDetails,
     mergePersistedAgentMessages,
     parseComicDramaMessageMeta,
+    resolveMediaTrackerState,
 } from "./agent-card-history";
 
 test("parseComicDramaMessageMeta 能安全解析合法 JSON 并对非法内容返回空对象", () => {
@@ -98,4 +100,183 @@ test("formatSplitConfigDetails 与 formatCardErrorMessage 输出规范中文文�
     assert.equal(formatCardErrorMessage(new Error("积分不足"), "默认失败"), "积分不足");
     assert.equal(formatCardErrorMessage("模型超时", "默认失败"), "模型超时");
     assert.equal(formatCardErrorMessage({}, "默认失败"), "默认失败");
+});
+
+test("applyComicDramaOperationEvent 正确处理 init / item / stream / complete 生命周期", () => {
+    const initialOp = {
+        operationId: "op-1",
+        projectId: "p-1",
+        kind: "splitShots" as const,
+        title: "正在拆分镜头",
+        model: "gpt-6.2-sol",
+        status: "running" as const,
+        summary: "0/2 场",
+        totalCount: 2,
+        completedCount: 0,
+        failedCount: 0,
+        startedAt: 1000,
+        items: [
+            { id: "seg-0", name: "第1场", status: "pending" as const, statusText: "排队中" },
+            { id: "seg-1", name: "第2场", status: "pending" as const, statusText: "排队中" },
+        ],
+    };
+    let state = applyComicDramaOperationEvent([], {
+        type: "comic-drama-op-init",
+        sessionId: "s-1",
+        resultData: { operation: initialOp },
+    }).operations;
+    assert.equal(state.length, 1);
+
+    state = applyComicDramaOperationEvent(state, {
+        type: "comic-drama-op-stream",
+        sessionId: "s-1",
+        resultData: { operationId: "op-1", itemId: "seg-0", streamKind: "thinking", delta: "分析节奏" },
+    }).operations;
+    assert.equal(state[0]?.items[0]?.streamThinking, "分析节奏");
+
+    state = applyComicDramaOperationEvent(state, {
+        type: "comic-drama-op-stream",
+        sessionId: "s-1",
+        resultData: { operationId: "op-1", itemId: "seg-0", streamKind: "text", delta: "{\"shots\":[]}" },
+    }).operations;
+    assert.equal(state[0]?.items[0]?.streamOutput, "{\"shots\":[]}");
+
+    state = applyComicDramaOperationEvent(state, {
+        type: "comic-drama-op-item",
+        sessionId: "s-1",
+        resultData: {
+            operationId: "op-1",
+            summary: "1/2 场 · 0.025 积分",
+            completedCount: 1,
+            failedCount: 0,
+            item: { id: "seg-0", name: "第1场", status: "done", statusText: "已完成", meta: "生成 3 镜" },
+        },
+    }).operations;
+    assert.equal(state[0]?.completedCount, 1);
+    assert.equal(state[0]?.items[0]?.meta, "生成 3 镜");
+    assert.equal(state[0]?.items[0]?.streamThinking, "分析节奏");
+
+    const doneRes = applyComicDramaOperationEvent(state, {
+        type: "comic-drama-op-complete",
+        sessionId: "s-1",
+        resultData: { operationId: "op-1", kind: "splitShots", status: "done", draftId: "draft-1", workspaceChanged: true },
+    });
+    assert.equal(doneRes.operations.length, 0);
+    assert.equal(doneRes.completed?.draftId, "draft-1");
+    assert.equal(doneRes.completed?.workspaceChanged, true);
+});
+
+test("resolveMediaTrackerState 正确聚合排队、渲染中、完成与失败态", () => {
+    const tracker = {
+        mediaType: "image" as const,
+        modelLabel: "flux",
+        chargedCredits: "1.2",
+        items: [
+            { mediaId: "m1", targetId: "v1", name: "陈钥-初始" },
+            { mediaId: "m2", targetId: "v2", name: "内景-走廊" },
+            { mediaId: "m3", targetId: "v3", name: "道具-台灯" },
+        ],
+    };
+    const running = resolveMediaTrackerState(tracker, [
+        { id: "m1", targetType: "assetVersion", targetId: "v1", mediaType: "image", inputSnapshot: {}, resultData: {}, status: "completed", adopted: true },
+        { id: "m2", targetType: "assetVersion", targetId: "v2", mediaType: "image", inputSnapshot: {}, resultData: {}, status: "processing", adopted: false },
+        { id: "m3", targetType: "assetVersion", targetId: "v3", mediaType: "image", inputSnapshot: {}, resultData: {}, status: "failed", adopted: false, failureReason: "超时" },
+    ]);
+    assert.equal(running.status, "running");
+    assert.equal(running.hasActive, true);
+    assert.equal(running.summary, "1/3 项 · 1 生成中 · 1 失败 · 预扣 1.2 积分");
+    assert.equal(running.items[2]?.detailText, "超时");
+
+    const settled = resolveMediaTrackerState(tracker, [
+        { id: "m1", targetType: "assetVersion", targetId: "v1", mediaType: "image", inputSnapshot: {}, resultData: {}, status: "completed", adopted: true },
+        { id: "m2", targetType: "assetVersion", targetId: "v2", mediaType: "image", inputSnapshot: {}, resultData: {}, status: "completed", adopted: true },
+        { id: "m3", targetType: "assetVersion", targetId: "v3", mediaType: "image", inputSnapshot: {}, resultData: {}, status: "completed", adopted: true },
+    ]);
+    assert.equal(settled.status, "done");
+    assert.equal(settled.hasActive, false);
+});
+
+test("applyComicDramaOperationEvent 防乱序覆盖、防终结后僵尸复活、支持 resetStream 与余额不足透传", () => {
+    const runningOp = {
+        operationId: "op-race",
+        projectId: "p-1",
+        kind: "composePrompts" as const,
+        title: "合成中",
+        model: "gpt",
+        status: "running" as const,
+        summary: "1/2 镜",
+        totalCount: 2,
+        completedCount: 1,
+        failedCount: 0,
+        startedAt: 1000,
+        items: [
+            { id: "s1", name: "镜头 #1", status: "done" as const, streamThinking: "旧思考", streamOutput: "残缺JSON" },
+            { id: "s2", name: "镜头 #2", status: "running" as const },
+        ],
+    };
+    // 迟到的 init 不应覆盖已推进进度
+    const afterLateInit = applyComicDramaOperationEvent([runningOp], {
+        type: "comic-drama-op-init",
+        sessionId: "s-1",
+        resultData: { operation: { ...runningOp, completedCount: 0 } },
+    }).operations;
+    assert.equal(afterLateInit[0]?.completedCount, 1);
+
+    // 已终结 ID 收到迟到 init 不应复活
+    const afterCompletedInit = applyComicDramaOperationEvent(
+        [],
+        { type: "comic-drama-op-init", sessionId: "s-1", resultData: { operation: runningOp } },
+        new Set(["op-race"]),
+    ).operations;
+    assert.equal(afterCompletedInit.length, 0);
+
+    // resetStream 触发时应清空旧思考和残缺输出
+    const afterRetry = applyComicDramaOperationEvent([runningOp], {
+        type: "comic-drama-op-item",
+        sessionId: "s-1",
+        resultData: {
+            operationId: "op-race",
+            resetStream: true,
+            item: { id: "s1", name: "镜头 #1", status: "warning", statusText: "第 1 次重试", streamThinking: "", streamOutput: "" },
+        },
+    }).operations;
+    assert.equal(afterRetry[0]?.items[0]?.streamThinking, "");
+    assert.equal(afterRetry[0]?.items[0]?.streamOutput, "");
+
+    // insufficientCredits 字段透传
+    const completed = applyComicDramaOperationEvent([runningOp], {
+        type: "comic-drama-op-complete",
+        sessionId: "s-1",
+        resultData: {
+            projectId: "p-1",
+            operationId: "op-race",
+            kind: "composePrompts",
+            status: "failed",
+            insufficientCredits: true,
+            systemMessageKey: "business.insufficientCredits",
+            errorMessage: "可用积分不足",
+        },
+    }).completed;
+    assert.equal(completed?.insufficientCredits, true);
+    assert.equal(completed?.systemMessageKey, "business.insufficientCredits");
+    assert.equal(completed?.projectId, "p-1");
+});
+
+test("resolveMediaTrackerState 区分手动停止与媒体被删除且不误判为完成", () => {
+    const tracker = {
+        mediaType: "video" as const,
+        modelLabel: "seedance",
+        items: [
+            { mediaId: "m-stop", targetId: "s1", name: "镜头 #1" },
+            { mediaId: "m-del", targetId: "s2", name: "镜头 #2" },
+        ],
+    };
+    const state = resolveMediaTrackerState(tracker, [
+        { id: "m-stop", targetType: "shot", targetId: "s1", mediaType: "video", inputSnapshot: {}, resultData: {}, status: "failed", adopted: false, failureReason: "任务已取消" },
+    ]);
+    assert.equal(state.status, "warning");
+    assert.equal(state.items[0]?.statusText, "已停止");
+    assert.equal(state.items[1]?.statusText, "已移除");
+    assert.ok(state.summary.includes("1 已停止"));
+    assert.ok(state.summary.includes("1 已移除"));
 });

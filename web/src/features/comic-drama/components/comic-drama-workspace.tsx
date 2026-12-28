@@ -81,7 +81,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
     const [oneClickOpen, setOneClickOpen] = useState(false);
     const [pipeline, setPipeline] = useState<ComicDramaEpisodePipeline | null>(null);
     const [pipelineActionLoading, setPipelineActionLoading] = useState(false);
-    const [shotFilterRequest, setShotFilterRequest] = useState<"all" | "missingVideo" | "failed" | undefined>(undefined);
+    const [shotFilterRequest, setShotFilterRequest] = useState<"all" | "missingVideo" | "missingPrompt" | "stalePrompt" | "failed" | undefined>(undefined);
     const [routeLeaveAction, setRouteLeaveAction] = useState<(() => void) | null>(null);
     const [settingsTab, setSettingsTab] = useState<"settings" | "readiness" | "sound">("settings");
 
@@ -325,7 +325,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
     const pipelineSteps = [
         { key: "split", idx: 1, label: "拆镜头", value: `${episodeStats.shotCount}`, done: episodeStats.shotCount > 0, onClick: () => setOneClickOpen(true) },
         { key: "assets", idx: 2, label: "资产图", value: `${episodeStats.readyUsedAssets}/${episodeStats.usedAssetCount}`, done: episodeStats.shotCount > 0 && episodeStats.readyUsedAssets === episodeStats.usedAssetCount, onClick: () => setActiveDrawer("assets") },
-        { key: "prompts", idx: 3, label: "提示词", value: `${episodeStats.promptReadyCount}/${episodeStats.shotCount}`, done: episodeStats.shotCount > 0 && episodeStats.promptReadyCount === episodeStats.shotCount, onClick: () => setOneClickOpen(true) },
+        { key: "prompts", idx: 3, label: "提示词", value: `${episodeStats.promptReadyCount}/${episodeStats.shotCount}`, done: episodeStats.shotCount > 0 && episodeStats.promptReadyCount === episodeStats.shotCount, onClick: () => setShotFilterRequest("missingPrompt") },
         { key: "videos", idx: 4, label: "视频", value: `${episodeStats.videoReadyCount}/${episodeStats.shotCount}`, done: episodeStats.shotCount > 0 && episodeStats.videoReadyCount === episodeStats.shotCount, onClick: () => setShotFilterRequest("missingVideo") },
         { key: "export", idx: 5, label: "成片", value: episodeStats.exported ? "已存" : "待合", done: episodeStats.exported, onClick: () => requestEpisodeExportView(effectiveEpisodeId, !episodeStats.exported) },
     ];

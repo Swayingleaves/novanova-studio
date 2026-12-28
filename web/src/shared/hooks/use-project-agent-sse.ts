@@ -24,6 +24,10 @@ const EVENT_TYPES = [
     "task-complete",
     "canceled",
     "notice",
+    "comic-drama-op-init",
+    "comic-drama-op-item",
+    "comic-drama-op-stream",
+    "comic-drama-op-complete",
 ];
 
 export type ProjectStreamStart = {
@@ -45,6 +49,7 @@ type UseProjectAgentSSECallbacks = {
     }) => void;
     onCanceled?: (message: string, timeline: AgentTimelineItem[]) => void;
     onError?: (error: string, timeline: AgentTimelineItem[]) => void;
+    onComicDramaOperationEvent?: (event: AgentEvent) => void;
 };
 
 /**
@@ -107,6 +112,16 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
     const handleEvent = useCallback((data: AgentEvent) => {
         const activeSid = activeSessionIdRef.current;
         if (!activeSid || data.sessionId !== activeSid) return;
+        // 漫剧异步操作事件独立于对话 requestId，避免被对话回合终结过滤误吞
+        if (
+            data.type === "comic-drama-op-init"
+            || data.type === "comic-drama-op-item"
+            || data.type === "comic-drama-op-stream"
+            || data.type === "comic-drama-op-complete"
+        ) {
+            callbacksRef.current.onComicDramaOperationEvent?.(data);
+            return;
+        }
         // 忽略已终结（完成/取消/失败）回合的迟到事件，防止界面重新跳回运行中
         if (data.requestId && endedRequestIdsRef.current.includes(data.requestId)) return;
         const activeRid = activeRequestIdRef.current;
@@ -265,7 +280,20 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
         esRef.current = es;
 
         const dispatch = (event: AgentEvent) => {
-            if (!activeSessionIdRef.current || (isRunningRef.current && !activeRequestIdRef.current)) {
+            const isOpEvent = event.type === "comic-drama-op-init"
+                || event.type === "comic-drama-op-item"
+                || event.type === "comic-drama-op-stream"
+                || event.type === "comic-drama-op-complete";
+            if (!activeSessionIdRef.current) {
+                if (pendingEventsRef.current.length >= 256) pendingEventsRef.current.shift();
+                pendingEventsRef.current.push(event);
+                return;
+            }
+            if (isOpEvent) {
+                handleEventRef.current(event);
+                return;
+            }
+            if (isRunningRef.current && !activeRequestIdRef.current) {
                 if (pendingEventsRef.current.length >= 256) pendingEventsRef.current.shift();
                 pendingEventsRef.current.push(event);
                 return;
@@ -327,14 +355,38 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
         };
     }, [token, locale, connectSSE]);
 
+    const isComicDramaOpType = (type: string) =>
+        type === "comic-drama-op-init"
+        || type === "comic-drama-op-item"
+        || type === "comic-drama-op-stream"
+        || type === "comic-drama-op-complete";
+
     const flushPending = useCallback((sid: string, rid: string) => {
         const queued = pendingEventsRef.current;
         pendingEventsRef.current = [];
         for (const ev of queued) {
-            if (ev.sessionId === sid && (!ev.requestId || ev.requestId === rid)) {
+            if (ev.sessionId !== sid) continue;
+            if (isComicDramaOpType(ev.type) || !ev.requestId || ev.requestId === rid) {
                 handleEventRef.current(ev);
             }
         }
+    }, []);
+
+    /** 仅在尚未绑定会话时绑定异步操作返回的 sessionId，并回放暂存的 comic-drama-op-* 事件而不干扰对话状态。 */
+    const ensureOperationSession = useCallback((sessionId: string) => {
+        if (!sessionId || activeSessionIdRef.current) return;
+        activeSessionIdRef.current = sessionId;
+        const queued = pendingEventsRef.current;
+        pendingEventsRef.current = [];
+        const remaining: AgentEvent[] = [];
+        for (const ev of queued) {
+            if (ev.sessionId === sessionId && isComicDramaOpType(ev.type)) {
+                handleEventRef.current(ev);
+            } else {
+                remaining.push(ev);
+            }
+        }
+        pendingEventsRef.current = remaining;
     }, []);
 
     const bindSession = useCallback((sessionId: string) => {
@@ -402,9 +454,12 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
         pendingEventsRef.current = [];
         const replayTypes = new Set(["tool-batch", "tool-result", "task-complete", "ask-user-question", "canceled", "error"]);
         for (const ev of queued) {
-            if (ev.sessionId === params.sessionId
-                    && (!ev.requestId || ev.requestId === params.requestId)
-                    && replayTypes.has(ev.type)) {
+            if (ev.sessionId !== params.sessionId) continue;
+            if (isComicDramaOpType(ev.type)) {
+                handleEventRef.current(ev);
+                continue;
+            }
+            if ((!ev.requestId || ev.requestId === params.requestId) && replayTypes.has(ev.type)) {
                 handleEventRef.current(ev);
             }
         }
@@ -484,6 +539,7 @@ export function useProjectAgentSSE(callbacks: UseProjectAgentSSECallbacks) {
         pendingQuestion,
         setPendingQuestion,
         bindSession,
+        ensureOperationSession,
         attachActiveTurn,
         getOpenSeq,
         runTurn,

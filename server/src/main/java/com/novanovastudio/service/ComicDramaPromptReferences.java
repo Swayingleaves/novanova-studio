@@ -7,7 +7,15 @@ import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.ComicDramaDtos;
 import com.novanovastudio.dto.StoryboardDtos;
 import com.novanovastudio.repository.ComicDramaRepository.ShotReferenceImage;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -19,7 +27,7 @@ import java.util.regex.Pattern;
 import org.springframework.util.StringUtils;
 
 /**
- * 漫剧提示词正文与系统参考图片说明的确定性组装、名称清洗及快照校验。
+ * 漫剧提示词正文与系统参考图片说明的确定性组装、名称清洗、首帧裁剪及快照校验。
  *
  * @author   zhenglin.cn.cq@gmail.com
  * @date     2026-10-28 10:00
@@ -34,13 +42,37 @@ public final class ComicDramaPromptReferences {
     private static final Pattern TRAILING_DEFAULT_VERSION_PATTERN = Pattern.compile(
             "\\s*[-—－]\\s*(?:初始版本|默认外观|默认版本|default)\\s*$", Pattern.CASE_INSENSITIVE);
 
-    /** 方案 A 时间轴标题定位正则，用于将【参考资产】自动插在分镜时间轴之前。 */
+    /** 方案 A 时间轴标题定位正则（兼容单换行或多换行），用于将【参考资产】稳定插在分镜时间轴之前。 */
     private static final Pattern TIMELINE_SECTION_HEADER_PATTERN = Pattern.compile(
-            "\\n[ \\t]*\\n(?=【分镜时间轴)");
+            "\\n+(?=【分镜时间轴)");
+
+    /** 剥离已存在的【参考资产】只读说明段（单行受控正文，避免误吞后续非【标题行）。 */
+    private static final Pattern REFERENCE_SECTION_PATTERN = Pattern.compile(
+            "(?:^|\\n)[ \\t]*【参考资产】[ \\t]*\\n[^\\n【]*");
+
+    /** 剥离【声音设计】及其后续段落，供静态首帧图裁剪使用。 */
+    private static final Pattern SOUND_SECTION_FROM_HEADER_PATTERN = Pattern.compile(
+            "\\n+[ \\t]*【声音设计】[\\s\\S]*$");
+
+    /** 剥离【字幕约束】段，供静态首帧图裁剪使用。 */
+    private static final Pattern SUBTITLE_SECTION_PATTERN = Pattern.compile(
+            "\\n+[ \\t]*【字幕约束】\\s*(?:\\n[^\\n【]*)*");
+
+    /** 静态首帧图中移除纯音频负向约束短语。 */
+    private static final Pattern AUDIO_ONLY_CONSTRAINT_PATTERN = Pattern.compile(
+            "(?:无背景音乐|无配乐|保留环境音|无音效|无需人声|不要背景音乐)[、，,；;。]*");
+
+    /** 方案 A 时间轴单行提取，用于首帧图截取第 1 段定格画面。 */
+    private static final Pattern FIRST_TIMELINE_SLICE_PATTERN = Pattern.compile(
+            "^(?:\\d+(?:\\.\\d+)?\\s*[-~～—至到]\\s*\\d+(?:\\.\\d+)?\\s*秒)\\s*(?:[（(]([^）)\\r\\n]+)[）)])?\\s*[：:]\\s*(.+)$");
 
     /** 正文行内图片引用正则，兼容 @图片1 或 @图片1（陈钥）。 */
     private static final Pattern INLINE_IMAGE_REF_PATTERN = Pattern.compile(
             "@图片(\\d+)(?:[（(]([^）)\\r\\n]{1,40})[）)])?");
+
+    /** 移除分镜首帧引用时，优先清理完整首帧引导短语。 */
+    private static final Pattern FIRST_FRAME_PHRASE_PATTERN = Pattern.compile(
+            "以\\s*@图片(%d)(?:[（(][^）)\\r\\n]{1,40}[）)])?\\s*为(?:首帧|初始画面|开场帧)[，,、；;\\s]*");
 
     /** 禁止实例化纯函数工具类。 */
     private ComicDramaPromptReferences() {
@@ -84,6 +116,21 @@ public final class ComicDramaPromptReferences {
     }
 
     /**
+     * 确定性剥离正文中的【参考资产】只读说明段，防止多次保存或助手编辑时无限叠加。
+     *
+     * @param text 原始提示词文本
+     * @return 不含【参考资产】段落的正文
+     */
+    public static String stripReferenceSection(String text) {
+        if (!StringUtils.hasText(text)) {
+            return text == null ? "" : text.trim();
+        }
+        String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+        String stripped = REFERENCE_SECTION_PATTERN.matcher(normalized).replaceAll("\n");
+        return stripped.replaceAll("\\n{3,}", "\n\n").trim();
+    }
+
+    /**
      * 按实际提交顺序记录稳定图片身份，不记录会刷新的签名地址。
      *
      * @param references 已选中的有序图片
@@ -91,6 +138,9 @@ public final class ComicDramaPromptReferences {
      */
     static JSONArray mapping(List<ShotReferenceImage> references) {
         JSONArray mapping = new JSONArray();
+        if (references == null) {
+            return mapping;
+        }
         for (ShotReferenceImage image : references) {
             JSONObject entry = new JSONObject();
             entry.put("imageNumber", mapping.size() + 1);
@@ -159,8 +209,8 @@ public final class ComicDramaPromptReferences {
      * @return 正文、系统说明与映射快照
      */
     static JSONObject snapshot(String body, List<ShotReferenceImage> references, JSONObject source) {
-        JSONObject snapshot = new JSONObject(source);
-        snapshot.put("promptBody", body == null ? "" : body.trim());
+        JSONObject snapshot = source == null ? new JSONObject() : new JSONObject(source);
+        snapshot.put("promptBody", stripReferenceSection(body));
         JSONArray mapping = mapping(references);
         snapshot.put("referenceImages", mapping);
         String instructions = mapping.stream().map(value -> {
@@ -180,8 +230,75 @@ public final class ComicDramaPromptReferences {
     }
 
     /**
+     * 为静态分镜首帧图（mediaType=image）裁剪提示词：
+     * 仅保留风格约束（去纯音频词）、重映射后的参考资产、以及时间轴第 1 段开场定格画面，
+     * 彻底剥离后续硬切段落、字幕约束与【声音设计】，避免生图模型输出多格拼图。
+     *
+     * @param body 已重映射后的提示词正文
+     * @param assetRefs 实际提交给生图模型的参考资产列表（不含分镜首帧自身）
+     * @return 适合单张静态分镜首帧生成的提示词正文
+     */
+    public static String extractFirstFrameImagePrompt(String body, List<ShotReferenceImage> assetRefs) {
+        String cleaned = stripReferenceSection(body);
+        if (!StringUtils.hasText(cleaned)) {
+            return "";
+        }
+        cleaned = SOUND_SECTION_FROM_HEADER_PATTERN.matcher(cleaned).replaceAll("").trim();
+        cleaned = SUBTITLE_SECTION_PATTERN.matcher(cleaned).replaceAll("").trim();
+
+        int timelineIdx = cleaned.indexOf("【分镜时间轴");
+        if (timelineIdx < 0) {
+            return cleaned + "\n单幅电影定格静帧画面，禁止多格拼图或分屏。";
+        }
+        int lineBreakAfterHeader = cleaned.indexOf('\n', timelineIdx);
+        String stylePart = cleaned.substring(0, timelineIdx).trim();
+        stylePart = AUDIO_ONLY_CONSTRAINT_PATTERN.matcher(stylePart).replaceAll("");
+        stylePart = stylePart.replaceAll("[；;、，,]{2,}", "；").replaceAll("；\\s*。", "。").trim();
+
+        String timelineBody = lineBreakAfterHeader >= 0
+                ? cleaned.substring(lineBreakAfterHeader + 1).trim()
+                : "";
+        String firstFrameDesc = "";
+        for (String rawLine : timelineBody.split("\\n")) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            Matcher slice = FIRST_TIMELINE_SLICE_PATTERN.matcher(line);
+            if (slice.matches()) {
+                String camera = slice.group(1) == null ? "" : slice.group(1).trim();
+                String content = slice.group(2).trim();
+                firstFrameDesc = StringUtils.hasText(camera) ? "（" + camera + "）" + content : content;
+            } else {
+                firstFrameDesc = line;
+            }
+            break;
+        }
+        JSONObject tmpSnapshot = snapshot(stylePart, assetRefs == null ? List.of() : assetRefs, new JSONObject());
+        String refInstructions = tmpSnapshot.getString("referenceInstructions");
+        StringBuilder out = new StringBuilder();
+        if (StringUtils.hasText(stylePart)) {
+            out.append(stylePart).append("\n\n");
+        }
+        if (StringUtils.hasText(refInstructions)) {
+            out.append(refInstructions).append("\n\n");
+        }
+        out.append("【首帧定格画面】\n");
+        if (StringUtils.hasText(firstFrameDesc)) {
+            out.append(firstFrameDesc);
+            if (!firstFrameDesc.endsWith("。")) {
+                out.append("。");
+            }
+            out.append("\n");
+        }
+        out.append("要求：单幅电影定格静帧画面，构图清晰稳定，禁止多格拼图、分屏、字幕与水印。");
+        return out.toString().trim();
+    }
+
+    /**
      * 当提交的参考图序列相对保存时发生变化（例如图片任务剔除分镜首帧或增删资产）时，
-     * 按资产稳定身份单遍重映射正文行内的 @图片N 引用，避免编号错位或残留无效引用。
+     * 按资产稳定身份单遍重映射正文行内的 @图片N 引用，清理已移除的首帧引导短语，
+     * 并为新增参考资产在时间轴首次出现处自动补标 @图片N。
      *
      * @param body 提示词正文
      * @param savedRefs 保存时的有序参考图映射
@@ -189,14 +306,25 @@ public final class ComicDramaPromptReferences {
      * @return 重映射后的提示词正文
      */
     static String remapInlineImageRefs(String body, JSONArray savedRefs, JSONArray currentRefs) {
-        if (!StringUtils.hasText(body) || savedRefs == null || savedRefs.isEmpty() || Objects.equals(savedRefs, currentRefs)) {
+        if (!StringUtils.hasText(body)) {
+            return body;
+        }
+        if (savedRefs == null || savedRefs.isEmpty()) {
+            return annotateNewlyAddedAssets(body, Set.of(), currentRefs);
+        }
+        if (referenceIdentitiesEqual(savedRefs, currentRefs)) {
             return body;
         }
         Map<Integer, JSONObject> oldByNum = new LinkedHashMap<>();
+        Set<String> savedSourceKeys = new HashSet<>();
         for (int index = 0; index < savedRefs.size(); index++) {
             JSONObject entry = savedRefs.getJSONObject(index);
             if (entry != null && entry.getIntValue("imageNumber") > 0) {
                 oldByNum.put(entry.getIntValue("imageNumber"), entry);
+                String sourceKey = sourceIdentityKey(entry);
+                if (sourceKey != null) {
+                    savedSourceKeys.add(sourceKey);
+                }
             }
         }
         Map<String, Integer> currentBySource = new LinkedHashMap<>();
@@ -218,7 +346,25 @@ public final class ComicDramaPromptReferences {
                 }
             }
         }
-        Matcher matcher = INLINE_IMAGE_REF_PATTERN.matcher(body);
+
+        // 先清理已被移除的 storyboard 首帧引导短语，避免出现“以 分镜画面 为首帧”。
+        String working = body;
+        for (Map.Entry<Integer, JSONObject> item : oldByNum.entrySet()) {
+            JSONObject oldEntry = item.getValue();
+            if (!"storyboard".equals(oldEntry.getString("assetType"))) {
+                continue;
+            }
+            String sourceKey = sourceIdentityKey(oldEntry);
+            boolean stillPresent = (sourceKey != null && currentBySource.containsKey(sourceKey))
+                    || (StringUtils.hasText(oldEntry.getString("mediaId"))
+                        && currentByMedia.containsKey(oldEntry.getString("mediaId")));
+            if (!stillPresent) {
+                Pattern phrase = Pattern.compile(String.format(FIRST_FRAME_PHRASE_PATTERN.pattern(), item.getKey()));
+                working = phrase.matcher(working).replaceAll("");
+            }
+        }
+
+        Matcher matcher = INLINE_IMAGE_REF_PATTERN.matcher(working);
         StringBuilder rewritten = new StringBuilder();
         while (matcher.find()) {
             int oldNum;
@@ -245,14 +391,75 @@ public final class ComicDramaPromptReferences {
             } else if (StringUtils.hasText(matcher.group(2))) {
                 replacement = matcher.group(2).trim();
             } else if ("storyboard".equals(oldEntry.getString("assetType"))) {
-                replacement = "分镜画面";
+                replacement = "";
             } else {
                 replacement = cleanDisplayName(oldEntry.getString("name"));
             }
             matcher.appendReplacement(rewritten, Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(rewritten);
-        return rewritten.toString();
+        return annotateNewlyAddedAssets(rewritten.toString(), savedSourceKeys, currentRefs);
+    }
+
+    /** 为补图后新增的参考资产在【分镜时间轴】首次出现处自动补标 @图片N（资产名）。 */
+    private static String annotateNewlyAddedAssets(String body, Set<String> savedSourceKeys, JSONArray currentRefs) {
+        if (!StringUtils.hasText(body) || currentRefs == null || currentRefs.isEmpty()) {
+            return body;
+        }
+        int timelineIdx = body.indexOf("【分镜时间轴");
+        if (timelineIdx < 0) {
+            return body;
+        }
+        String prefix = body.substring(0, timelineIdx);
+        String timelineAndAfter = body.substring(timelineIdx);
+        int soundIdx = timelineAndAfter.indexOf("\n【声音设计】");
+        String timelinePart = soundIdx >= 0 ? timelineAndAfter.substring(0, soundIdx) : timelineAndAfter;
+        String suffixPart = soundIdx >= 0 ? timelineAndAfter.substring(soundIdx) : "";
+
+        // 按名称长度降序处理，避免短名抢先匹配长名。
+        List<JSONObject> additions = new ArrayList<>();
+        for (int i = 0; i < currentRefs.size(); i++) {
+            JSONObject entry = currentRefs.getJSONObject(i);
+            if (entry == null) {
+                continue;
+            }
+            String assetType = entry.getString("assetType");
+            if (!"character".equals(assetType) && !"scene".equals(assetType) && !"prop".equals(assetType)) {
+                continue;
+            }
+            String sourceKey = sourceIdentityKey(entry);
+            if (sourceKey != null && savedSourceKeys.contains(sourceKey)) {
+                continue;
+            }
+            String name = cleanDisplayName(entry.getString("name"));
+            // 去除括号版本名用于正文自然语言匹配
+            String baseName = name.replaceAll("[（(][^）)]*[）)]$", "").trim();
+            int num = entry.getIntValue("imageNumber");
+            if (num <= 0 || baseName.length() < 2) {
+                continue;
+            }
+            String tag = "@图片" + num;
+            if (timelinePart.contains(tag)) {
+                continue;
+            }
+            additions.add(entry);
+        }
+        additions.sort(Comparator.comparingInt(
+                (JSONObject entry) -> cleanDisplayName(entry.getString("name")).replaceAll("[（(][^）)]*[）)]$", "").trim().length())
+                .reversed());
+        for (JSONObject entry : additions) {
+            int num = entry.getIntValue("imageNumber");
+            String tag = "@图片" + num;
+            String baseName = cleanDisplayName(entry.getString("name")).replaceAll("[（(][^）)]*[）)]$", "").trim();
+            Pattern namePattern = Pattern.compile("(?<!@图片\\d{0,2}[（(]?)" + Pattern.quote(baseName));
+            Matcher m = namePattern.matcher(timelinePart);
+            if (m.find()) {
+                timelinePart = timelinePart.substring(0, m.start())
+                        + tag + "（" + baseName + "）"
+                        + timelinePart.substring(m.end());
+            }
+        }
+        return prefix + timelinePart + suffixPart;
     }
 
     /** 构造用于跨编号匹配的稳定来源键。 */
@@ -265,16 +472,132 @@ public final class ComicDramaPromptReferences {
         return sourceType + "\u0000" + sourceId;
     }
 
+    /** 规范化比较两组参考图片的核心身份序列（忽略签名 URL query 参数与名称微调）。 */
+    static boolean referenceIdentitiesEqual(JSONArray left, JSONArray right) {
+        List<String> leftIds = identityList(left);
+        List<String> rightIds = identityList(right);
+        return Objects.equals(leftIds, rightIds);
+    }
+
+    private static List<String> identityList(JSONArray refs) {
+        if (refs == null || refs.isEmpty()) {
+            return List.of();
+        }
+        List<String> list = new ArrayList<>(refs.size());
+        for (int i = 0; i < refs.size(); i++) {
+            JSONObject entry = refs.getJSONObject(i);
+            if (entry == null) {
+                continue;
+            }
+            String mediaKey = StringUtils.hasText(entry.getString("storageKey"))
+                    ? entry.getString("storageKey").trim()
+                    : (StringUtils.hasText(entry.getString("mediaId"))
+                        ? entry.getString("mediaId").trim()
+                        : stripUrlQuery(entry.getString("url")));
+            list.add(entry.getIntValue("imageNumber")
+                    + "|" + safe(entry.getString("sourceType"))
+                    + "|" + safe(entry.getString("sourceId"))
+                    + "|" + mediaKey);
+        }
+        return list;
+    }
+
+    private static String stripUrlQuery(String url) {
+        if (!StringUtils.hasText(url)) {
+            return "";
+        }
+        String trimmed = url.trim();
+        int q = trimmed.indexOf('?');
+        return q >= 0 ? trimmed.substring(0, q) : trimmed;
+    }
+
+    /**
+     * 计算镜头提示词合成输入的规范化 SHA-256 指纹，用于全维度过期（Stale）检测。
+     */
+    public static String computeInputDigest(
+            ComicDramaDtos.Shot shot,
+            ComicDramaDtos.ProductionSettings settings,
+            List<StoryboardDtos.StoryboardAsset> assets,
+            List<ShotReferenceImage> references) {
+        String effectiveStyle = shot != null && StringUtils.hasText(shot.styleOverride())
+                ? shot.styleOverride().trim()
+                : (settings == null ? "" : safe(settings.visualStyle()));
+        StringBuilder sb = new StringBuilder(512);
+        if (shot != null) {
+            String durationText = shot.durationSeconds() == null ? ""
+                    : shot.durationSeconds().setScale(0, RoundingMode.HALF_UP).toPlainString();
+            sb.append("dur=").append(durationText).append('\n');
+            sb.append("size=").append(safe(shot.shotSize())).append('\n');
+            sb.append("comp=").append(safe(shot.composition())).append('\n');
+            sb.append("vis=").append(safe(shot.visualDescription())).append('\n');
+            sb.append("act=").append(safe(shot.actionDescription())).append('\n');
+            sb.append("cam=").append(safe(shot.cameraMovement())).append('\n');
+            sb.append("light=").append(safe(shot.lightingAtmosphere())).append('\n');
+            sb.append("dlg=").append(safe(shot.dialogueVoiceover())).append('\n');
+            sb.append("snd=").append(safe(shot.soundDescription())).append('\n');
+            sb.append("sub=").append(shot.includeSubtitles()).append('\n');
+        }
+        sb.append("style=").append(effectiveStyle).append('\n');
+        sb.append("era=").append(settings == null ? "" : safe(settings.eraAtmosphere())).append('\n');
+        sb.append("ar=").append(settings == null ? "" : safe(settings.aspectRatio())).append('\n');
+        if (assets != null) {
+            for (StoryboardDtos.StoryboardAsset asset : assets) {
+                if (asset == null) {
+                    continue;
+                }
+                sb.append("asset=").append(safe(asset.id()))
+                        .append('|').append(safe(asset.name()))
+                        .append('|').append(safe(asset.voiceProfile()))
+                        .append('\n');
+            }
+        }
+        for (String id : identityList(mapping(references))) {
+            sb.append("ref=").append(id).append('\n');
+        }
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(sb.toString().getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest).substring(0, 24);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    /**
+     * 判断已采用提示词是否因输入字段或参考图片变化而过期。
+     */
+    public static boolean isPromptStale(
+            ComicDramaDtos.PromptVersion version,
+            String currentDigest,
+            List<ShotReferenceImage> currentRefs) {
+        if (version == null || !StringUtils.hasText(version.prompt())) {
+            return true;
+        }
+        if (hasReferenceChanges(version, currentRefs)) {
+            return true;
+        }
+        String savedDigest = version.sourceSnapshot() == null
+                ? null : version.sourceSnapshot().getString("inputDigest");
+        if (StringUtils.hasText(savedDigest) && StringUtils.hasText(currentDigest)) {
+            return !savedDigest.equals(currentDigest);
+        }
+        return false;
+    }
+
     /**
      * 读取可编辑正文，旧版本无快照时保留原文。
      *
      * @param version 提示词版本
      * @return 正文
      */
-    static String body(ComicDramaDtos.PromptVersion version) {
+    public static String body(ComicDramaDtos.PromptVersion version) {
+        if (version == null) {
+            return "";
+        }
         JSONObject snapshot = version.sourceSnapshot();
-        return snapshot != null && snapshot.containsKey("promptBody")
+        String raw = snapshot != null && snapshot.containsKey("promptBody")
                 ? snapshot.getString("promptBody") : version.prompt();
+        return stripReferenceSection(raw);
     }
 
     /**
@@ -285,8 +608,7 @@ public final class ComicDramaPromptReferences {
      * @return 完整提示词
      */
     static String fullPrompt(JSONObject snapshot) {
-        String body = snapshot.getString("promptBody");
-        String normalizedBody = body == null ? "" : body.trim();
+        String normalizedBody = stripReferenceSection(snapshot.getString("promptBody"));
         String instructions = snapshot.getString("referenceInstructions");
         if (!StringUtils.hasText(instructions)) {
             return normalizedBody;
@@ -298,13 +620,13 @@ public final class ComicDramaPromptReferences {
         if (timelineMatcher.find()) {
             return normalizedBody.substring(0, timelineMatcher.start())
                     + "\n\n" + instructions
-                    + normalizedBody.substring(timelineMatcher.start());
+                    + "\n\n" + normalizedBody.substring(timelineMatcher.end());
         }
         return instructions + "\n\n" + normalizedBody;
     }
 
     /**
-     * 判断当前提交的参考图片相比已采用提示词快照是否发生变化。
+     * 判断当前提交的参考图片相比已采用提示词快照是否发生变化（仅比较核心身份四元组）。
      *
      * @param version 已采用提示词
      * @param references 当前图片
@@ -312,8 +634,9 @@ public final class ComicDramaPromptReferences {
      */
     static boolean hasReferenceChanges(ComicDramaDtos.PromptVersion version, List<ShotReferenceImage> references) {
         JSONArray current = mapping(references);
-        JSONArray saved = version.sourceSnapshot() == null ? null : version.sourceSnapshot().getJSONArray("referenceImages");
-        return saved == null ? !current.isEmpty() : !Objects.equals(saved, current);
+        JSONArray saved = version == null || version.sourceSnapshot() == null
+                ? null : version.sourceSnapshot().getJSONArray("referenceImages");
+        return saved == null ? !current.isEmpty() : !referenceIdentitiesEqual(saved, current);
     }
 
     /**
@@ -329,5 +652,9 @@ public final class ComicDramaPromptReferences {
             throw new BusinessException(ErrorCode.BUSINESS_ERROR,
                     "镜头" + shotNumber + "：参考图片已变化，请重新生成最终提示词");
         }
+    }
+
+    private static String safe(String value) {
+        return value == null ? "" : value.trim();
     }
 }

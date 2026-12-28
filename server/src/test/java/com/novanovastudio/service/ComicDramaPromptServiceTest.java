@@ -58,6 +58,18 @@ class ComicDramaPromptServiceTest {
         when(repository.advanceRevision(7L, "project", 3L)).thenReturn(Mono.just(4L));
         when(repository.createPromptVersion(eq("project"), any())).thenReturn(Mono.empty());
         when(repository.refreshProjectProductionStatus("project")).thenReturn(Mono.empty());
+        when(repository.getSettings("project")).thenReturn(Mono.just(new ComicDramaDtos.ProductionSettings(
+                "comicDrama", 1, 60, 60, "landscape", "16:9", "国风", "", "", "")));
+        when(repository.listShotStoryboardAssets(eq("project"), anyString())).thenReturn(Flux.empty());
+        when(repository.listShotIdsWithVoiceTracks(eq("project"), anyList())).thenReturn(Mono.just(java.util.Set.of()));
+        when(repository.listShotStoryboardAssetsByShotIds(eq("project"), anyList())).thenReturn(Mono.just(java.util.Map.of()));
+        when(repository.listShotReferencesForVideoByShotIds(eq("project"), anyList())).thenReturn(Mono.just(java.util.Map.of()));
+        when(aiTaskService.modelCapabilities(anyLong(), anyString())).thenReturn(Mono.just(java.util.Set.of()));
+        when(storyboardAgentService.resolveBaseTextModel(anyString())).thenReturn(Mono.just(
+                new com.novanovastudio.agent.AgentScopeModelFactory.TextModelSelection(
+                        null, "cfg", "model", "model", "provider", BigDecimal.ZERO, 0L)));
+        when(storyboardAgentService.composePromptsObserved(anyLong(), any(), anyString(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(inv -> storyboardAgentService.composePrompts(inv.getArgument(1), inv.getArgument(2)));
         when(transaction.transactional(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
         service = new ComicDramaService(currentUserProvider, repository, mock(ScriptService.class),
                 storyboardAgentService, aiTaskService, mock(PersistenceService.class), mock(ProjectAssetService.class), transaction, new NovanovaProperties(),
@@ -72,9 +84,14 @@ class ComicDramaPromptServiceTest {
         when(repository.listShots("project", null, null)).thenReturn(Flux.just(shot));
         when(repository.getSettings("project")).thenReturn(Mono.just(new ComicDramaDtos.ProductionSettings(
                 "comicDrama", 1, 60, 60, "landscape", "16:9", "国风", "", "", "")));
-        when(repository.listShotStoryboardAssets("project", "shot")).thenReturn(Flux.just(
-                new StoryboardDtos.StoryboardAsset("no-image", "prop", "无图道具", "只保留文字描述")));
+        List<StoryboardDtos.StoryboardAsset> props = List.of(
+                new StoryboardDtos.StoryboardAsset("no-image", "prop", "无图道具", "只保留文字描述"));
+        when(repository.listShotStoryboardAssets("project", "shot")).thenReturn(Flux.fromIterable(props));
         when(repository.listShotReferencesForVideo("project", "shot")).thenReturn(Mono.just(List.of(frame, actor)));
+        when(repository.listShotStoryboardAssetsByShotIds(eq("project"), anyList()))
+                .thenReturn(Mono.just(java.util.Map.of("shot", props)));
+        when(repository.listShotReferencesForVideoByShotIds(eq("project"), anyList()))
+                .thenReturn(Mono.just(java.util.Map.of("shot", List.of(frame, actor))));
         when(repository.nextPromptVersion("project", "shot")).thenReturn(Mono.just(1));
         when(storyboardAgentService.composePrompts(any(), anyString())).thenReturn(Mono.just(new StoryboardDtos.ComposePromptsResponse(
                 List.of(new StoryboardDtos.StoryboardPrompt("shot", "八段正文及无图道具描述")), BigDecimal.ONE)));

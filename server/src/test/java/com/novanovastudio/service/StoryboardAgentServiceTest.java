@@ -172,17 +172,22 @@ class StoryboardAgentServiceTest {
     }
 
     /**
-     * 最终提示词必须以固定八段格式回传，且保留用户输入的视觉风格。
+     * 当模型遗漏或改写 visualStyle 时应确定性补全原样视觉风格（0 Token 自愈），
+     * 缺失【视觉风格与约束】段落标题时仍应拒绝并给出明确诊断信息。
      */
     @Test
     void shouldRejectPromptWithoutRequiredVisualStyleSection() {
         List<StoryboardDtos.StoryboardShot> shots = List.of(shot("shot-1", 1));
-        StoryboardDtos.PromptCompositionResult result = new StoryboardDtos.PromptCompositionResult(List.of(
+        StoryboardDtos.PromptCompositionResult missingHeader = new StoryboardDtos.PromptCompositionResult(List.of(
+                new StoryboardDtos.StoryboardPrompt("shot-1", "普通中文画面描述，没有段落标题。")));
+        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> invokePromptValidation(shots, missingHeader));
+        Assertions.assertTrue(exception.getMessage().contains("【视觉风格与约束】"));
+
+        StoryboardDtos.PromptCompositionResult alteredStyle = new StoryboardDtos.PromptCompositionResult(List.of(
                 new StoryboardDtos.StoryboardPrompt("shot-1", formattedPrompt("雨夜街道").replace(VISUAL_STYLE, "赛博霓虹风格"))));
-
-        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> invokePromptValidation(shots, result));
-
-        Assertions.assertEquals("分镜Agent返回的最终提示词未按固定格式生成", exception.getMessage());
+        List<StoryboardDtos.StoryboardPrompt> healed = invokePromptValidation(shots, alteredStyle);
+        Assertions.assertTrue(healed.getFirst().finalPrompt().contains(VISUAL_STYLE));
+        Assertions.assertTrue(healed.getFirst().finalPrompt().contains("雨夜街道"));
     }
 
     /**
@@ -324,11 +329,12 @@ class StoryboardAgentServiceTest {
                 List.of(shot("shot-1", 1)), new StoryboardDtos.PromptCompositionResult(List.of(
                         new StoryboardDtos.StoryboardPrompt("shot-1", decimalTimeline)))));
 
-        // 出现【参考资产】或“声音：无”占位应被拒绝
+        // 出现【参考资产】时自动确定性剥离（避免无谓重试扣费），“声音：无”占位仍必须拒绝
         String withForbiddenRef = formattedPrompt("角色前行") + "\n\n【参考资产】\n@图片1";
-        Assertions.assertThrows(BusinessException.class, () -> invokePromptValidation(
+        List<StoryboardDtos.StoryboardPrompt> stripped = invokePromptValidation(
                 List.of(shot("shot-1", 1)), new StoryboardDtos.PromptCompositionResult(List.of(
-                        new StoryboardDtos.StoryboardPrompt("shot-1", withForbiddenRef)))));
+                        new StoryboardDtos.StoryboardPrompt("shot-1", withForbiddenRef))));
+        Assertions.assertFalse(stripped.getFirst().finalPrompt().contains("【参考资产】"));
         String withForbiddenEmptySound = formattedPrompt("角色前行").replace("雨声沙沙作响，无背景音乐。", "声音：无。");
         Assertions.assertThrows(BusinessException.class, () -> invokePromptValidation(
                 List.of(shot("shot-1", 1)), new StoryboardDtos.PromptCompositionResult(List.of(
@@ -343,19 +349,23 @@ class StoryboardAgentServiceTest {
     void shouldPassOnlyAssociatedAssetsToComposeAgent() {
         StoryboardDtos.StoryboardShot shortShot = new StoryboardDtos.StoryboardShot(
                 "shot-1", 1, 5, "雨夜街道中的角色", "远景", "霓虹反光", "", "雨声", "推进", "", List.of("asset-1"));
-        StoryboardDtos.StoryboardShot longShotGeneric = new StoryboardDtos.StoryboardShot(
+        StoryboardDtos.StoryboardShot longShotExplicit = new StoryboardDtos.StoryboardShot(
                 "shot-2", 2, 13, "修复舱苏醒过程", "中景", "冷青体积光", "……第几次了。", "嗡鸣", "固定镜头", "", List.of("asset-1"));
         StoryboardDtos.StoryboardShot longShotDetailed = new StoryboardDtos.StoryboardShot(
-                "shot-3", 3, 15, "舱内苏醒与检查手背", "中景", "冷青体积光", "", "嗡鸣",
+                "shot-3", 3, 15, "舱内苏醒与检查手背", "多景别", "冷青体积光", "", "嗡鸣",
                 "全景缓推至中景 → 硬切手背特写", "", List.of("asset-1"));
+        StoryboardDtos.StoryboardShot longShotMultiGeneric = new StoryboardDtos.StoryboardShot(
+                "shot-4", 4, 15, "走廊巡视", "多景别", "冷青体积光", "", "脚步", "固定镜头", "", List.of("asset-1"));
         StoryboardDtos.ComposePromptsRequest request = new StoryboardDtos.ComposePromptsRequest(
                 "剧本文本", "生成追逐片段", VISUAL_STYLE, "channel::story-model",
-                List.of(shortShot, longShotGeneric, longShotDetailed), List.of(
+                List.of(shortShot, longShotExplicit, longShotDetailed, longShotMultiGeneric), List.of(
                 new StoryboardDtos.StoryboardAsset("asset-1", "character", "主角", "年轻侦探", "年轻男性，低沉克制"),
                 new StoryboardDtos.StoryboardAsset("asset-2", "prop", "手电筒", "金属手电筒")),
                 List.of(new StoryboardDtos.PromptReferenceImage("@图片1", "character", "主角", "外观与服装参考")));
 
-        var shots = JSON.parseArray(JSON.toJSONString(invoke("buildComposeAgentShots", new Class<?>[]{StoryboardDtos.ComposePromptsRequest.class}, request)));
+        var shots = JSON.parseArray(JSON.toJSONString(invoke("buildComposeAgentShots",
+                new Class<?>[]{StoryboardDtos.ComposePromptsRequest.class, java.util.Map.class},
+                request, java.util.Map.of())));
         var associatedAssets = shots.getJSONObject(0).getJSONArray("associatedAssets");
 
         Assertions.assertEquals(1, associatedAssets.size());
@@ -366,12 +376,15 @@ class StoryboardAgentServiceTest {
         // 短镜头保留原景别与运镜
         Assertions.assertEquals("远景", shots.getJSONObject(0).getString("shotSize"));
         Assertions.assertEquals("推进", shots.getJSONObject(0).getString("cameraMovement"));
-        // 长镜头规整为多景别并剥离笼统“固定镜头”
-        Assertions.assertEquals("多景别", shots.getJSONObject(1).getString("shotSize"));
-        Assertions.assertEquals("", shots.getJSONObject(1).getString("cameraMovement"));
-        // 长镜头已有多段调度描述时原样保留
+        // 显式指定单景别的长镜头尊重创作者一镜到底意图，不再强制覆盖为多景别
+        Assertions.assertEquals("中景", shots.getJSONObject(1).getString("shotSize"));
+        Assertions.assertEquals("固定镜头", shots.getJSONObject(1).getString("cameraMovement"));
+        // 多景别长镜头已有多段调度描述时原样保留
         Assertions.assertEquals("多景别", shots.getJSONObject(2).getString("shotSize"));
         Assertions.assertEquals("全景缓推至中景 → 硬切手背特写", shots.getJSONObject(2).getString("cameraMovement"));
+        // 多景别长镜头若填写笼统“固定镜头”则自动清空
+        Assertions.assertEquals("多景别", shots.getJSONObject(3).getString("shotSize"));
+        Assertions.assertEquals("", shots.getJSONObject(3).getString("cameraMovement"));
 
         // 首次拆镜允许返回「多景别」
         StoryboardDtos.GeneratedStoryboardResult multiShotResult = new StoryboardDtos.GeneratedStoryboardResult(
@@ -432,9 +445,9 @@ class StoryboardAgentServiceTest {
                     ctx.accumulator().record(1000L, 500L, 0L, false, com.novanovastudio.common.CreditAmounts.of("1.234567"));
                     return Mono.just(model);
                 });
-        when(agentFactory.storyboardAgent(null)).thenReturn(agent);
+        when(agentFactory.storyboardPromptAgent(null)).thenReturn(agent);
         when(message.getStructuredData(StoryboardDtos.PromptCompositionResult.class)).thenReturn(
-                new StoryboardDtos.PromptCompositionResult(List.of(new StoryboardDtos.StoryboardPrompt("shot-1", formattedPrompt("角色穿过雨夜街道")))));
+                new StoryboardDtos.PromptCompositionResult(List.of(new StoryboardDtos.StoryboardPrompt("s1", formattedPrompt("角色穿过雨夜街道")))));
         when(agent.call(anyString(), eq(StoryboardDtos.PromptCompositionResult.class), any(io.agentscope.core.agent.RuntimeContext.class)))
                 .thenReturn(Mono.just(message));
         var service = new StoryboardAgentService(currentUser, modelFactory, agentFactory,
@@ -451,7 +464,7 @@ class StoryboardAgentServiceTest {
         when(modelFactory.resolveBillableTextModel(eq("channel::model"), any(com.novanovastudio.agent.TokenBillingContext.class)))
                 .thenReturn(Mono.error(new BusinessException(com.novanovastudio.common.ErrorCode.BUSINESS_ERROR, "积分不足")));
         Assertions.assertThrows(BusinessException.class, () -> service.composePrompts(request).block());
-        verify(agentFactory, never()).storyboardAgent(any());
+        verify(agentFactory, never()).storyboardPromptAgent(any());
     }
 
     /**
@@ -482,7 +495,7 @@ class StoryboardAgentServiceTest {
         when(currentUser.currentUserId()).thenReturn(Mono.just(8L));
         when(modelFactory.resolveBillableTextModel(eq("channel::model"), any(com.novanovastudio.agent.TokenBillingContext.class)))
                 .thenReturn(Mono.just(model));
-        when(agentFactory.storyboardAgent(null)).thenReturn(agent);
+        when(agentFactory.storyboardSplitAgent(null)).thenReturn(agent);
         when(emptyMessage.getStructuredData(StoryboardDtos.GeneratedStoryboardResult.class))
                 .thenReturn(new StoryboardDtos.GeneratedStoryboardResult(List.of(), List.of()));
         when(validMessage.getStructuredData(StoryboardDtos.GeneratedStoryboardResult.class))
@@ -531,7 +544,7 @@ class StoryboardAgentServiceTest {
         when(currentUser.currentUserId()).thenReturn(Mono.just(8L));
         when(modelFactory.resolveBillableTextModel(eq("channel::model"), any(com.novanovastudio.agent.TokenBillingContext.class)))
                 .thenReturn(Mono.just(model));
-        when(agentFactory.storyboardAgent(null)).thenReturn(agent);
+        when(agentFactory.storyboardSplitAgent(null)).thenReturn(agent);
 
         when(markdownMessage.hasStructuredData()).thenReturn(false);
         when(markdownMessage.getStructuredData(StoryboardDtos.GeneratedStoryboardResult.class))
@@ -645,7 +658,34 @@ class StoryboardAgentServiceTest {
     private List<StoryboardDtos.StoryboardPrompt> invokePromptValidation(
             List<StoryboardDtos.StoryboardShot> shots, String visualStyle, StoryboardDtos.PromptCompositionResult result) {
         return (List<StoryboardDtos.StoryboardPrompt>) invoke("validatePromptComposition",
-                new Class<?>[]{List.class, String.class, StoryboardDtos.PromptCompositionResult.class}, shots, visualStyle, result);
+                new Class<?>[]{List.class, String.class, List.class, java.util.Map.class, StoryboardDtos.PromptCompositionResult.class},
+                shots, visualStyle, List.of(), java.util.Map.of(), result);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldNormalizeAltImageTagMapShortIdAndRejectOutOfRangeRef() {
+        List<StoryboardDtos.StoryboardShot> shots = List.of(shot("shot-real-1", 1));
+        List<StoryboardDtos.PromptReferenceImage> refs = List.of(
+                new StoryboardDtos.PromptReferenceImage("@图片1", "character", "陈钥", "外观与服装参考"));
+        java.util.Map<String, String> shortMap = java.util.Map.of("s1", "shot-real-1");
+
+        // @图1 自动规范化为 @图片1，批内短序号 s1 映射回真实 UUID
+        var okResult = new StoryboardDtos.PromptCompositionResult(List.of(
+                new StoryboardDtos.StoryboardPrompt("s1", formattedPrompt("@图1（陈钥）穿过雨夜街道"))));
+        List<StoryboardDtos.StoryboardPrompt> mapped = (List<StoryboardDtos.StoryboardPrompt>) invoke("validatePromptComposition",
+                new Class<?>[]{List.class, String.class, List.class, java.util.Map.class, StoryboardDtos.PromptCompositionResult.class},
+                shots, VISUAL_STYLE, refs, shortMap, okResult);
+        Assertions.assertEquals("shot-real-1", mapped.getFirst().shotId());
+        Assertions.assertTrue(mapped.getFirst().finalPrompt().contains("@图片1（陈钥）"));
+
+        // 越界 @图片9 必须被拦截并返回明确中文提示
+        var badResult = new StoryboardDtos.PromptCompositionResult(List.of(
+                new StoryboardDtos.StoryboardPrompt("s1", formattedPrompt("@图片1（陈钥）看着 @图片9"))));
+        BusinessException ex = Assertions.assertThrows(BusinessException.class, () -> invoke("validatePromptComposition",
+                new Class<?>[]{List.class, String.class, List.class, java.util.Map.class, StoryboardDtos.PromptCompositionResult.class},
+                shots, VISUAL_STYLE, refs, shortMap, badResult));
+        Assertions.assertTrue(ex.getMessage().contains("@图片9"));
     }
 
     /**

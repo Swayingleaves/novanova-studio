@@ -1,6 +1,6 @@
 "use client";
 
-import type { CreditAmount } from "@/shared/lib/credit-amounts";
+import { creditAmount, creditText, type CreditAmount } from "@/shared/lib/credit-amounts";
 
 import { useEffect, useState, type ReactNode } from "react";
 import { App, Button, Modal, Select, Space } from "antd";
@@ -8,7 +8,7 @@ import { Sparkles } from "lucide-react";
 
 import { useTranslation } from "@/features/locale/use-translation";
 import { ModelPicker } from "@/features/settings/components/model-picker";
-import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { modelOptionName, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { estimateComicDramaGeneration } from "@/services/api/comic-drama";
 import { availableImageResolutions, resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
@@ -31,11 +31,15 @@ import type { ComicDramaAssetType } from "../types";
  * 批量生成资产图弹窗：选择模型、画质、清晰度、比例，弹出即按所选模型实时显示总积分，确认后一次性创建任务。
  * 资产库的批量生成与镜头清单的「生成本镜头资产」共用。
  */
-export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onClose, onSubmitted }: {
+export function AssetImageBatchModal({ open, versionIds, assetTypes, versionNameMap, focusOnSubmit = true, notice, onClose, onSubmitted }: {
     open: boolean;
     /** 要生成的资产版本，调用方已剔除生成中的版本。 */
     versionIds: string[];
     assetTypes: ComicDramaAssetType[];
+    /** 目标版本ID -> 可读资产名称（如「陈钥-初始版本」），用于对话框实时追踪卡片。 */
+    versionNameMap?: Record<string, string>;
+    /** 提交后是否自动展开并聚焦右侧 Nana助手，默认 true；抽屉内发起时可传 false。 */
+    focusOnSubmit?: boolean;
     /** 目标数量之外的补充说明，如跳过的资产。 */
     notice?: ReactNode;
     onClose: () => void;
@@ -47,6 +51,7 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
     const config = useEffectiveConfig();
     const workspace = useComicDramaStore((state) => state.workspace);
     const createGenerationTask = useComicDramaStore((state) => state.createGenerationTask);
+    const recordMediaTrackerCard = useComicDramaStore((state) => state.recordMediaTrackerCard);
     const [model, setModel] = useState("");
     const [quality, setQuality] = useState("medium");
     const [resolution, setResolution] = useState("2K");
@@ -154,6 +159,20 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, notice, onC
                     ...(parsedSize.sceneViewMode ? { sceneViewMode: parsedSize.sceneViewMode } : {}),
                 },
             });
+            const charged = creditAmount(result.chargedCredits ?? 0);
+            recordMediaTrackerCard(
+                {
+                    mediaType: "image",
+                    modelLabel: modelOptionName(model),
+                    chargedCredits: charged.greaterThan(0) ? creditText(charged) : undefined,
+                    items: result.mediaResults.map((item, idx) => ({
+                        mediaId: item.id,
+                        targetId: item.targetId,
+                        name: versionNameMap?.[item.targetId] || `资产图 #${idx + 1}`,
+                    })),
+                },
+                { focus: focusOnSubmit },
+            );
             message.success(translate("comicDrama.createdCountAssetImageTasksCheckProgressInTheMedia", { value0: result.taskCount }));
             onSubmitted?.();
             onClose();

@@ -19,8 +19,15 @@ import io.agentscope.core.model.transport.ProxyConfig;
 import io.agentscope.extensions.model.anthropic.formatter.AnthropicBaseFormatter;
 import io.agentscope.extensions.model.anthropic.formatter.AnthropicChatFormatter;
 import io.agentscope.extensions.model.anthropic.formatter.AnthropicResponseParser;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.Collections;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import lombok.extern.slf4j.Slf4j;
 import reactor.core.publisher.Flux;
@@ -41,6 +48,16 @@ public class CacheWriteAwareAnthropicChatModel extends ChatModelBase {
 
     /** 默认最大输出 Token（与 AgentScope AnthropicChatModel 保持一致）。 */
     private static final long DEFAULT_MAX_TOKENS = 4096L;
+
+    /** 复用 AnthropicClient（内含 OkHttp 连接池与线程池），避免批量请求每次新建导致资源泄漏。 */
+    private static final int MAX_CACHED_CLIENTS = 24;
+    private static final Map<String, AnthropicClient> CLIENT_CACHE = Collections.synchronizedMap(
+            new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, AnthropicClient> eldest) {
+                    return size() > MAX_CACHED_CLIENTS;
+                }
+            });
 
     /** 模型名称。 */
     private final String modelName;
@@ -84,17 +101,40 @@ public class CacheWriteAwareAnthropicChatModel extends ChatModelBase {
         this.formatter = formatter != null ? formatter : new AnthropicChatFormatter();
         this.formatter.cacheTtl(cacheTtl);
 
-        AnthropicOkHttpClient.Builder clientBuilder = AnthropicOkHttpClient.builder();
-        if (apiKey != null) {
-            clientBuilder.apiKey(apiKey);
+        this.client = resolveOrCreateClient(baseUrl, apiKey, proxy);
+    }
+
+    private static AnthropicClient resolveOrCreateClient(String baseUrl, String apiKey, ProxyConfig proxy) {
+        String keyHash = sha256Short(apiKey == null ? "" : apiKey);
+        String cacheKey = (baseUrl == null ? "" : baseUrl.trim()) + "\0" + keyHash + "\0" + (proxy == null ? "" : proxy.toString());
+        synchronized (CLIENT_CACHE) {
+            AnthropicClient existing = CLIENT_CACHE.get(cacheKey);
+            if (existing != null) {
+                return existing;
+            }
+            AnthropicOkHttpClient.Builder clientBuilder = AnthropicOkHttpClient.builder();
+            if (apiKey != null) {
+                clientBuilder.apiKey(apiKey);
+            }
+            if (baseUrl != null) {
+                clientBuilder.baseUrl(baseUrl);
+            }
+            if (proxy != null) {
+                clientBuilder.proxy(proxy.toJavaProxy());
+            }
+            AnthropicClient created = clientBuilder.build();
+            CLIENT_CACHE.put(cacheKey, created);
+            return created;
         }
-        if (baseUrl != null) {
-            clientBuilder.baseUrl(baseUrl);
+    }
+
+    private static String sha256Short(String value) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest).substring(0, 16);
+        } catch (NoSuchAlgorithmException e) {
+            return Integer.toHexString(value.hashCode());
         }
-        if (proxy != null) {
-            clientBuilder.proxy(proxy.toJavaProxy());
-        }
-        this.client = clientBuilder.build();
     }
 
     /** 创建 Builder 实例。 */

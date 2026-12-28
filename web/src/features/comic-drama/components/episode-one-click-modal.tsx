@@ -137,6 +137,7 @@ export function EpisodeOneClickModal({
         setImageModel(lastAsset.model && config.imageModels.includes(lastAsset.model) ? lastAsset.model : config.imageModel || "");
         setVideoModel(lastVideo.model && config.videoModels.includes(lastVideo.model) ? lastVideo.model : config.videoModel || "");
         setVideoResolution(lastVideo.vquality || config.vquality || "720p");
+        setRhythm(DEFAULT_NARRATIVE_RHYTHM);
         setIncludeSplit(needsSplit);
         setIncludeAssets(needsSplit || gaps.missingAssetVersionIds.length > 0);
         setIncludePrompts(needsSplit || gaps.missingPromptShotIds.length > 0);
@@ -394,7 +395,7 @@ export function EpisodeOneClickModal({
                             <div className="text-xs font-semibold text-[var(--studio-ink)]">关键节点停顿（推荐）</div>
                             <div className="text-[11px] text-[var(--studio-muted)]">拆镜头与补资产图后暂停确认，再消耗视频积分</div>
                         </Radio>
-                        <Radio value="auto" className="!m-0 rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface)] p-2.5">
+                        <Radio value="auto" className="m-0! rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface)] p-2.5">
                             <div className="text-xs font-semibold text-[var(--studio-ink)]">全自动直出（省心）</div>
                             <div className="text-[11px] text-[var(--studio-muted)]">一路自动跑完所有勾选步骤直到导出成片</div>
                         </Radio>
@@ -478,7 +479,7 @@ export function EpisodeOneClickModal({
                                 <div>
                                     <label className="mb-1 block text-xs text-[var(--studio-muted)]">单镜时长档位</label>
                                     <Select
-                                        className="w-full"
+                                        className="w-full!"
                                         value={shotDuration}
                                         onChange={setShotDuration}
                                         options={[
@@ -493,7 +494,7 @@ export function EpisodeOneClickModal({
                                 <div>
                                     <label className="mb-1 block text-xs text-[var(--studio-muted)]">视频清晰度</label>
                                     <Select
-                                        className="w-full"
+                                        className="w-full!"
                                         value={videoResolution}
                                         onChange={(val) => {
                                             setVideoResolution(val);

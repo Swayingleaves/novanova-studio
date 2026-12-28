@@ -11,6 +11,7 @@ import type {
     ComicDramaAssetInput,
     ComicDramaAssetVersion,
     ComicDramaAssetVersionInput,
+    ComicDramaAsyncOperationStartResponse,
     ComicDramaBatchTask,
     ComicDramaCanvasBinding,
     ComicDramaChangeImpact,
@@ -121,6 +122,40 @@ export type ComicDramaShotDurationLevel = "short" | "medium" | "long" | "extraLo
 
 export function generateComicDramaShotDraft(input: { projectId: string; episodeId?: string; sceneId?: string; shotCount?: number; rhythm: string; focus: string; shotDuration: ComicDramaShotDurationLevel; model: string; confirmed: true }) {
     return serverPost<ComicDramaShotDraft>(`${COMIC_DRAMA_PATH}/generateShotDraft`, input);
+}
+
+/** 异步启动 AI 拆分镜头，返回 operationId 并通过 SSE 推送逐场进度与流式内容。 */
+export function startGenerateComicDramaShotDraftAsync(input: {
+    projectId: string;
+    episodeId?: string;
+    sceneId?: string;
+    shotCount?: number;
+    rhythm: string;
+    focus: string;
+    shotDuration: ComicDramaShotDurationLevel;
+    model: string;
+    confirmed: true;
+}) {
+    return serverPost<ComicDramaAsyncOperationStartResponse>(`${COMIC_DRAMA_PATH}/generateShotDraftAsync`, input);
+}
+
+/** 异步启动批量或单镜最终提示词合成，返回 operationId 并通过 SSE 推送逐镜进度与流式内容。 */
+export function startComposeComicDramaPromptsAsync(input: {
+    projectId: string;
+    expectedRevision: number;
+    shotIds: string[];
+    model: string;
+    confirmed: true;
+    instruction?: string;
+    mode?: "regenerate" | "refine";
+    skipUnchanged?: boolean;
+}) {
+    return serverPost<ComicDramaAsyncOperationStartResponse>(`${COMIC_DRAMA_PATH}/composePromptsAsync`, input);
+}
+
+/** 取消正在运行的漫剧异步操作（拆镜头 / 提示词合成）。 */
+export function cancelComicDramaOperation(projectId: string, operationId: string) {
+    return serverPost<boolean>(`${COMIC_DRAMA_PATH}/operation/cancel`, { projectId, operationId });
 }
 
 export function confirmComicDramaShotDraft(projectId: string, expectedRevision: number, draftId: string) {

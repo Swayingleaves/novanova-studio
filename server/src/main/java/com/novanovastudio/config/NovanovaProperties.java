@@ -1044,6 +1044,9 @@ public class NovanovaProperties {
             /** 批量合成镜头提示词时同时请求模型的镜头数量 */
             private int composeConcurrency = 4;
 
+            /** 单镜或微批提示词合成调用超时秒数 */
+            private int composePromptTimeoutSeconds = 120;
+
             /**
              * 获取批量合成提示词的并发镜头数量。
              *
@@ -1060,6 +1063,24 @@ public class NovanovaProperties {
              */
             public void setComposeConcurrency(int composeConcurrency) {
                 this.composeConcurrency = composeConcurrency;
+            }
+
+            /**
+             * 获取提示词合成单次调用超时秒数。
+             *
+             * @return int 超时秒数
+             */
+            public int getComposePromptTimeoutSeconds() {
+                return composePromptTimeoutSeconds;
+            }
+
+            /**
+             * 设置提示词合成单次调用超时秒数。
+             *
+             * @param composePromptTimeoutSeconds int 超时秒数
+             */
+            public void setComposePromptTimeoutSeconds(int composePromptTimeoutSeconds) {
+                this.composePromptTimeoutSeconds = composePromptTimeoutSeconds;
             }
         }
 

@@ -76,12 +76,27 @@ public final class StoryboardDtos {
             @NotBlank(message = "business.textModelIsRequired") @Size(max = 256, message = "business.invalidTextModelLength") String model,
             @NotEmpty(message = "business.atLeastOneShotIsRequired") @Size(max = MAX_SHOT_COUNT, message = "business.atMost100Shots") List<@Valid StoryboardShot> shots,
             @Size(max = 300, message = "business.atMost300Assets") List<@Valid StoryboardAsset> assets,
-            @Size(max = 32) List<@Valid PromptReferenceImage> referenceImages) {
+            @Size(max = 32) List<@Valid PromptReferenceImage> referenceImages,
+            @Size(max = 64) String aspectRatio,
+            @Size(max = 500) String eraAtmosphere,
+            @Size(max = 2000) String adjacentContext,
+            @Size(max = 12000) String existingPrompt,
+            @Size(max = 32) String mode,
+            @Size(max = 32) String audioStrategy) {
 
         /** 兼容无参考图映射的 6 参构造。 */
         public ComposePromptsRequest(String scriptContent, String instruction, String visualStyle, String model,
                                      List<StoryboardShot> shots, List<StoryboardAsset> assets) {
-            this(scriptContent, instruction, visualStyle, model, shots, assets, List.of());
+            this(scriptContent, instruction, visualStyle, model, shots, assets, List.of(),
+                    null, null, null, null, null, null);
+        }
+
+        /** 兼容 7 参构造。 */
+        public ComposePromptsRequest(String scriptContent, String instruction, String visualStyle, String model,
+                                     List<StoryboardShot> shots, List<StoryboardAsset> assets,
+                                     List<PromptReferenceImage> referenceImages) {
+            this(scriptContent, instruction, visualStyle, model, shots, assets, referenceImages,
+                    null, null, null, null, null, null);
         }
     }
 
@@ -144,7 +159,18 @@ public final class StoryboardDtos {
             @Size(max = 2000, message = "business.cameraMovementMustNotExceed2000Characters") String cameraMovement,
             @Size(max = 8000, message = "business.finalPromptMustNotExceed8000Characters") String finalPrompt,
             @NotNull(message = "business.linkedAssetsAreRequired") @Size(max = 300, message = "business.atMost300LinkedAssets")
-            List<@NotBlank(message = "business.linkedAssetIDIsRequired") @Size(max = 128, message = "business.invalidLinkedAssetIDLength") String> assetIds) {
+            List<@NotBlank(message = "business.linkedAssetIDIsRequired") @Size(max = 128, message = "business.invalidLinkedAssetIDLength") String> assetIds,
+            @Size(max = 2000) String actionDescription,
+            @Size(max = 1000) String composition) {
+
+        /** 兼容无动作/构图扩展字段的 11 参构造。 */
+        public StoryboardShot(String id, Integer shotNumber, Integer durationSeconds, String visualDescription,
+                              String shotSize, String lightingAtmosphere, String dialogueVoiceover,
+                              String soundEffect, String cameraMovement, String finalPrompt,
+                              List<String> assetIds) {
+            this(id, shotNumber, durationSeconds, visualDescription, shotSize, lightingAtmosphere,
+                    dialogueVoiceover, soundEffect, cameraMovement, finalPrompt, assetIds, null, null);
+        }
     }
 
     /**

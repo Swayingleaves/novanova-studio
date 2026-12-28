@@ -1293,10 +1293,14 @@ export function StageStoryboard({
             .sort((first, second) => second.versionNumber - first.versionNumber)[0] || null;
     }, [activeShot, promptVersions]);
 
-    // 重新生成当前镜头的最终提示词：服务端生成后直接采用，工作区刷新会把新版本带回这张卡片。
+    // 重新生成当前镜头的最终提示词：统一走异步 SSE 合成链路并写入右侧 Nana助手实时进度卡片。
     const regenerateFinalVideoPrompt = () => {
         const projectId = workspace?.projectId;
         if (!activeShot || !projectId || regeneratingFinalPrompt) return;
+        if (!workspace?.settings.visualStyle?.trim()) {
+            handleGenerationError("视觉风格不能为空");
+            return;
+        }
         if (!modelConfig.textModel) {
             message.warning(translate("comicDrama.selectAPromptModel"));
             return;
@@ -1307,26 +1311,26 @@ export function StageStoryboard({
         const rateText = formatTextBillingRate(resolveModelTextBillingConfiguration(modelConfig.modelCosts, targetModel));
         modal.confirm({
             title: `重新生成镜头 #${shotNumber} 最终提示词`,
-            content: `使用文本模型「${modelOptionName(targetModel)}」（${rateText}），按实际消耗 Token 实时结算。是否继续？`,
+            content: `使用文本模型「${modelOptionName(targetModel)}」（${rateText}），按实际消耗 Token 实时结算。确认后将异步流式生成并自动采用。`,
             okText: "确认生成",
             cancelText: "取消",
             onOk: async () => {
                 setRegeneratingFinalPrompt(true);
-                let handledError = false;
                 try {
-                    const result = await composePromptsBatch(projectId, [shotId], targetModel);
-                    if (result.failedShotIds.length > 0) {
-                        handledError = true;
-                        handleGenerationError(result.failureMessage || translate("comicDrama.finalPromptRegenerationFailed"), {
-                            fallbackMessage: translate("comicDrama.finalPromptRegenerationFailed"),
-                            shotId,
-                        });
-                        throw new Error(result.failureMessage || "failed");
-                    } else {
-                        message.success(translate("comicDrama.finalPromptRegeneratedAndAdopted"));
-                    }
+                    const latest = useComicDramaStore.getState().workspace;
+                    if (!latest) return;
+                    const { startComposeComicDramaPromptsAsync } = await import("@/services/api/comic-drama");
+                    const started = await startComposeComicDramaPromptsAsync({
+                        projectId: latest.projectId,
+                        expectedRevision: latest.revision,
+                        shotIds: [shotId],
+                        model: targetModel,
+                        confirmed: true,
+                    });
+                    useComicDramaStore.getState().upsertActiveOperation(started.operation, started.sessionId);
+                    message.info(`已启动镜头 #${shotNumber} 提示词异步合成`);
                 } catch (error) {
-                    if (!handledError) handleGenerationError(error, { shotId });
+                    handleGenerationError(error, { shotId });
                     throw error;
                 } finally {
                     setRegeneratingFinalPrompt(false);

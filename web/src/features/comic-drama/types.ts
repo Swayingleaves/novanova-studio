@@ -68,6 +68,43 @@ export type ComicDramaAgentActiveTurn = {
     liveTimeline: AgentTimelineItem[];
     streamingText: string;
 };
+/** 漫剧异步操作子项快照（拆镜头场次或提示词合成镜头）。 */
+export type ComicDramaOperationItemSnapshot = {
+    id: string;
+    name: string;
+    meta?: string;
+    status: "pending" | "running" | "warning" | "done" | "failed";
+    statusText?: string;
+    detailText?: string;
+    streamThinking?: string;
+    streamOutput?: string;
+    durationMs?: number;
+    chargedCredits?: number | string;
+    totalTokens?: number;
+};
+/** 漫剧异步操作整体快照。 */
+export type ComicDramaActiveOperation = {
+    operationId: string;
+    projectId: string;
+    kind: "splitShots" | "composePrompts";
+    title: string;
+    model: string;
+    status: "running" | "done" | "failed" | "canceled";
+    summary?: string;
+    totalCount: number;
+    completedCount: number;
+    failedCount: number;
+    chargedCredits?: number | string;
+    totalTokens?: number;
+    startedAt: number;
+    items: ComicDramaOperationItemSnapshot[];
+};
+/** 启动漫剧异步操作响应。 */
+export type ComicDramaAsyncOperationStartResponse = {
+    operationId: string;
+    sessionId: string;
+    operation: ComicDramaActiveOperation;
+};
 /** 制片助手历史会话响应。 */
 export type ComicDramaAgentHistoryResponse = {
     sessionId: string;
@@ -76,6 +113,7 @@ export type ComicDramaAgentHistoryResponse = {
     timeline?: AgentTimelineItem[];
     suspendedQuestion?: SuspendedQuestionPayload | null;
     activeTurn?: ComicDramaAgentActiveTurn | null;
+    activeOperations?: ComicDramaActiveOperation[];
 };
 /** 单集一键出集流水线记录。 */
 export type ComicDramaEpisodePipeline = { id: string; projectId: string; episodeId?: string | null; executionMode: "review" | "auto"; currentStep: string; status: "idle" | "running" | "paused" | "completed" | "failed" | "canceled"; config: Record<string, unknown>; progress: Record<string, unknown>; errorMessage: string; createdAt?: string; updatedAt?: string };

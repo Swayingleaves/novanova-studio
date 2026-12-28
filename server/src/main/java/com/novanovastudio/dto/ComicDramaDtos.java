@@ -349,10 +349,19 @@ public final class ComicDramaDtos {
                                         @NotEmpty @Size(max = 100, message = "单次批量合成最多支持100个镜头") List<@NotBlank @Size(max = 64) String> shotIds,
                                         @NotBlank @Size(max = 256) String model,
                                         Long expectedPricingRevision,
-                                        @AssertTrue(message = "合成提示词前必须明确确认费用") boolean confirmed) {
+                                        @AssertTrue(message = "合成提示词前必须明确确认费用") boolean confirmed,
+                                        @Size(max = 2000) String instruction,
+                                        @Size(max = 32) String mode,
+                                        Boolean skipUnchanged) {
         /** 兼容5参构造。 */
         public ComposePromptsRequest(String projectId, long expectedRevision, List<String> shotIds, String model, boolean confirmed) {
-            this(projectId, expectedRevision, shotIds, model, null, confirmed);
+            this(projectId, expectedRevision, shotIds, model, null, confirmed, null, null, null);
+        }
+
+        /** 兼容6参构造。 */
+        public ComposePromptsRequest(String projectId, long expectedRevision, List<String> shotIds, String model,
+                                     Long expectedPricingRevision, boolean confirmed) {
+            this(projectId, expectedRevision, shotIds, model, expectedPricingRevision, confirmed, null, null, null);
         }
     }
 
@@ -538,18 +547,19 @@ public final class ComicDramaDtos {
                                        List<Long> skillIds,
                                        List<com.novanovastudio.agent.dto.AgentTimelineItem> timeline,
                                        Map<String, Object> suspendedQuestion,
-                                       ActiveAgentTurn activeTurn) {
+                                       ActiveAgentTurn activeTurn,
+                                       List<ActiveOperationSnapshot> activeOperations) {
         /** 保留两参数构造方式。 */
         public AgentHistoryResponse(String sessionId,
                                     List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages) {
-            this(sessionId, messages, List.of(), List.of(), null, null);
+            this(sessionId, messages, List.of(), List.of(), null, null, List.of());
         }
 
         /** 保留三参数构造方式。 */
         public AgentHistoryResponse(String sessionId,
                                     List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages,
                                     List<Long> skillIds) {
-            this(sessionId, messages, skillIds, List.of(), null, null);
+            this(sessionId, messages, skillIds, List.of(), null, null, List.of());
         }
 
         /** 保留五参数构造方式。 */
@@ -558,8 +568,94 @@ public final class ComicDramaDtos {
                                     List<Long> skillIds,
                                     List<com.novanovastudio.agent.dto.AgentTimelineItem> timeline,
                                     Map<String, Object> suspendedQuestion) {
-            this(sessionId, messages, skillIds, timeline, suspendedQuestion, null);
+            this(sessionId, messages, skillIds, timeline, suspendedQuestion, null, List.of());
         }
+
+        /** 保留六参数构造方式。 */
+        public AgentHistoryResponse(String sessionId,
+                                    List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages,
+                                    List<Long> skillIds,
+                                    List<com.novanovastudio.agent.dto.AgentTimelineItem> timeline,
+                                    Map<String, Object> suspendedQuestion,
+                                    ActiveAgentTurn activeTurn) {
+            this(sessionId, messages, skillIds, timeline, suspendedQuestion, activeTurn, List.of());
+        }
+    }
+
+    /** 漫剧异步操作单项快照（场次拆镜或单镜提示词合成）。 */
+    public record OperationItemSnapshot(
+            /** 子项标识（如 seg-0 或 shotId）。 */
+            String id,
+            /** 子项名称（如「第1场 · 书房」或「镜头 #3」）。 */
+            String name,
+            /** 子项辅助说明（如「预计约 3 镜」或产出镜数）。 */
+            String meta,
+            /** 子项状态：pending / running / warning / done / failed。 */
+            String status,
+            /** 子项右侧状态文案（如「排队中」「执行中」「第1次重试」「已完成」）。 */
+            String statusText,
+            /** 子项补充详情或失败原因（可持久化）。 */
+            String detailText,
+            /** 执行中累积的思考流预览（仅内存保留，不落库）。 */
+            String streamThinking,
+            /** 执行中累积的生成文本预览（仅内存保留，不落库）。 */
+            String streamOutput,
+            /** 子项执行耗时毫秒数。 */
+            long durationMs,
+            /** 子项已消耗积分。 */
+            @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits,
+            /** 子项已消耗总 Token 数。 */
+            long totalTokens) {
+    }
+
+    /** 漫剧异步操作整体快照，用于页面刷新或切回时续接进度。 */
+    public record ActiveOperationSnapshot(
+            /** 操作唯一标识。 */
+            String operationId,
+            /** 所属漫剧项目标识。 */
+            String projectId,
+            /** 操作类型：splitShots / composePrompts。 */
+            String kind,
+            /** 进度卡片标题。 */
+            String title,
+            /** 使用的文本模型名称。 */
+            String model,
+            /** 操作整体状态：running / done / failed / canceled。 */
+            String status,
+            /** 头部实时汇总文案。 */
+            String summary,
+            /** 子项总数。 */
+            int totalCount,
+            /** 已完成子项数。 */
+            int completedCount,
+            /** 失败子项数。 */
+            int failedCount,
+            /** 当前累计消耗积分。 */
+            @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits,
+            /** 当前累计消耗 Token 数。 */
+            long totalTokens,
+            /** 操作启动时间戳毫秒数。 */
+            long startedAt,
+            /** 按顺序排列的子项快照。 */
+            List<OperationItemSnapshot> items) {
+    }
+
+    /** 启动漫剧异步操作响应。 */
+    public record AsyncOperationStartResponse(
+            /** 异步操作标识。 */
+            String operationId,
+            /** 绑定的项目助手会话标识。 */
+            String sessionId,
+            /** 操作初始快照。 */
+            ActiveOperationSnapshot operation) {
+    }
+
+    /** 取消漫剧异步操作请求。 */
+    public record CancelOperationRequest(
+            /** 所属漫剧项目标识。 */
+            @NotBlank @Size(max = 64) String projectId,
+            /** 待取消的操作标识。 */
+            @NotBlank @Size(max = 64) String operationId) {
     }
 
     /** 漫剧制片助手流式回合受理响应。 */

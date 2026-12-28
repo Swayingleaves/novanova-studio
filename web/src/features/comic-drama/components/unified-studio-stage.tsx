@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Checkbox, Empty, Modal, Spin, Tag, Tooltip } from "antd";
+import { App, Button, Checkbox, Dropdown, Empty, Modal, Spin, Tag, Tooltip } from "antd";
 import {
     AlertCircle,
     ArrowDown,
     ArrowUp,
     AtSign,
+    ChevronDown,
     ChevronUp,
     Clapperboard,
     Columns2,
@@ -51,13 +52,15 @@ import { useMediaAutoRefresh } from "../hooks/use-media-auto-refresh";
 import { usePendingImpactTargets } from "../hooks/use-pending-impact-targets";
 import { formatCardErrorMessage, formatSplitConfigDetails } from "../lib/agent-card-history";
 import { DEFAULT_NARRATIVE_RHYTHM } from "../lib/narrative-rhythm";
-import { useComicDramaStore, type ComicDramaSplitDraftPayload } from "../stores/use-comic-drama-store";
+import { useComicDramaStore, type ComicDramaComposePromptPayload, type ComicDramaSplitDraftPayload } from "../stores/use-comic-drama-store";
 import { useVideoExportSettingsStore } from "../stores/use-video-export-settings-store";
 import {
     listComicDramaAssetVersions,
     listComicDramaAssetVersionsByIds,
     readComicDramaMediaUrl,
     startComicDramaPipeline,
+    startComposeComicDramaPromptsAsync,
+    startGenerateComicDramaShotDraftAsync,
 } from "@/services/api/comic-drama";
 import type {
     ComicDramaAgentActionSuggestion,
@@ -82,7 +85,7 @@ import {
     linkLibraryAssetToShot,
     unlinkShotAssetVersion,
 } from "../lib/link-library-asset";
-import { readPromptBody } from "../lib/prompt-references";
+import { computePromptStaleReason, readPromptBody } from "../lib/prompt-references";
 import { AssetFormDrawer } from "./asset-form-drawer";
 import { AssetImageBatchModal } from "./asset-image-batch-modal";
 import { ComicDramaAgentPanel } from "./comic-drama-agent-panel";
@@ -103,7 +106,7 @@ const INLINE_ASSET_GROUPS: Array<{ type: ComicDramaAssetType; label: string; bat
 ];
 
 type MainViewMode = "list" | "grid" | "preview" | "timeline";
-type ShotFilter = "all" | "missingVideo" | "failed";
+type ShotFilter = "all" | "missingVideo" | "missingPrompt" | "stalePrompt" | "failed";
 type RightTab = "agent" | "inspector";
 
 function latestShotMedia(media: ComicDramaMediaResult[], shotId: string): ComicDramaMediaResult | undefined {
@@ -165,6 +168,10 @@ export function UnifiedStudioStage({
     const pushAgentEvent = useComicDramaStore((state) => state.pushAgentEvent);
     const removeAgentEvent = useComicDramaStore((state) => state.removeAgentEvent);
     const recordAgentCard = useComicDramaStore((state) => state.recordAgentCard);
+    const activeOperations = useComicDramaStore((state) => state.activeOperations);
+    const upsertActiveOperation = useComicDramaStore((state) => state.upsertActiveOperation);
+    const latestCompletedDraftNonce = useComicDramaStore((state) => state.latestCompletedDraftNonce);
+    const recordMediaTrackerCard = useComicDramaStore((state) => state.recordMediaTrackerCard);
     const episodeExportRequest = useComicDramaStore((state) => state.episodeExportRequest);
     const clearEpisodeExportRequest = useComicDramaStore((state) => state.clearEpisodeExportRequest);
     const { handleGenerationError } = useComicDramaErrorGuide();
@@ -198,6 +205,13 @@ export function UnifiedStudioStage({
     const [togglingSubtitleShotId, setTogglingSubtitleShotId] = useState<string | null>(null);
 
     const [draftReviewOpen, setDraftReviewOpen] = useState(false);
+    const prevDraftNonceRef = useRef(latestCompletedDraftNonce);
+    useEffect(() => {
+        if (latestCompletedDraftNonce > prevDraftNonceRef.current) {
+            prevDraftNonceRef.current = latestCompletedDraftNonce;
+            setDraftReviewOpen(true);
+        }
+    }, [latestCompletedDraftNonce]);
     const [previewPromptShotId, setPreviewPromptShotId] = useState<string | null>(null);
 
     // Nana助手新增交互卡片或任务状态时，自动展开右侧面板并切到 Nana助手标签
@@ -423,6 +437,35 @@ export function UnifiedStudioStage({
         return map;
     }, [episodeShots, activeMedia]);
 
+    // 订阅运行中的提示词合成异步任务，锁定对应按钮防双击重复扣费。
+    const runningComposeOp = useMemo(
+        () => activeOperations.find((op) => op.kind === "composePrompts" && op.status === "running") || null,
+        [activeOperations],
+    );
+    const runningPromptShotIds = useMemo(() => {
+        const set = new Set<string>();
+        if (runningComposeOp) {
+            for (const item of runningComposeOp.items) {
+                if (item.status !== "done" && item.status !== "failed") {
+                    set.add(item.id);
+                }
+            }
+        }
+        return set;
+    }, [runningComposeOp]);
+
+    const promptStaleByShotId = useMemo(() => {
+        const map = new Map<string, string>();
+        for (const shot of episodeShots) {
+            const prompt = adoptedPrompts.get(shot.id);
+            const media = shotMediaMap.get(shot.id);
+            const hasStoryboardImg = Boolean(media && media.mediaType === "image" && readComicDramaMediaUrl(media.resultData));
+            const reason = computePromptStaleReason(shot, prompt || null, workspace?.settings || null, assetImageByVersionId, hasStoryboardImg);
+            if (reason) map.set(shot.id, reason);
+        }
+        return map;
+    }, [episodeShots, adoptedPrompts, shotMediaMap, workspace?.settings, assetImageByVersionId]);
+
     const filteredShots = useMemo(() => {
         if (filter === "missingVideo") {
             return episodeShots.filter((shot) => {
@@ -430,26 +473,34 @@ export function UnifiedStudioStage({
                 return !(m && m.mediaType === "video" && (m.status === "completed" || m.status === "needsUpdate") && readComicDramaMediaUrl(m.resultData));
             });
         }
+        if (filter === "missingPrompt") {
+            return episodeShots.filter((shot) => !adoptedPrompts.has(shot.id));
+        }
+        if (filter === "stalePrompt") {
+            return episodeShots.filter((shot) => promptStaleByShotId.has(shot.id));
+        }
         if (filter === "failed") {
             return episodeShots.filter((shot) => shotMediaMap.get(shot.id)?.status === "failed");
         }
         return episodeShots;
-    }, [episodeShots, filter, shotMediaMap]);
+    }, [episodeShots, filter, shotMediaMap, adoptedPrompts, promptStaleByShotId]);
 
     const stats = useMemo(() => {
         let missingVideo = 0;
         let failed = 0;
         let missingPrompt = 0;
+        let stalePrompt = 0;
         for (const shot of episodeShots) {
             const m = shotMediaMap.get(shot.id);
             const hasVideo = Boolean(m && m.mediaType === "video" && (m.status === "completed" || m.status === "needsUpdate") && readComicDramaMediaUrl(m.resultData));
             if (!hasVideo) missingVideo += 1;
             if (m?.status === "failed") failed += 1;
             if (!adoptedPrompts.has(shot.id)) missingPrompt += 1;
+            if (promptStaleByShotId.has(shot.id)) stalePrompt += 1;
         }
         const totalDuration = episodeShots.reduce((acc, s) => acc + Number(s.durationSeconds || 0), 0);
-        return { missingVideo, failed, missingPrompt, totalDuration };
-    }, [episodeShots, shotMediaMap, adoptedPrompts]);
+        return { missingVideo, failed, missingPrompt, stalePrompt, totalDuration };
+    }, [episodeShots, shotMediaMap, adoptedPrompts, promptStaleByShotId]);
 
     if (!workspace) return null;
 
@@ -508,39 +559,21 @@ export function UnifiedStudioStage({
                     return;
                 }
                 setSplitting(true);
-                const runningEventId = pushAgentEvent({
-                    kind: "info",
-                    status: "running",
-                    title: `正在拆分镜头 · ${targetEpLabel}`,
-                    description: "正在解析分集剧本、规划镜号与景别调度，请稍候…",
-                });
                 try {
-                    const draft = await generateShotDraft({
+                    const started = await startGenerateComicDramaShotDraftAsync({
+                        projectId: workspace.projectId,
                         episodeId: payload.episodeId,
                         shotCount: payload.shotCount ?? undefined,
                         rhythm: payload.rhythm,
                         focus: payload.focus,
                         shotDuration: payload.shotDuration,
                         model: payload.model,
+                        confirmed: true,
                     });
-                    const count = Array.isArray(draft.draftData?.shots) ? draft.draftData.shots.length : 0;
-                    const charged = creditAmount(draft.chargedCredits ?? 0);
-                    const costTag = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分` : undefined;
-                    removeAgentEvent(runningEventId);
-                    recordAgentCard({
-                        title: `镜头拆分草稿已生成（共 ${count} 镜）`,
-                        tag: costTag,
-                        description: charged.greaterThan(0)
-                            ? `本次消耗 ${creditText(charged)} 积分，请在左右对比审核弹窗中检查并微调草稿，确认后写入正式分镜清单。`
-                            : "请在左右对比审核弹窗中检查并微调草稿，确认后写入正式分镜清单。",
-                        outcome: "done",
-                        action: { type: "openDraftReview", label: "审核并左右对比" },
-                    });
-                    setDraftReviewOpen(true);
+                    upsertActiveOperation(started.operation, started.sessionId);
                 } catch (error) {
-                    removeAgentEvent(runningEventId);
                     recordAgentCard({
-                        title: `AI 拆分镜头失败 · ${targetEpLabel}`,
+                        title: `AI 拆分镜头启动失败 · ${targetEpLabel}`,
                         tag: modelDisplay,
                         description: formatCardErrorMessage(error, "AI 拆镜头失败"),
                         outcome: "error",
@@ -710,7 +743,16 @@ export function UnifiedStudioStage({
         }
     };
 
-    const handleComposeSinglePrompt = (shot: ComicDramaShot) => {
+    const handleComposeSinglePrompt = (
+        shot: ComicDramaShot,
+        preset?: { instruction?: string; mode?: "regenerate" | "refine" },
+    ) => {
+        if (runningComposeOp) {
+            setRightOpen(true);
+            setRightTab("agent");
+            message.info("当前已有提示词合成任务在运行中，请等待完成或先在右侧取消");
+            return;
+        }
         if (!workspace.settings.visualStyle?.trim()) {
             handleGenerationError("视觉风格不能为空");
             return;
@@ -719,27 +761,44 @@ export function UnifiedStudioStage({
             message.warning("请先在模型设置中选择默认文本模型");
             return;
         }
-        const hasExistingPrompt = adoptedPrompts.has(shot.id);
-        const actionVerb = hasExistingPrompt ? "重写" : "生成";
+        const existingPrompt = adoptedPrompts.get(shot.id);
+        const hasExistingPrompt = Boolean(existingPrompt);
+        const missingAssetCount = (shot.assetVersionIds || []).filter((id) => !assetImageByVersionId.has(id)).length;
+        const actionVerb = preset?.mode === "refine" ? "精修" : hasExistingPrompt ? "重写" : "生成";
         const modelDisplay = modelOptionName(promptModel);
         const cardTitle = `待确认 · AI ${actionVerb}镜头 #${shot.shotNumber} 最终提示词`;
-        const cardDescription = `使用文本模型「${modelDisplay}」（${promptBillingRate}），按实际消耗 Token 实时结算。确认后将按导演脚本流生成并自动采用；也可直接在下方输入修改要求交由${assistantName}处理。`;
+        const cardDescription = `按实际消耗 Token 实时结算（${promptBillingRate}）。可选择模型或补充导演微调指令，确认后流式生成并自动采用。`;
         setSelectedShotId(shot.id);
         setMentionedShotIds((prev) => (prev.includes(shot.id) ? prev : [...prev, shot.id]));
         const eventId = pushAgentEvent({
             dedupeKey: `composePrompt:${shot.id}`,
-            kind: "approval",
+            kind: "composeConfig",
             status: "pending",
             title: cardTitle,
             tag: modelDisplay,
             description: cardDescription,
-            confirmLabel: hasExistingPrompt ? "确认重写" : "确认生成",
+            confirmLabel: hasExistingPrompt ? `确认${actionVerb}` : "确认生成",
             cancelLabel: "取消",
-            onConfirm: async () => {
+            composeDefaults: {
+                model: promptModel,
+                instruction: preset?.instruction || "",
+                mode: preset?.mode || "regenerate",
+                missingAssetCount,
+                manualEditWarning: existingPrompt?.sourceType === "manual",
+                onFixMissingAssets: missingAssetCount > 0
+                    ? () => void openAssetBatchForShots([shot], true)
+                    : undefined,
+            },
+            onConfirm: async (rawPayload) => {
+                const payload = rawPayload as ComicDramaComposePromptPayload | undefined;
+                const effectiveModel = payload?.model || promptModel;
+                const effectiveDisplay = modelOptionName(effectiveModel);
                 recordAgentCard({
                     title: cardTitle,
-                    tag: modelDisplay,
-                    description: cardDescription,
+                    tag: effectiveDisplay,
+                    description: payload?.instruction
+                        ? `${cardDescription}\n微调指令：${payload.instruction}`
+                        : cardDescription,
                     outcome: "confirmed",
                 });
                 removeAgentEvent(eventId);
@@ -747,7 +806,7 @@ export function UnifiedStudioStage({
                 if (!latestWorkspace?.settings.visualStyle?.trim()) {
                     recordAgentCard({
                         title: `镜头 #${shot.shotNumber} 最终提示词${actionVerb}失败`,
-                        tag: modelDisplay,
+                        tag: effectiveDisplay,
                         description: "视觉风格不能为空",
                         outcome: "error",
                     }, { focus: false });
@@ -755,60 +814,21 @@ export function UnifiedStudioStage({
                     return;
                 }
                 setComposingShotId(shot.id);
-                const runningEventId = pushAgentEvent({
-                    kind: "info",
-                    status: "running",
-                    title: `正在${actionVerb}镜头 #${shot.shotNumber} 最终提示词`,
-                    description: `正在使用模型「${modelDisplay}」按导演脚本流生成并自动采用，请稍候…`,
-                });
                 try {
-                    const res = await composePromptsBatch(latestWorkspace.projectId, [shot.id], promptModel);
-                    if (res.succeededShotIds.length === 0) {
-                        const errMsg = res.failureMessage || "生成最终提示词失败";
-                        removeAgentEvent(runningEventId);
-                        recordAgentCard({
-                            title: `镜头 #${shot.shotNumber} 最终提示词${actionVerb}失败`,
-                            tag: modelDisplay,
-                            description: errMsg,
-                            outcome: "error",
-                        }, { focus: false });
-                        handleGenerationError(errMsg, {
-                            fallbackMessage: "生成最终提示词失败",
-                            shotId: shot.id,
-                        });
-                        return;
-                    }
-                    const latestAdopted = (useComicDramaStore.getState().workspace?.promptVersions || [])
-                        .filter((item) => item.shotId === shot.id && item.status === "adopted")
-                        .sort((a, b) => b.versionNumber - a.versionNumber)[0];
-                    const previewLines = readPromptBody(latestAdopted)
-                        .split(/\r?\n/)
-                        .map((line) => line.trim())
-                        .filter(Boolean)
-                        .slice(0, 3)
-                        .map((line) => (line.length > 72 ? `${line.slice(0, 72)}…` : line));
-                    const charged = creditAmount(res.tokenUsage?.consumedCredits ?? res.chargedCredits ?? 0);
-                    const totalTokens = res.tokenUsage?.totalTokens || 0;
-                    const costTag = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分` : "免费";
-                    const tokenSuffix = totalTokens > 0 ? `（${formatTokenCount(totalTokens)} tokens）` : "";
-                    const costDesc = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分${tokenSuffix}` : `免费${tokenSuffix}`;
-                    const versionSuffix = latestAdopted ? ` (v${latestAdopted.versionNumber})` : "";
-                    setMentionedShotIds((prev) => (prev.includes(shot.id) ? prev : [...prev, shot.id]));
-                    removeAgentEvent(runningEventId);
-                    recordAgentCard({
-                        title: `已完成镜头 #${shot.shotNumber} 最终提示词${actionVerb}${versionSuffix}`,
-                        tag: costTag,
-                        description: `已自动采用为最新版本，文本模型「${modelDisplay}」本次${costDesc}。已关联 @#${shot.shotNumber}，可直接继续对话微调或点击查看全文。`,
-                        details: previewLines.length > 0 ? previewLines : undefined,
-                        outcome: "done",
-                        action: { type: "previewPrompt", shotId: shot.id, label: "查看完整提示词" },
+                    const started = await startComposeComicDramaPromptsAsync({
+                        projectId: latestWorkspace.projectId,
+                        expectedRevision: latestWorkspace.revision,
+                        shotIds: [shot.id],
+                        model: effectiveModel,
+                        confirmed: true,
+                        instruction: payload?.instruction || undefined,
+                        mode: payload?.mode || "regenerate",
                     });
-                    message.success(`镜头 #${shot.shotNumber} 最终提示词已${actionVerb}并采用${versionSuffix}`);
+                    upsertActiveOperation(started.operation, started.sessionId);
                 } catch (error) {
-                    removeAgentEvent(runningEventId);
                     recordAgentCard({
-                        title: `镜头 #${shot.shotNumber} 最终提示词${actionVerb}失败`,
-                        tag: modelDisplay,
+                        title: `镜头 #${shot.shotNumber} 最终提示词${actionVerb}启动失败`,
+                        tag: effectiveDisplay,
                         description: formatCardErrorMessage(error, "生成最终提示词失败"),
                         outcome: "error",
                     }, { focus: false });
@@ -822,61 +842,76 @@ export function UnifiedStudioStage({
 
     const executeBatchComposePrompts = async (
         targets: string[],
-        options?: { showAgentCard?: boolean; rethrowOnError?: boolean; suggestionKey?: string },
+        options?: {
+            showAgentCard?: boolean;
+            rethrowOnError?: boolean;
+            suggestionKey?: string;
+            model?: string;
+            instruction?: string;
+            mode?: "regenerate" | "refine";
+            skipUnchanged?: boolean;
+        },
     ): Promise<boolean> => {
-        const showAgentCard = Boolean(options?.showAgentCard);
-        const modelDisplay = modelOptionName(promptModel);
-        const runningEventId = showAgentCard
-            ? pushAgentEvent({
-                kind: "info",
-                status: "running",
-                title: `正在合成 ${targets.length} 个镜头的最终提示词`,
-                description: `使用模型「${modelDisplay}」，按实际消耗 Token 实时结算…`,
-            })
-            : "";
-        setBatchComposing(true);
-        let handledError = false;
-        try {
-            const res = await composePromptsBatch(workspace.projectId, targets, promptModel);
-            if (res.succeededShotIds.length === 0 && res.failureMessage) {
-                handledError = true;
-                if (runningEventId) removeAgentEvent(runningEventId);
-                recordAgentCard({
-                    title: "批量合成提示词失败",
-                    tag: modelDisplay,
-                    description: res.failureMessage,
-                    outcome: "error",
-                }, { focus: false });
-                handleGenerationError(res.failureMessage, { fallbackMessage: "批量合成提示词失败", shotId: targets[0] });
-                if (options?.rethrowOnError) throw new Error(res.failureMessage);
-                return false;
-            }
-            if (runningEventId) {
-                const charged = creditAmount(res.tokenUsage?.consumedCredits ?? res.chargedCredits ?? 0);
-                const totalTokens = res.tokenUsage?.totalTokens || 0;
-                const costTag = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分` : "免费";
-                const tokenSuffix = totalTokens > 0 ? `（${formatTokenCount(totalTokens)} tokens）` : "";
-                const costDesc = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分${tokenSuffix}` : `免费${tokenSuffix}`;
-                removeAgentEvent(runningEventId);
-                recordAgentCard({
-                    title: `已完成 ${res.succeededShotIds.length} 个镜头提示词合成`,
-                    tag: costTag,
-                    description: `已采用最新版本提示词，文本模型「${modelDisplay}」本次${costDesc}。`,
-                    outcome: "done",
-                    suggestionKey: options?.suggestionKey,
+        const effectiveModel = options?.model || promptModel;
+        const modelDisplay = modelOptionName(effectiveModel);
+        if (options?.showAgentCard) {
+            setBatchComposing(true);
+            try {
+                const latestWorkspace = useComicDramaStore.getState().workspace;
+                if (!latestWorkspace) return false;
+                const started = await startComposeComicDramaPromptsAsync({
+                    projectId: latestWorkspace.projectId,
+                    expectedRevision: latestWorkspace.revision,
+                    shotIds: targets,
+                    model: effectiveModel,
+                    confirmed: true,
+                    instruction: options?.instruction || undefined,
+                    mode: options?.mode || "regenerate",
+                    skipUnchanged: options?.skipUnchanged,
                 });
-            }
-            message.success(`已为 ${res.succeededShotIds.length} 个镜头合成并采用最终提示词`);
-            return true;
-        } catch (error) {
-            if (runningEventId) removeAgentEvent(runningEventId);
-            if (!handledError) {
+                upsertActiveOperation(started.operation, started.sessionId);
+                if (options.suggestionKey) {
+                    recordAgentCard({
+                        title: `已启动批量合成 ${targets.length} 个镜头提示词`,
+                        tag: modelDisplay,
+                        description: "已在下方展开实时逐镜进度卡片，可点击任一镜头查看生成流或中途取消。",
+                        outcome: "confirmed",
+                        suggestionKey: options.suggestionKey,
+                    }, { focus: false });
+                }
+                return true;
+            } catch (error) {
                 recordAgentCard({
-                    title: "批量合成提示词失败",
+                    title: "批量合成提示词启动失败",
                     tag: modelDisplay,
                     description: formatCardErrorMessage(error, "批量合成提示词失败"),
                     outcome: "error",
                 }, { focus: false });
+                handleGenerationError(error, { fallbackMessage: "批量合成提示词失败", shotId: targets[0] });
+                if (options?.rethrowOnError) throw error;
+                return false;
+            } finally {
+                setBatchComposing(false);
+            }
+        }
+        setBatchComposing(true);
+        let handledError = false;
+        try {
+            const res = await composePromptsBatch(workspace.projectId, targets, effectiveModel);
+            if (res.succeededShotIds.length === 0 && res.failureMessage) {
+                handledError = true;
+                handleGenerationError(res.failureMessage, { fallbackMessage: "批量合成提示词失败", shotId: targets[0] });
+                if (options?.rethrowOnError) throw new Error(res.failureMessage);
+                return false;
+            }
+            if (res.failedShotIds.length > 0) {
+                message.warning(`已合成 ${res.succeededShotIds.length} 个镜头，失败 ${res.failedShotIds.length} 个`);
+            } else {
+                message.success(`已为 ${res.succeededShotIds.length} 个镜头合成并采用最终提示词`);
+            }
+            return true;
+        } catch (error) {
+            if (!handledError) {
                 handleGenerationError(error, { fallbackMessage: "批量合成提示词失败", shotId: targets[0] });
             }
             if (options?.rethrowOnError) throw error;
@@ -886,7 +921,13 @@ export function UnifiedStudioStage({
         }
     };
 
-    const handleBatchComposeMissingPrompts = (shotIds?: string[]) => {
+    const handleBatchComposeMissingPrompts = (shotIds?: string[], overrideLabel?: string, overrideModel?: string) => {
+        if (runningComposeOp) {
+            setRightOpen(true);
+            setRightTab("agent");
+            message.info("当前已有提示词合成任务在运行中，请等待完成或先在右侧取消");
+            return;
+        }
         if (!workspace.settings.visualStyle?.trim()) {
             handleGenerationError("视觉风格不能为空");
             return;
@@ -898,31 +939,62 @@ export function UnifiedStudioStage({
             message.info("当前分集所有镜头均已具备最终提示词");
             return;
         }
-        if (!promptModel) {
+        const targetModel = overrideModel || promptModel;
+        if (!targetModel) {
             message.warning("请先在模型设置中选择默认文本模型");
             return;
         }
-        const modelDisplay = modelOptionName(promptModel);
-        const cardTitle = `待确认 · 批量合成 ${targets.length} 个镜头提示词`;
-        const cardDescription = `使用文本模型「${modelDisplay}」（${promptBillingRate}），按实际消耗 Token 实时结算。确认后将并行生成并采用最新版本；也可直接向${assistantName}说明特定镜头要求。`;
+        const targetShotObjs = targets
+            .map((id) => workspace.shots.find((s) => s.id === id))
+            .filter((s): s is ComicDramaShot => Boolean(s));
+        const missingAssetIds = new Set<string>();
+        for (const s of targetShotObjs) {
+            for (const vid of s.assetVersionIds || []) {
+                if (!assetImageByVersionId.has(vid)) missingAssetIds.add(vid);
+            }
+        }
+        const hasManualEdit = targets.some((id) => adoptedPrompts.get(id)?.sourceType === "manual");
+        const modelDisplay = modelOptionName(targetModel);
+        const cardTitle = overrideLabel || `待确认 · 批量合成 ${targets.length} 个镜头提示词`;
+        const cardDescription = `按实际消耗 Token 实时结算（${promptBillingRate}）。可选择模型或补充统一导演指令，确认后流式生成并采用最新版本。`;
         const eventId = pushAgentEvent({
             dedupeKey: `composePromptsBatch:${episodeId}`,
-            kind: "approval",
+            kind: "composeConfig",
             status: "pending",
             title: cardTitle,
             tag: modelDisplay,
             description: cardDescription,
             confirmLabel: "确认生成",
             cancelLabel: "取消",
-            onConfirm: async () => {
+            composeDefaults: {
+                model: targetModel,
+                instruction: "",
+                mode: "regenerate",
+                missingAssetCount: missingAssetIds.size,
+                manualEditWarning: hasManualEdit,
+                onFixMissingAssets: missingAssetIds.size > 0
+                    ? () => void openAssetBatchForShots(targetShotObjs, true)
+                    : undefined,
+            },
+            onConfirm: async (rawPayload) => {
+                const payload = rawPayload as ComicDramaComposePromptPayload | undefined;
+                const chosenModel = payload?.model || targetModel;
+                const chosenDisplay = modelOptionName(chosenModel);
                 recordAgentCard({
                     title: cardTitle,
-                    tag: modelDisplay,
-                    description: cardDescription,
+                    tag: chosenDisplay,
+                    description: payload?.instruction
+                        ? `${cardDescription}\n微调指令：${payload.instruction}`
+                        : cardDescription,
                     outcome: "confirmed",
                 });
                 removeAgentEvent(eventId);
-                await executeBatchComposePrompts(targets, { showAgentCard: true });
+                await executeBatchComposePrompts(targets, {
+                    showAgentCard: true,
+                    model: chosenModel,
+                    instruction: payload?.instruction || undefined,
+                    mode: payload?.mode || "regenerate",
+                });
             },
         });
     };
@@ -971,7 +1043,11 @@ export function UnifiedStudioStage({
     };
 
     // 响应 AI 制片助手建议卡片：在对话内确认后直接进入预扣费与生成扣费流程，不再弹出二次预算确认窗
-    const handleAgentSuggestion = async (suggestion: ComicDramaAgentActionSuggestion, suggestionKey: string): Promise<boolean> => {
+    const handleAgentSuggestion = async (
+        suggestion: ComicDramaAgentActionSuggestion,
+        suggestionKey: string,
+        overrideModel?: string,
+    ): Promise<boolean> => {
         switch (suggestion.actionType) {
             case "oneClickEpisode": {
                 const needsSplit = episodeShots.length === 0;
@@ -1132,16 +1208,24 @@ export function UnifiedStudioStage({
                         },
                     });
                     const charged = creditAmount(result.chargedCredits ?? 0);
-                    const costTag = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分` : "免费";
                     const costText = charged.greaterThan(0) ? `本次预扣 ${creditText(charged)} 积分` : "本次免费";
                     removeAgentEvent(eventId);
-                    recordAgentCard({
-                        title: `已提交 ${result.taskCount} 个资产图生成任务`,
-                        tag: costTag,
-                        description: `模型：${modelOptionName(model)}，${costText}并进入后台生成队列（生成失败自动退还）。`,
-                        outcome: "done",
-                        suggestionKey,
-                    });
+                    recordMediaTrackerCard(
+                        {
+                            mediaType: "image",
+                            modelLabel: modelOptionName(model),
+                            chargedCredits: charged.greaterThan(0) ? creditText(charged) : undefined,
+                            items: result.mediaResults.map((item, idx) => {
+                                const meta = assetVersionMetaMap.get(item.targetId);
+                                return {
+                                    mediaId: item.id,
+                                    targetId: item.targetId,
+                                    name: meta ? `${meta.assetName}-${meta.versionName}` : `资产图 #${idx + 1}`,
+                                };
+                            }),
+                        },
+                        { suggestionKey },
+                    );
                     message.success(`${translate("comicDrama.createdCountAssetImageTasksCheckProgressInTheMedia", { value0: result.taskCount })}（${costText}）`);
                     return true;
                 } catch (error) {
@@ -1161,22 +1245,23 @@ export function UnifiedStudioStage({
                     handleGenerationError("视觉风格不能为空");
                     return false;
                 }
-                if (!promptModel) {
+                const effectiveModel = overrideModel || promptModel;
+                if (!effectiveModel) {
                     message.warning("请先在模型设置中选择默认文本模型");
                     return false;
                 }
                 const targets = suggestion.shotIds.length > 0
                     ? suggestion.shotIds.filter((id) => workspace.shots.some((s) => s.id === id))
-                    : episodeShots.filter((shot) => !adoptedPrompts.has(shot.id)).map((shot) => shot.id);
+                    : episodeShots.filter((shot) => !adoptedPrompts.has(shot.id) || promptStaleByShotId.has(shot.id)).map((shot) => shot.id);
                 if (suggestion.shotIds.length > 0 && targets.length === 0) {
                     message.warning("目标镜头已不存在");
                     return false;
                 }
                 if (targets.length === 0) {
-                    message.info("当前分集所有镜头均已具备最终提示词");
+                    message.info("当前分集所有镜头均已具备最新最终提示词");
                     return true;
                 }
-                return await executeBatchComposePrompts(targets, { showAgentCard: true, suggestionKey });
+                return await executeBatchComposePrompts(targets, { showAgentCard: true, suggestionKey, model: effectiveModel });
             }
             case "generateVideos": {
                 const rawTargets = suggestion.shotIds.length > 0
@@ -1253,16 +1338,25 @@ export function UnifiedStudioStage({
                 try {
                     const res = await createGenerationTask({ targetType: "shot", targetIds, model, settings });
                     const charged = creditAmount(res.chargedCredits ?? 0);
-                    const costTag = charged.greaterThan(0) ? `消耗 ${creditText(charged)} 积分` : "免费";
                     const costText = charged.greaterThan(0) ? `本次预扣 ${creditText(charged)} 积分` : "本次免费";
                     removeAgentEvent(eventId);
-                    recordAgentCard({
-                        title: `已提交 ${res.taskCount} 个镜头视频生成任务`,
-                        tag: costTag,
-                        description: `模型：${modelOptionName(model)}，${costText}并进入后台生成队列（生成失败自动退还）。`,
-                        outcome: "done",
-                        suggestionKey,
-                    });
+                    const shotById = new Map(workspace.shots.map((shot) => [shot.id, shot]));
+                    recordMediaTrackerCard(
+                        {
+                            mediaType: "video",
+                            modelLabel: modelOptionName(model),
+                            chargedCredits: charged.greaterThan(0) ? creditText(charged) : undefined,
+                            items: res.mediaResults.map((item, idx) => {
+                                const shot = shotById.get(item.targetId);
+                                return {
+                                    mediaId: item.id,
+                                    targetId: item.targetId,
+                                    name: shot ? `镜头 #${shot.shotNumber}` : `镜头 ${idx + 1}`,
+                                };
+                            }),
+                        },
+                        { suggestionKey },
+                    );
                     message.success(
                         `${isBatch
                             ? translate("comicDrama.createdCountVideoGenerationTasksStoryboardProgressWillUpdateAutomatically", { value0: res.taskCount })
@@ -1622,6 +1716,8 @@ export function UnifiedStudioStage({
                                             {([
                                                 { key: "all" as const, label: `全部 (${episodeShots.length})` },
                                                 { key: "missingVideo" as const, label: `缺视频 (${stats.missingVideo})` },
+                                                ...(stats.missingPrompt > 0 ? [{ key: "missingPrompt" as const, label: `缺提示词 (${stats.missingPrompt})` }] : []),
+                                                ...(stats.stalePrompt > 0 ? [{ key: "stalePrompt" as const, label: `需更新 (${stats.stalePrompt})` }] : []),
                                                 ...(stats.failed > 0 ? [{ key: "failed" as const, label: `失败 (${stats.failed})` }] : []),
                                             ] satisfies Array<{ key: ShotFilter; label: string }>).map((chip) => (
                                                 <button
@@ -1648,14 +1744,57 @@ export function UnifiedStudioStage({
                                     <Button size="small" icon={<Sparkles className="size-3.5" />} onClick={() => openSplitModal()}>
                                         AI 拆镜头
                                     </Button>
-                                    {episodeShots.length > 0 && stats.missingPrompt > 0 ? (
-                                        <Button
-                                            size="small"
-                                            loading={batchComposing}
-                                            onClick={() => handleBatchComposeMissingPrompts()}
-                                        >
-                                            补齐提示词 ({stats.missingPrompt})
-                                        </Button>
+                                    {episodeShots.length > 0 ? (
+                                        runningComposeOp ? (
+                                            <Button
+                                                size="small"
+                                                loading
+                                                onClick={() => {
+                                                    setRightOpen(true);
+                                                    setRightTab("agent");
+                                                }}
+                                            >
+                                                提示词合成中 ({runningComposeOp.completedCount}/{runningComposeOp.totalCount})
+                                            </Button>
+                                        ) : stats.missingPrompt > 0 ? (
+                                            <Button
+                                                size="small"
+                                                loading={batchComposing}
+                                                onClick={() => handleBatchComposeMissingPrompts()}
+                                            >
+                                                补齐提示词 ({stats.missingPrompt})
+                                            </Button>
+                                        ) : (
+                                            <Dropdown
+                                                menu={{
+                                                    items: [
+                                                        ...(stats.stalePrompt > 0
+                                                            ? [{
+                                                                key: "stale",
+                                                                label: `重合成已过期提示词 (${stats.stalePrompt})`,
+                                                                onClick: () => handleBatchComposeMissingPrompts(
+                                                                    episodeShots.filter((s) => promptStaleByShotId.has(s.id)).map((s) => s.id),
+                                                                    `待确认 · 同步重写 ${stats.stalePrompt} 个已过期提示词`,
+                                                                ),
+                                                            }]
+                                                            : []),
+                                                        {
+                                                            key: "all",
+                                                            label: `批量重写本集全部 (${episodeShots.length})`,
+                                                            onClick: () => handleBatchComposeMissingPrompts(
+                                                                episodeShots.map((s) => s.id),
+                                                                `待确认 · 批量重写本集 ${episodeShots.length} 个镜头提示词`,
+                                                            ),
+                                                        },
+                                                    ],
+                                                }}
+                                            >
+                                                <Button size="small" loading={batchComposing}>
+                                                    {stats.stalePrompt > 0 ? `需更新 (${stats.stalePrompt})` : "重写提示词"}
+                                                    <ChevronDown className="ml-1 inline size-3" />
+                                                </Button>
+                                            </Dropdown>
+                                        )
                                     ) : null}
                                     {episodeShots.length > 0 ? (
                                         <Button
@@ -1993,6 +2132,9 @@ export function UnifiedStudioStage({
                                                                         重生成
                                                                     </Button>
                                                                 ) : null}
+                                                                <Button size="small" type="text" onClick={(e) => { e.stopPropagation(); setPreviewPromptShotId(shot.id); }}>
+                                                                    {runningPromptShotIds.has(shot.id) ? "合成中…" : !adoptedPrompts.has(shot.id) ? "缺词" : promptStaleByShotId.has(shot.id) ? "需更新" : `v${adoptedPrompts.get(shot.id)!.versionNumber}`}
+                                                                </Button>
                                                                 <Button size="small" type="text" onClick={(e) => { e.stopPropagation(); handleMentionShot(shot.id); }}>
                                                                     @AI
                                                                 </Button>
@@ -2152,8 +2294,15 @@ export function UnifiedStudioStage({
                                                         {/* 第 4 栏：最终视频提示词（宽屏独立成列，中小屏折到下方） */}
                                                         <div className="flex min-w-0 flex-col gap-1.5 border-t border-[var(--studio-line)] pt-2 lg:col-span-3 2xl:col-span-1 2xl:border-l 2xl:border-t-0 2xl:pl-3.5 2xl:pt-0">
                                                             <div className="flex shrink-0 items-center justify-between gap-2">
-                                                                <span className="text-[11px] font-medium text-[var(--studio-muted)]">
-                                                                    最终视频提示词 {prompt ? `· v${prompt.versionNumber}` : ""}
+                                                                <span className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--studio-muted)]">
+                                                                    <span>最终视频提示词 {prompt ? `· v${prompt.versionNumber}` : ""}</span>
+                                                                    {promptStaleByShotId.has(shot.id) ? (
+                                                                        <Tooltip title={promptStaleByShotId.get(shot.id)}>
+                                                                            <span className="rounded bg-[color-mix(in_srgb,var(--studio-warning)_16%,transparent)] px-1 py-0.5 text-[10px] text-[var(--studio-warning)]">
+                                                                                需更新
+                                                                            </span>
+                                                                        </Tooltip>
+                                                                    ) : null}
                                                                 </span>
                                                                 <div className="flex items-center gap-0.5">
                                                                     {prompt ? (
@@ -2161,7 +2310,7 @@ export function UnifiedStudioStage({
                                                                             size="small"
                                                                             type="text"
                                                                             icon={<Maximize2 className="size-3" />}
-                                                                            title="放大查看最终提示词"
+                                                                            title="放大查看最终提示词 / 历史版本"
                                                                             aria-label={`放大查看镜头 #${shot.shotNumber} 最终提示词`}
                                                                             onClick={(e) => { e.stopPropagation(); setPreviewPromptShotId(shot.id); }}
                                                                         />
@@ -2169,11 +2318,12 @@ export function UnifiedStudioStage({
                                                                     <Button
                                                                         size="small"
                                                                         type="text"
-                                                                        loading={composingShotId === shot.id}
+                                                                        loading={composingShotId === shot.id || runningPromptShotIds.has(shot.id)}
+                                                                        disabled={Boolean(runningComposeOp) || composingShotId === shot.id}
                                                                         icon={<Sparkles className="size-3" />}
                                                                         onClick={(e) => { e.stopPropagation(); handleComposeSinglePrompt(shot); }}
                                                                     >
-                                                                        {prompt ? "重写" : "AI 写提示词"}
+                                                                        {runningPromptShotIds.has(shot.id) ? "合成中…" : prompt ? "重写" : "AI 写提示词"}
                                                                     </Button>
                                                                 </div>
                                                             </div>
@@ -2219,7 +2369,7 @@ export function UnifiedStudioStage({
                                 adoptedPrompt={activeShot ? adoptedPrompts.get(activeShot.id) : undefined}
                                 assetImageByVersionId={assetImageByVersionId}
                                 assetVersionMetaMap={assetVersionMetaMap}
-                                composingPrompt={Boolean(activeShot && composingShotId === activeShot.id)}
+                                composingPrompt={Boolean(activeShot && (composingShotId === activeShot.id || runningPromptShotIds.has(activeShot.id)))}
                                 stoppingMediaId={stoppingMediaId}
                                 onOpenBigPreview={() => setViewMode("preview")}
                                 onMentionInAgent={handleMentionShot}
@@ -2238,11 +2388,11 @@ export function UnifiedStudioStage({
                 ) : null}
 
                 {/* 右侧常驻协作栏：默认「Nana助手」，可切「镜头精调」或宽屏并排，支持左边界拖拽调宽 */}
-                {rightOpen ? (
-                    <aside
-                        className={`relative flex shrink-0 flex-col border-l border-[var(--studio-line)] bg-[var(--studio-surface)] ${rightPanelResizing ? "select-none" : "transition-[width] duration-150 ease-out motion-reduce:transition-none"}`}
-                        style={{ width: rightPanelWidth }}
-                    >
+                {/* 保持 ComicDramaAgentPanel 常驻挂载（收起或切到镜头精调时用 CSS hidden），防止 SSE 断开漏收异步操作完成事件 */}
+                <aside
+                    className={`relative flex shrink-0 flex-col border-l border-[var(--studio-line)] bg-[var(--studio-surface)] ${rightPanelResizing ? "select-none" : "transition-[width] duration-150 ease-out motion-reduce:transition-none"} ${rightOpen ? "" : "hidden"}`}
+                    style={{ width: rightPanelWidth }}
+                >
                         <button
                             type="button"
                             className="group absolute inset-y-0 left-0 z-40 w-3 -translate-x-1/2 cursor-col-resize touch-none outline-none"
@@ -2305,7 +2455,7 @@ export function UnifiedStudioStage({
                             </button>
                         </div>
 
-                        {splitRightMode || rightTab === "agent" ? (
+                        <div className={splitRightMode || rightTab === "agent" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
                             <ComicDramaAgentPanel
                                 episodeId={episodeId}
                                 episodeShots={episodeShots}
@@ -2319,8 +2469,12 @@ export function UnifiedStudioStage({
                                 onExecuteSuggestion={handleAgentSuggestion}
                                 onOpenDraftReview={() => setDraftReviewOpen(true)}
                                 onPreviewPromptShot={(shotId) => setPreviewPromptShotId(shotId)}
+                                onRetryComposePrompts={(shotIds, model) => handleBatchComposeMissingPrompts(shotIds, `待确认 · 重试 ${shotIds.length} 个镜头提示词合成`, model)}
+                                onStopMedia={handleStopMedia}
+                                stoppingMediaId={stoppingMediaId}
                             />
-                        ) : (
+                        </div>
+                        {!(splitRightMode || rightTab === "agent") ? (
                             <div className="min-h-0 flex-1 overflow-y-auto">
                                 <UnifiedShotInspector
                                     shot={activeShot}
@@ -2328,7 +2482,7 @@ export function UnifiedStudioStage({
                                     adoptedPrompt={activeShot ? adoptedPrompts.get(activeShot.id) : undefined}
                                     assetImageByVersionId={assetImageByVersionId}
                                     assetVersionMetaMap={assetVersionMetaMap}
-                                    composingPrompt={Boolean(activeShot && composingShotId === activeShot.id)}
+                                    composingPrompt={Boolean(activeShot && (composingShotId === activeShot.id || runningPromptShotIds.has(activeShot.id)))}
                                     stoppingMediaId={stoppingMediaId}
                                     onOpenBigPreview={() => setViewMode("preview")}
                                     onMentionInAgent={handleMentionShot}
@@ -2343,10 +2497,9 @@ export function UnifiedStudioStage({
                                     onDeleteShot={setDeleteTargetShot}
                                 />
                             </div>
-                        )}
+                        ) : null}
                         </div>
                     </aside>
-                ) : null}
             </div>
 
             {/* 底部可折叠 48px 节奏条（不在多轨精剪模式时展示） */}
@@ -2434,6 +2587,10 @@ export function UnifiedStudioStage({
                 open={Boolean(assetBatch)}
                 versionIds={assetBatch?.versionIds || []}
                 assetTypes={assetBatch?.types || []}
+                versionNameMap={Object.fromEntries(
+                    Array.from(assetVersionMetaMap.entries()).map(([id, meta]) => [id, `${meta.assetName}-${meta.versionName}`]),
+                )}
+                focusOnSubmit
                 onClose={() => setAssetBatch(null)}
             />
             <ShotDeleteImpactModal
@@ -2445,7 +2602,15 @@ export function UnifiedStudioStage({
                 open={Boolean(previewPromptShotId)}
                 shot={previewPromptShotId ? episodeShots.find((s) => s.id === previewPromptShotId) || workspace.shots.find((s) => s.id === previewPromptShotId) || null : null}
                 promptVersion={previewPromptShotId ? adoptedPrompts.get(previewPromptShotId) || null : null}
-                composingPrompt={Boolean(previewPromptShotId && composingShotId === previewPromptShotId)}
+                composingPrompt={Boolean(previewPromptShotId && (composingShotId === previewPromptShotId || runningPromptShotIds.has(previewPromptShotId)))}
+                syncReferencesOnSave={Boolean(previewPromptShotId && promptStaleByShotId.has(previewPromptShotId))}
+                referenceChangedHint={previewPromptShotId ? promptStaleByShotId.get(previewPromptShotId) || undefined : undefined}
+                assetImageByVersionId={assetImageByVersionId}
+                storyboardImageUrl={
+                    previewPromptShotId && shotMediaMap.get(previewPromptShotId)?.mediaType === "image"
+                        ? readComicDramaMediaUrl(shotMediaMap.get(previewPromptShotId)!.resultData)
+                        : ""
+                }
                 onComposePrompt={handleComposeSinglePrompt}
                 onClose={() => setPreviewPromptShotId(null)}
             />

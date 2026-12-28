@@ -88,9 +88,17 @@ public class ComicDramaAgentService {
     /** 多步 ReAct 流式执行器（兼容保留原有 8 参构造）。 */
     private ComicDramaAgenticRunner agenticRunner;
 
+    /** 漫剧异步耗时操作注册表（兼容保留原有 8 参构造）。 */
+    private ComicDramaOperationRegistry operationRegistry;
+
     @Autowired(required = false)
     void setAgenticRunner(ComicDramaAgenticRunner agenticRunner) {
         this.agenticRunner = agenticRunner;
+    }
+
+    @Autowired(required = false)
+    void setOperationRegistry(ComicDramaOperationRegistry operationRegistry) {
+        this.operationRegistry = operationRegistry;
     }
 
     /**
@@ -123,12 +131,19 @@ public class ComicDramaAgentService {
                                         .orElse(null);
                                 ComicDramaDtos.ActiveAgentTurn activeTurn = agenticRunner == null
                                         ? null : agenticRunner.getActiveTurn(userId, sessionId);
+                                List<ComicDramaDtos.ActiveOperationSnapshot> activeOperations = operationRegistry == null
+                                        ? List.of() : operationRegistry.listActive(userId, projectId);
                                 return new ComicDramaDtos.AgentHistoryResponse(
-                                        sessionId, tuple.getT1(), tuple.getT2(), timeline, suspendedQuestion, activeTurn);
+                                        sessionId, tuple.getT1(), tuple.getT2(), timeline,
+                                        suspendedQuestion, activeTurn, activeOperations);
                             })
-                            .onErrorResume(error -> Mono.just(new ComicDramaDtos.AgentHistoryResponse("", List.of(), List.of())));
+                            .onErrorResume(error -> Mono.just(new ComicDramaDtos.AgentHistoryResponse(
+                                    "", List.of(), List.of(), List.of(), null, null,
+                                    operationRegistry == null ? List.of() : operationRegistry.listActive(userId, projectId))));
                 })
-                .defaultIfEmpty(new ComicDramaDtos.AgentHistoryResponse("", List.of(), List.of())));
+                .defaultIfEmpty(new ComicDramaDtos.AgentHistoryResponse(
+                        "", List.of(), List.of(), List.of(), null, null,
+                        operationRegistry == null ? List.of() : operationRegistry.listActive(userId, projectId))));
     }
 
     /** 启动漫剧制片助手统一多步 ReAct 流式回合。 */
@@ -254,6 +269,11 @@ public class ComicDramaAgentService {
                 }));
     }
 
+    /** 供异步操作服务复用同一项目助手会话。 */
+    Mono<String> ensureSessionIdForOperation(Long userId, String projectId) {
+        return ensureSessionId(userId, projectId);
+    }
+
     /** 确保项目已绑定可用会话。 */
     private Mono<String> ensureSessionId(Long userId, String projectId) {
         return repository.getProject(userId, projectId)
@@ -346,9 +366,10 @@ public class ComicDramaAgentService {
                 : comicDramaService.getWorkspace(projectId)
                         .flatMap(latest -> {
                             ComicDramaDtos.PromptVersion source = adoptedPrompts.get(target.id());
+                            String cleanedPrompt = ComicDramaPromptReferences.stripReferenceSection(edit.finalPrompt());
                             return comicDramaService.savePrompt(new ComicDramaDtos.SavePromptRequest(
-                                    projectId, latest.revision(), target.id(), edit.finalPrompt().trim(),
-                                    null, source == null ? null : source.id())).then();
+                                    projectId, latest.revision(), target.id(), cleanedPrompt,
+                                    null, source == null ? null : source.id(), true)).then();
                         });
         if (promptChanged) {
             updatedFields.add("最终视频提示词");
@@ -510,7 +531,13 @@ public class ComicDramaAgentService {
             item.put("soundDescription", shot.soundDescription());
             item.put("videoStatus", videoStatusByShot.getOrDefault(shot.id(), "empty"));
             ComicDramaDtos.PromptVersion prompt = adoptedPrompts.get(shot.id());
-            item.put("finalPrompt", prompt == null ? "" : prompt.prompt());
+            item.put("finalPrompt", prompt == null ? "" : ComicDramaPromptReferences.body(prompt));
+            if (prompt != null && prompt.sourceSnapshot() != null) {
+                String refInstructions = prompt.sourceSnapshot().getString("referenceInstructions");
+                if (StringUtils.hasText(refInstructions)) {
+                    item.put("referenceInstructions", refInstructions);
+                }
+            }
 
             List<String> shotVersionIds = shot.assetVersionIds() == null ? List.of() : shot.assetVersionIds();
             JSONArray assetsArr = new JSONArray();

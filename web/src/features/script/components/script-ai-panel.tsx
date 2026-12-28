@@ -817,6 +817,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         let cancelled = false;
         setLoadingHistory(true);
         setAnimatingMsgId(null);
+        bindSession("");
         syncSessionHistory(projectId, true)
             .catch(() => {
                 if (!cancelled) {
@@ -1166,7 +1167,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 setSessionId(started.sessionId);
             }
         } catch (error) {
-            message.error(error instanceof Error ? error.message : `${assistantName}对话请求失败`);
+            const errorText = error instanceof Error ? error.message : `${assistantName}对话请求失败`;
+            pushRecordRef.current("assistant", `请求失败：${errorText}`, { kind: "scriptAgent" });
+            message.error(errorText);
         } finally {
             setSendingChat(false);
         }
@@ -1204,7 +1207,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             );
         } catch (error) {
             resumingHistoryTurnRef.current = false;
-            message.error(error instanceof Error ? error.message : `${assistantName}恢复执行失败`);
+            const errorText = error instanceof Error ? error.message : `${assistantName}恢复执行失败`;
+            pushRecordRef.current("assistant", `恢复执行失败：${errorText}`, { kind: "scriptAgent" });
+            message.error(errorText);
         } finally {
             setSubmittingQuestion(false);
         }
@@ -2284,7 +2289,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
                                     {meta.approvalCard ? (
                                     <NanaApprovalCard
-                                        variant="done"
+                                        variant={meta.approvalCard.outcome === "confirmed" ? "done" : "cancelled"}
                                         title={meta.approvalCard.title}
                                         tag={meta.approvalCard.tag}
                                         badge={meta.approvalCard.outcome === "confirmed" ? "已确认" : "已取消"}

@@ -11,8 +11,11 @@ import io.r2dbc.spi.Row;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
@@ -1228,6 +1231,178 @@ public class ComicDramaRepository {
             result.addAll(tuple.getT2());
             return result;
         });
+    }
+
+    /**
+     * 批量预加载多个镜头的关联资产（按镜头与 sort_order 排序），避免批量合成提示词时 N+1 查库。
+     */
+    public Mono<Map<String, List<StoryboardDtos.StoryboardAsset>>> listShotStoryboardAssetsByShotIds(
+            String projectId, List<String> shotIds) {
+        if (shotIds == null || shotIds.isEmpty()) {
+            return Mono.just(Map.of());
+        }
+        String[] idArray = shotIds.toArray(String[]::new);
+        return databaseClient.sql("""
+                SELECT sh.id AS shot_id, v.id, a.asset_type, a.name, v.version_name, v.appearance_description,
+                       a.voice_preference, ch.age AS character_age, ch.speech_style AS character_speech_style
+                FROM comic_drama_shot_asset_versions sav
+                JOIN comic_drama_asset_versions v ON v.id=sav.asset_version_id
+                JOIN comic_drama_assets a ON a.id=v.asset_id
+                JOIN comic_drama_shots sh ON sh.id=sav.shot_id
+                LEFT JOIN LATERAL (
+                    SELECT c.age, c.speech_style
+                    FROM script_characters c
+                    WHERE a.asset_type='character'
+                      AND c.project_id=a.script_project_id
+                      AND (c.id=a.source_entity_id OR LOWER(TRIM(c.name))=LOWER(TRIM(a.name)))
+                    ORDER BY CASE WHEN a.source_entity_id IS NOT NULL AND c.id=a.source_entity_id THEN 0 ELSE 1 END,
+                             c.sort_order, c.id
+                    LIMIT 1
+                ) ch ON TRUE
+                WHERE sh.script_project_id=:projectId AND sh.id = ANY(:shotIds)
+                ORDER BY sh.id, sav.sort_order, v.id
+                """).bind("projectId", projectId).bind("shotIds", idArray)
+                .map((row, metadata) -> {
+                    String shotId = row.get("shot_id", String.class);
+                    String assetType = row.get("asset_type", String.class);
+                    String displayName = ComicDramaPromptReferences.formatAssetDisplayName(
+                            row.get("name", String.class), row.get("version_name", String.class));
+                    String voiceProfile = resolveCharacterVoiceProfile(assetType,
+                            object(row, "voice_preference"),
+                            row.get("character_age", String.class),
+                            row.get("character_speech_style", String.class));
+                    return Map.entry(shotId, new StoryboardDtos.StoryboardAsset(
+                            row.get("id", String.class), assetType, displayName,
+                            row.get("appearance_description", String.class), voiceProfile));
+                }).all().collectList().map(entries -> {
+                    Map<String, List<StoryboardDtos.StoryboardAsset>> map = new LinkedHashMap<>();
+                    for (String sid : shotIds) {
+                        map.put(sid, new ArrayList<>());
+                    }
+                    for (var entry : entries) {
+                        map.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>()).add(entry.getValue());
+                    }
+                    return map;
+                });
+    }
+
+    /**
+     * 批量预加载多个镜头视频生成所需的全部参考图（分镜图优先置首，后接关联资产图）。
+     */
+    public Mono<Map<String, List<ShotReferenceImage>>> listShotReferencesForVideoByShotIds(
+            String projectId, List<String> shotIds) {
+        if (shotIds == null || shotIds.isEmpty()) {
+            return Mono.just(Map.of());
+        }
+        String[] idArray = shotIds.toArray(String[]::new);
+        Mono<Map<String, ShotReferenceImage>> storyboardMono = databaseClient.sql("""
+                SELECT DISTINCT ON (target_id) target_id AS shot_id, id, result_data
+                FROM comic_drama_media_results
+                WHERE script_project_id = :projectId AND target_type = 'shot' AND target_id = ANY(:shotIds)
+                  AND media_type = 'image' AND status IN ('completed','needsUpdate')
+                ORDER BY target_id, adopted DESC, created_at DESC, id
+                """).bind("projectId", projectId).bind("shotIds", idArray)
+                .map((row, metadata) -> {
+                    String shotId = row.get("shot_id", String.class);
+                    String mediaId = row.get("id", String.class);
+                    JSONObject resultData = object(row, "result_data");
+                    AiTaskDtos.AiTaskMediaReference reference = extractMediaReference(mediaId, "分镜画面", "first_frame", resultData, null);
+                    return Optional.ofNullable(reference == null ? null
+                            : Map.entry(shotId, new ShotReferenceImage("shot", shotId, "storyboard", mediaId, reference)));
+                }).all().filter(Optional::isPresent).map(Optional::get)
+                .collectMap(Map.Entry::getKey, Map.Entry::getValue);
+
+        Mono<Map<String, List<ShotReferenceImage>>> assetsMono = databaseClient.sql("""
+                WITH shot_assets AS (
+                    SELECT sav.shot_id,
+                           v.id AS version_id,
+                           v.version_name,
+                           a.name AS asset_name,
+                           a.asset_type,
+                           v.reference_media,
+                           sav.sort_order,
+                           sav.reference_role
+                    FROM comic_drama_shot_asset_versions sav
+                    JOIN comic_drama_asset_versions v ON v.id = sav.asset_version_id
+                    JOIN comic_drama_assets a ON a.id = v.asset_id
+                    WHERE sav.shot_id = ANY(:shotIds) AND a.script_project_id = :projectId
+                )
+                SELECT sa.shot_id,
+                       sa.version_id,
+                       sa.asset_type,
+                       sa.asset_name,
+                       sa.version_name,
+                       sa.reference_role,
+                       sa.reference_media,
+                       m.result_data, m.id AS media_id
+                FROM shot_assets sa
+                LEFT JOIN LATERAL (
+                    SELECT mr.id, mr.result_data
+                    FROM comic_drama_media_results mr
+                    WHERE mr.script_project_id = :projectId
+                      AND mr.target_type = 'assetVersion'
+                      AND mr.target_id = sa.version_id
+                      AND mr.media_type = 'image'
+                      AND mr.status IN ('completed','needsUpdate')
+                    ORDER BY mr.adopted DESC, mr.created_at DESC, mr.id
+                    LIMIT 1
+                ) m ON TRUE
+                ORDER BY sa.shot_id, sa.sort_order, sa.version_id
+                """).bind("projectId", projectId).bind("shotIds", idArray)
+                .map((row, metadata) -> {
+                    String shotId = row.get("shot_id", String.class);
+                    String versionId = row.get("version_id", String.class);
+                    String name = ComicDramaPromptReferences.formatAssetDisplayName(
+                            row.get("asset_name", String.class), row.get("version_name", String.class));
+                    String role = row.get("reference_role", String.class);
+                    JSONObject resultData = object(row, "result_data");
+                    JSONArray refMediaArray = array(row, "reference_media");
+                    AiTaskDtos.AiTaskMediaReference reference = extractMediaReference(versionId, name, role, resultData, refMediaArray);
+                    boolean generated = extractMediaReference(versionId, name, role, resultData, null) != null;
+                    return Optional.ofNullable(reference == null ? null
+                            : Map.entry(shotId, new ShotReferenceImage(
+                                    "assetVersion", versionId, row.get("asset_type", String.class),
+                                    generated ? row.get("media_id", String.class) : reference.id(), reference)));
+                }).all().filter(Optional::isPresent).map(Optional::get).collectList()
+                .map(entries -> {
+                    Map<String, List<ShotReferenceImage>> map = new LinkedHashMap<>();
+                    for (var entry : entries) {
+                        map.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>()).add(entry.getValue());
+                    }
+                    return map;
+                });
+
+        return Mono.zip(storyboardMono, assetsMono).map(tuple -> {
+            Map<String, List<ShotReferenceImage>> merged = new LinkedHashMap<>();
+            for (String sid : shotIds) {
+                List<ShotReferenceImage> list = new ArrayList<>();
+                ShotReferenceImage sb = tuple.getT1().get(sid);
+                if (sb != null) {
+                    list.add(sb);
+                }
+                List<ShotReferenceImage> assetList = tuple.getT2().get(sid);
+                if (assetList != null) {
+                    list.addAll(assetList);
+                }
+                merged.put(sid, list);
+            }
+            return merged;
+        });
+    }
+
+    /** 批量查询已配置独立配音轨的镜头集合（用于提示词音频策略感知）。 */
+    public Mono<Set<String>> listShotIdsWithVoiceTracks(String projectId, List<String> shotIds) {
+        if (shotIds == null || shotIds.isEmpty()) {
+            return Mono.just(Set.of());
+        }
+        String[] idArray = shotIds.toArray(String[]::new);
+        return databaseClient.sql("""
+                SELECT DISTINCT shot_id FROM comic_drama_voice_tracks
+                WHERE script_project_id = :projectId AND shot_id = ANY(:shotIds)
+                  AND status <> 'failed'
+                """).bind("projectId", projectId).bind("shotIds", idArray)
+                .map((row, metadata) -> row.get("shot_id", String.class))
+                .all().collect(java.util.stream.Collectors.toSet());
     }
 
     /** 漫剧参考图片及其业务来源，媒体角色继续沿用渠道协议。 */

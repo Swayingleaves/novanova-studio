@@ -284,24 +284,31 @@ public class AgentEventEmitter {
         if (event == null) {
             return;
         }
-        activityService.record(event);
+        boolean isComicDramaOp = event.type() != null && event.type().startsWith("comic-drama-op-");
+        if (!isComicDramaOp) {
+            activityService.record(event);
+        }
         UserEventSink userEventSink = userSinks.get(userId);
         if (userEventSink != null) {
             userEventSink.sink().tryEmitNext(event);
         }
-        if ("task-complete".equals(event.type()) || "canceled".equals(event.type()) || "error".equals(event.type())) {
+        if (!isComicDramaOp
+                && ("task-complete".equals(event.type()) || "canceled".equals(event.type()) || "error".equals(event.type()))) {
             activityService.clear(event.sessionId());
         }
     }
 
     /**
-     * 为当前运行会话补齐请求ID。
+     * 为当前运行会话补齐请求ID；漫剧异步操作事件独立于对话回合，不注入对话 requestId。
      *
      * @param event AgentEvent 原始事件
      * @return AgentEvent 带请求ID的事件
      */
     private AgentEvent enrichRequestId(AgentEvent event) {
         if (event == null || event.requestId() != null || event.sessionId() == null) {
+            return event;
+        }
+        if (event.type() != null && event.type().startsWith("comic-drama-op-")) {
             return event;
         }
         String requestId = requestIdsBySession.get(event.sessionId());

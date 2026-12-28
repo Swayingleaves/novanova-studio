@@ -9,6 +9,7 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentScopeAgentFactory;
 import com.novanovastudio.agent.AgentScopeModelFactory;
+import com.novanovastudio.agent.StoryboardStreamMiddleware;
 import com.novanovastudio.agent.TokenBillingContext;
 import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.ai.AiTaskSources;
@@ -34,6 +35,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -82,6 +84,20 @@ public class StoryboardAgentService {
     /** 禁止出现的旧表单空占位写法。 */
     private static final Pattern FORBIDDEN_EMPTY_SECTION_PATTERN = Pattern.compile(
             "(?:道具|声音)\\s*[：:]\\s*无(?:[。.]|\\s|$)");
+
+    /** 归一化 @图1 / @Image1 为标准 @图片1。 */
+    private static final Pattern ALT_IMAGE_REF_PATTERN = Pattern.compile(
+            "@(?:Image\\s*|图(?!片))(\\d+)", Pattern.CASE_INSENSITIVE);
+
+    /** 校验正文所有 @图片N 引用。 */
+    private static final Pattern IMAGE_REF_NUMBER_PATTERN = Pattern.compile("@图片(\\d+)");
+
+    /** 剥离时间轴行首多余的无序/有序列表符。 */
+    private static final Pattern LEADING_BULLET_PATTERN = Pattern.compile("^(?:[-*•·]|\\d+[.、])\\s+");
+
+    /** 判断上游网络抖动/限流（429/502/503/504）。 */
+    private static final Pattern TRANSIENT_PROVIDER_ERROR_PATTERN = Pattern.compile(
+            "(?i)(?:\\b429\\b|\\b502\\b|\\b503\\b|\\b504\\b|rate\\s*limit|too many requests|overloaded|bad gateway|service unavailable|gateway timeout)");
 
     /** 资产图片提示词模板的类别段落标记，形如“# character”。 */
     private static final Pattern ASSET_PROMPT_SECTION = Pattern.compile("^#\\s*(\\S+)\\s*$");
@@ -200,6 +216,145 @@ public class StoryboardAgentService {
         }
     }
 
+    /** 单次分镜 Agent 调用的可观测回调（所有方法默认空实现）。 */
+    interface StoryboardCallObserver {
+        default void onAttemptStart(int attemptNumber) {
+        }
+
+        default void onRetry(int retryCount, String reason) {
+        }
+
+        default void onStreamDelta(String streamKind, String delta) {
+        }
+    }
+
+    /** 多场次分镜拆分的可观测回调（所有方法默认空实现）。 */
+    interface StoryboardSegmentObserver {
+        default void onSegmentStart(int index, int attemptNumber) {
+        }
+
+        default void onSegmentRetry(int index, int retryCount, String reason) {
+        }
+
+        default void onSegmentStream(int index, String streamKind, String delta) {
+        }
+
+        default void onSegmentComplete(int index, StoryboardDtos.GenerateStoryboardResponse segment,
+                                       TokenUsageSummary usage, long durationMs) {
+        }
+
+        default void onSegmentFailed(int index, String errorMessage, long durationMs) {
+        }
+
+        default void onSegmentFailed(int index, String errorMessage, TokenUsageSummary usage, long durationMs) {
+            onSegmentFailed(index, errorMessage, durationMs);
+        }
+    }
+
+    /**
+     * 可观测、可取消的分场并发拆镜入口：共享父级累加器与单一 billingReference 以合并账单流水，
+     * 同时为每个片段挂载子累加器精确统计单场次 Token/积分消耗。
+     */
+    Mono<StoryboardSegmentsResult> generateStoryboardSegmentsObserved(
+            Long userId,
+            List<StoryboardDtos.GenerateStoryboardRequest> requests,
+            String modelValue,
+            StoryboardSegmentObserver observer,
+            Mono<Void> cancelSignal) {
+        return generateStoryboardSegmentsObserved(userId, requests, modelValue, observer, cancelSignal, null);
+    }
+
+    Mono<StoryboardSegmentsResult> generateStoryboardSegmentsObserved(
+            Long userId,
+            List<StoryboardDtos.GenerateStoryboardRequest> requests,
+            String modelValue,
+            StoryboardSegmentObserver observer,
+            Mono<Void> cancelSignal,
+            BooleanSupplier externalCanceled) {
+        return Mono.defer(() -> {
+            if (requests == null || requests.isEmpty()) {
+                return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING,
+                        SystemMessage.of("business.storyboardGenerationRequestIsRequired")));
+            }
+            try {
+                requests.forEach(this::validateGenerateRequest);
+            } catch (BusinessException ex) {
+                return Mono.error(ex);
+            }
+            int concurrency = Math.max(1, properties.getAi().getStoryboardAgent().getComposeConcurrency());
+            String operationId = UUID.randomUUID().toString();
+            String sharedBillingRef = "token:" + UUID.randomUUID();
+            AtomicBoolean canceledFlag = new AtomicBoolean(false);
+            BooleanSupplier isCanceled = () -> canceledFlag.get()
+                    || (externalCanceled != null && externalCanceled.getAsBoolean());
+            Mono<Void> sharedCancel = cancelSignal == null
+                    ? Mono.never()
+                    : cancelSignal.doOnTerminate(() -> canceledFlag.set(true)).cache();
+            TokenUsageAccumulator totalAcc = new TokenUsageAccumulator();
+            return Flux.fromIterable(requests).index()
+                    .flatMapSequential(entry -> {
+                        int idx = entry.getT1().intValue();
+                        StoryboardDtos.GenerateStoryboardRequest segRequest = entry.getT2();
+                        if (isCanceled.getAsBoolean()) {
+                            return Mono.empty();
+                        }
+                        TokenUsageAccumulator segAcc = new TokenUsageAccumulator(totalAcc);
+                        TokenBillingContext billingContext = new TokenBillingContext(
+                                userId, "comicDrama", "漫剧拆镜头", operationId, segAcc, null, sharedBillingRef);
+                        long startNs = System.nanoTime();
+                        StoryboardCallObserver callObserver = observer == null ? null : new StoryboardCallObserver() {
+                            @Override
+                            public void onAttemptStart(int attemptNumber) {
+                                observer.onSegmentStart(idx, attemptNumber);
+                            }
+
+                            @Override
+                            public void onRetry(int retryCount, String reason) {
+                                observer.onSegmentRetry(idx, retryCount, reason);
+                            }
+
+                            @Override
+                            public void onStreamDelta(String streamKind, String delta) {
+                                observer.onSegmentStream(idx, streamKind, delta);
+                            }
+                        };
+                        String segOpId = requests.size() == 1 ? operationId : operationId + ":s" + (idx + 1);
+                        Mono<AgentScopeModelFactory.TextModelSelection> modelMono =
+                                modelFactory.resolveBillableTextModel(modelValue, billingContext);
+                        if (cancelSignal != null) {
+                            modelMono = modelMono.takeUntilOther(sharedCancel);
+                        }
+                        return modelMono
+                                .flatMap(model -> isCanceled.getAsBoolean()
+                                        ? Mono.empty()
+                                        : generateNormalizedStoryboard(
+                                                userId, segOpId, model, segRequest, callObserver, sharedCancel, isCanceled))
+                                .map(normalized -> {
+                                    long durationMs = Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L);
+                                    TokenUsageSummary usage = segAcc.snapshot();
+                                    StoryboardDtos.GenerateStoryboardResponse response = new StoryboardDtos.GenerateStoryboardResponse(
+                                            normalized.shots(), normalized.assets(), usage.consumedCredits(), usage);
+                                    if (observer != null) {
+                                        observer.onSegmentComplete(idx, response, usage, durationMs);
+                                    }
+                                    return response;
+                                })
+                                .doOnError(err -> {
+                                    if (observer != null && !isCanceled.getAsBoolean()) {
+                                        long durationMs = Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L);
+                                        observer.onSegmentFailed(idx, errorMessage(err), segAcc.snapshot(), durationMs);
+                                    }
+                                })
+                                .subscribeOn(Schedulers.boundedElastic());
+                    }, concurrency)
+                    .collectList()
+                    .map(segments -> {
+                        TokenUsageSummary total = totalAcc.snapshot();
+                        return new StoryboardSegmentsResult(segments, total.consumedCredits(), total);
+                    });
+        });
+    }
+
     /**
      * 根据用户确认后的镜头与资产合成全部中文最终提示词（按Token实时计费）。
      *
@@ -281,16 +436,71 @@ public class StoryboardAgentService {
      */
     private Mono<StoryboardDtos.ComposePromptsResponse> composePromptsForUser(
             Long userId, StoryboardDtos.ComposePromptsRequest request, String operationId) {
-        validateComposeRequest(request);
-        TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
-        TokenBillingContext billingContext = new TokenBillingContext(
-                userId, "comicDrama", COMPOSE_OPERATION_NAME, operationId, accumulator);
-        return modelFactory.resolveBillableTextModel(request.model(), billingContext)
-                .flatMap(model -> composeValidatedPrompts(userId, operationId, model, request))
-                .map(prompts -> {
-                    TokenUsageSummary usage = accumulator.snapshot();
-                    return new StoryboardDtos.ComposePromptsResponse(prompts, usage.consumedCredits(), usage);
-                });
+        return composePromptsObserved(userId, request, operationId, null, null);
+    }
+
+    /**
+     * 可观测、可取消的提示词合成入口，供漫剧异步进度操作复用。
+     */
+    /**
+     * 解析基础文本模型选择（不绑定具体账务上下文），供批量提示词合成单次解析并跨镜头复用客户端。
+     */
+    Mono<AgentScopeModelFactory.TextModelSelection> resolveBaseTextModel(String modelValue) {
+        return modelFactory.resolveTextModel(modelValue);
+    }
+
+    Mono<StoryboardDtos.ComposePromptsResponse> composePromptsObserved(
+            Long userId, StoryboardDtos.ComposePromptsRequest request, String operationId,
+            StoryboardCallObserver observer, Mono<Void> cancelSignal) {
+        return composePromptsObserved(userId, request, operationId, observer, cancelSignal, null, null);
+    }
+
+    Mono<StoryboardDtos.ComposePromptsResponse> composePromptsObserved(
+            Long userId, StoryboardDtos.ComposePromptsRequest request, String operationId,
+            StoryboardCallObserver observer, Mono<Void> cancelSignal,
+            BooleanSupplier externalCanceled, TokenUsageAccumulator providedAccumulator) {
+        return composePromptsObserved(userId, request, operationId, observer, cancelSignal,
+                externalCanceled, providedAccumulator, null, null);
+    }
+
+    /**
+     * 可复用已解析模型客户端与共享 billingReference 的提示词合成入口（批量合成时避免 N 次查库与账单碎片化）。
+     */
+    Mono<StoryboardDtos.ComposePromptsResponse> composePromptsObserved(
+            Long userId, StoryboardDtos.ComposePromptsRequest request, String operationId,
+            StoryboardCallObserver observer, Mono<Void> cancelSignal,
+            BooleanSupplier externalCanceled, TokenUsageAccumulator providedAccumulator,
+            AgentScopeModelFactory.TextModelSelection baseSelection, String sharedBillingRef) {
+        return Mono.deferContextual(ctx -> {
+            try {
+                validateComposeRequest(request);
+            } catch (BusinessException ex) {
+                return Mono.error(ex);
+            }
+            TokenUsageAccumulator accumulator = providedAccumulator != null ? providedAccumulator : new TokenUsageAccumulator();
+            TokenBillingContext billingContext = StringUtils.hasText(sharedBillingRef)
+                    ? new TokenBillingContext(userId, "comicDrama", COMPOSE_OPERATION_NAME, operationId, accumulator, null, sharedBillingRef)
+                    : new TokenBillingContext(userId, "comicDrama", COMPOSE_OPERATION_NAME, operationId, accumulator);
+            Mono<Void> sharedCancel = cancelSignal == null ? null : cancelSignal.cache();
+            BooleanSupplier isCanceled = externalCanceled != null ? externalCanceled : () -> false;
+            if (isCanceled.getAsBoolean()) {
+                return Mono.empty();
+            }
+            Mono<AgentScopeModelFactory.TextModelSelection> modelMono = baseSelection != null
+                    ? Mono.just(modelFactory.bindBilling(baseSelection, billingContext, ctx))
+                    : modelFactory.resolveBillableTextModel(request.model(), billingContext);
+            if (sharedCancel != null) {
+                modelMono = modelMono.takeUntilOther(sharedCancel);
+            }
+            return modelMono
+                    .flatMap(model -> isCanceled.getAsBoolean()
+                            ? Mono.empty()
+                            : composeValidatedPrompts(userId, operationId, model, request, observer, sharedCancel, isCanceled))
+                    .map(prompts -> {
+                        TokenUsageSummary usage = accumulator.snapshot();
+                        return new StoryboardDtos.ComposePromptsResponse(prompts, usage.consumedCredits(), usage);
+                    });
+        });
     }
 
     /**
@@ -374,13 +584,29 @@ public class StoryboardAgentService {
     private Mono<NormalizedStoryboard> generateNormalizedStoryboard(
             Long userId, String operationId, AgentScopeModelFactory.TextModelSelection model,
             StoryboardDtos.GenerateStoryboardRequest request) {
+        return generateNormalizedStoryboard(userId, operationId, model, request, null, null);
+    }
+
+    private Mono<NormalizedStoryboard> generateNormalizedStoryboard(
+            Long userId, String operationId, AgentScopeModelFactory.TextModelSelection model,
+            StoryboardDtos.GenerateStoryboardRequest request,
+            StoryboardCallObserver observer, Mono<Void> cancelSignal) {
+        return generateNormalizedStoryboard(userId, operationId, model, request, observer, cancelSignal, null);
+    }
+
+    private Mono<NormalizedStoryboard> generateNormalizedStoryboard(
+            Long userId, String operationId, AgentScopeModelFactory.TextModelSelection model,
+            StoryboardDtos.GenerateStoryboardRequest request,
+            StoryboardCallObserver observer, Mono<Void> cancelSignal,
+            BooleanSupplier externalCanceled) {
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("action", "generateStoryboard");
         input.put("scriptContent", request.scriptContent().trim());
         input.put("instruction", request.instruction().trim());
         input.put("visualStyle", request.visualStyle().trim());
         return callValidatedAgent(userId, operationId, model, input,
-                StoryboardDtos.GeneratedStoryboardResult.class, this::normalizeGeneratedStoryboard);
+                StoryboardDtos.GeneratedStoryboardResult.class, this::normalizeGeneratedStoryboard,
+                observer, cancelSignal, externalCanceled);
     }
 
     /**
@@ -395,43 +621,87 @@ public class StoryboardAgentService {
     private Mono<List<StoryboardDtos.StoryboardPrompt>> composeValidatedPrompts(
             Long userId, String operationId, AgentScopeModelFactory.TextModelSelection model,
             StoryboardDtos.ComposePromptsRequest request) {
+        return composeValidatedPrompts(userId, operationId, model, request, null, null, null);
+    }
+
+    private Mono<List<StoryboardDtos.StoryboardPrompt>> composeValidatedPrompts(
+            Long userId, String operationId, AgentScopeModelFactory.TextModelSelection model,
+            StoryboardDtos.ComposePromptsRequest request,
+            StoryboardCallObserver observer, Mono<Void> cancelSignal,
+            BooleanSupplier externalCanceled) {
+        // 使用批内短序号 s1..sN 替代 36 位 UUID，避免模型转抄出错。
+        Map<String, String> shortIdToRealId = new LinkedHashMap<>();
+        Map<String, String> realIdToShortId = new LinkedHashMap<>();
+        for (int i = 0; i < request.shots().size(); i++) {
+            String realId = request.shots().get(i).id();
+            String shortId = "s" + (i + 1);
+            shortIdToRealId.put(shortId, realId);
+            realIdToShortId.put(realId, shortId);
+        }
+        // 按「稳定前缀 -> 动态尾段」排列字段，最大化 OpenAI/Gemini/DashScope Prefix Cache 命中率。
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("action", "composePrompts");
-        input.put("scriptContent", request.scriptContent().trim());
-        input.put("instruction", request.instruction().trim());
         input.put("visualStyle", request.visualStyle().trim());
-        input.put("shots", buildComposeAgentShots(request));
+        if (StringUtils.hasText(request.aspectRatio())) {
+            input.put("aspectRatio", request.aspectRatio().trim());
+        }
+        if (StringUtils.hasText(request.eraAtmosphere())) {
+            input.put("eraAtmosphere", request.eraAtmosphere().trim());
+        }
+        input.put("scriptContent", request.scriptContent().trim());
+        if (StringUtils.hasText(request.adjacentContext())) {
+            input.put("adjacentContext", request.adjacentContext().trim());
+        }
+        input.put("instruction", request.instruction().trim());
+        if (StringUtils.hasText(request.audioStrategy())) {
+            input.put("audioStrategy", request.audioStrategy().trim());
+        }
+        if (StringUtils.hasText(request.mode())) {
+            input.put("mode", request.mode().trim());
+        }
+        if (StringUtils.hasText(request.existingPrompt())) {
+            input.put("existingPrompt", request.existingPrompt().trim());
+        }
         if (request.referenceImages() != null && !request.referenceImages().isEmpty()) {
             input.put("referenceImages", request.referenceImages());
         }
+        input.put("shots", buildComposeAgentShots(request, realIdToShortId));
         return callValidatedAgent(userId, operationId, model, input,
                 StoryboardDtos.PromptCompositionResult.class,
-                result -> validatePromptComposition(request.shots(), request.visualStyle(), result));
+                result -> validatePromptComposition(request.shots(), request.visualStyle(),
+                        request.referenceImages(), shortIdToRealId, result),
+                observer, cancelSignal, externalCanceled);
     }
 
     /**
-     * 构建按镜头裁剪资产后的Agent输入，避免无关资产影响最终提示词。
-     *
-     * @param request ComposePromptsRequest 已校验的提示词合成请求
-     * @return List<Map<String, Object>> 每个镜头及其关联资产
+     * 构建按镜头裁剪资产后的Agent输入，避免无关资产影响最终提示词；保留用户明确指定的单景别长镜头意图。
      */
-    private List<Map<String, Object>> buildComposeAgentShots(StoryboardDtos.ComposePromptsRequest request) {
+    private List<Map<String, Object>> buildComposeAgentShots(
+            StoryboardDtos.ComposePromptsRequest request,
+            Map<String, String> realIdToShortId) {
         Map<String, StoryboardDtos.StoryboardAsset> assetsById = new LinkedHashMap<>();
         for (StoryboardDtos.StoryboardAsset asset : request.assets() == null ? List.<StoryboardDtos.StoryboardAsset>of() : request.assets()) {
             assetsById.put(asset.id(), asset);
         }
         return request.shots().stream().map(shot -> {
+            boolean explicitSingleShotSize = StringUtils.hasText(shot.shotSize()) && !"多景别".equals(shot.shotSize().trim());
             boolean isMultiShotSegment = "多景别".equals(shot.shotSize())
-                    || (shot.durationSeconds() != null && shot.durationSeconds() >= 10);
+                    || (!explicitSingleShotSize && shot.durationSeconds() != null && shot.durationSeconds() >= 10);
             String effectiveShotSize = isMultiShotSegment ? "多景别" : shot.shotSize();
             String rawCameraMovement = shot.cameraMovement() == null ? "" : shot.cameraMovement().trim();
             String effectiveCameraMovement = isMultiShotSegment && GENERIC_SINGLE_CAMERA_MOVEMENTS.contains(rawCameraMovement)
                     ? "" : shot.cameraMovement();
             Map<String, Object> input = new LinkedHashMap<>();
-            input.put("id", shot.id());
+            input.put("id", realIdToShortId.getOrDefault(shot.id(), shot.id()));
             input.put("shotNumber", shot.shotNumber());
             input.put("durationSeconds", shot.durationSeconds());
             input.put("visualDescription", shot.visualDescription());
+            if (StringUtils.hasText(shot.actionDescription())) {
+                input.put("actionDescription", shot.actionDescription().trim());
+            }
+            if (StringUtils.hasText(shot.composition())) {
+                input.put("composition", shot.composition().trim());
+            }
             input.put("shotSize", effectiveShotSize);
             input.put("lightingAtmosphere", shot.lightingAtmosphere());
             input.put("dialogueVoiceover", shot.dialogueVoiceover());
@@ -461,22 +731,68 @@ public class StoryboardAgentService {
     private <T, R> Mono<R> callValidatedAgent(
             Long userId, String operationId, AgentScopeModelFactory.TextModelSelection model,
             Map<String, Object> input, Class<T> resultType, Function<T, R> validator) {
+        return callValidatedAgent(userId, operationId, model, input, resultType, validator, null, null, null);
+    }
+
+    private <T, R> Mono<R> callValidatedAgent(
+            Long userId, String operationId, AgentScopeModelFactory.TextModelSelection model,
+            Map<String, Object> input, Class<T> resultType, Function<T, R> validator,
+            StoryboardCallObserver observer, Mono<Void> cancelSignal,
+            BooleanSupplier externalCanceled) {
         AtomicInteger attemptCounter = new AtomicInteger(0);
-        String requestPayload = JSON.toJSONString(input);
+        AtomicBoolean canceled = new AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicReference<String> lastValidationHint = new java.util.concurrent.atomic.AtomicReference<>("");
+        BooleanSupplier isCanceled = () -> canceled.get()
+                || (externalCanceled != null && externalCanceled.getAsBoolean());
+        Mono<Void> sharedCancel = cancelSignal == null
+                ? null
+                : cancelSignal.doOnTerminate(() -> canceled.set(true)).cache();
+        boolean isPromptCompose = resultType == StoryboardDtos.PromptCompositionResult.class;
+        int timeoutSeconds = isPromptCompose
+                ? Math.max(30, properties.getAi().getStoryboardAgent().getComposePromptTimeoutSeconds())
+                : properties.timeoutSettings().storyboardAgentTimeoutSeconds();
+        int maxFormatRetries = isPromptCompose ? 1 : 2;
         return Mono.defer(() -> {
+                    if (isCanceled.getAsBoolean()) {
+                        return Mono.empty();
+                    }
                     int attemptNumber = attemptCounter.incrementAndGet();
+                    if (observer != null) {
+                        observer.onAttemptStart(attemptNumber);
+                    }
                     String sessionIdentifier = attemptNumber == 1
                             ? "storyboard:" + operationId
                             : "storyboard:" + operationId + ":retry" + (attemptNumber - 1);
-                    ReActAgent agent = agentFactory.storyboardAgent(model.agentModel());
-                    return agent.call(requestPayload, resultType, RuntimeContext.builder()
-                                    .sessionId(sessionIdentifier)
-                                    .userId(String.valueOf(userId))
-                                    .build())
-                            .timeout(Duration.ofSeconds(properties.timeoutSettings().storyboardAgentTimeoutSeconds()))
-                            .switchIfEmpty(Mono.error(new RetryableAgentOutputException(new BusinessException(
-                                    ErrorCode.THIRD_PARTY_CALL_ERROR,
-                                    SystemMessage.of("business.storyboardAgentReturnedNoStructuredResult")))))
+                    String retryHint = lastValidationHint.get();
+                    String requestPayload;
+                    if (StringUtils.hasText(retryHint)) {
+                        Map<String, Object> retryInput = new LinkedHashMap<>(input);
+                        retryInput.put("retryHint", "上一轮输出未通过校验，原因：" + retryHint + "。请严格修正后重新提交。");
+                        requestPayload = JSON.toJSONString(retryInput);
+                    } else {
+                        requestPayload = JSON.toJSONString(input);
+                    }
+                    ReActAgent agent = isPromptCompose
+                            ? agentFactory.storyboardPromptAgent(model.agentModel())
+                            : agentFactory.storyboardSplitAgent(model.agentModel());
+                    RuntimeContext.Builder contextBuilder = RuntimeContext.builder()
+                            .sessionId(sessionIdentifier)
+                            .userId(String.valueOf(userId));
+                    if (observer != null) {
+                        contextBuilder.put(StoryboardStreamMiddleware.StoryboardStreamContext.class,
+                                new StoryboardStreamMiddleware.StoryboardStreamContext(observer::onStreamDelta));
+                    }
+                    Mono<Msg> callMono = agent.call(requestPayload, resultType, contextBuilder.build());
+                    if (sharedCancel != null) {
+                        callMono = callMono.takeUntilOther(sharedCancel);
+                    }
+                    return callMono
+                            .timeout(Duration.ofSeconds(timeoutSeconds))
+                            .switchIfEmpty(Mono.defer(() -> isCanceled.getAsBoolean()
+                                    ? Mono.empty()
+                                    : Mono.error(new RetryableAgentOutputException(new BusinessException(
+                                            ErrorCode.THIRD_PARTY_CALL_ERROR,
+                                            SystemMessage.of("business.storyboardAgentReturnedNoStructuredResult"))))))
                             .onErrorMap(exception -> isMissingStructuredOutput(exception)
                                     ? new RetryableAgentOutputException(new BusinessException(
                                             ErrorCode.THIRD_PARTY_CALL_ERROR,
@@ -487,15 +803,30 @@ public class StoryboardAgentService {
                                     T structuredResult = extractStructuredResult(message, resultType, operationId);
                                     return validator.apply(structuredResult);
                                 } catch (BusinessException validationException) {
+                                    lastValidationHint.set(errorMessage(validationException));
                                     throw new RetryableAgentOutputException(validationException);
                                 }
                             })
                             .doFinally(signal -> agent.close());
                 })
-                // 兼容模型偶发返回空镜头、漏调结构化工具或单场字段偏差；复用同一计费操作标识重跑当前片段，不重复扣费。
-                .retryWhen(Retry.max(2).filter(RetryableAgentOutputException.class::isInstance)
-                        .doBeforeRetry(signal -> log.warn("分镜Agent输出未通过校验，准备重试: operationId={}, retryCount={}, reason={}",
-                                operationId, signal.totalRetries() + 1, errorMessage(signal.failure()))))
+                // 对上游 429/502/503/504 限流或抖动执行指数退避重试（不消耗格式校验重试预算）。
+                .retryWhen(Retry.backoff(2, Duration.ofSeconds(1))
+                        .maxBackoff(Duration.ofSeconds(4))
+                        .jitter(0.3)
+                        .filter(err -> !isCanceled.getAsBoolean()
+                                && !(err instanceof RetryableAgentOutputException)
+                                && isTransientProviderError(err)))
+                // 格式校验偏差带错因重试（提示词合成上限 1 次，避免无谓 3 倍扣费）；取消时立即停止。
+                .retryWhen(Retry.max(maxFormatRetries).filter(err -> !isCanceled.getAsBoolean() && err instanceof RetryableAgentOutputException)
+                        .doBeforeRetry(signal -> {
+                            int retryCount = (int) signal.totalRetries() + 1;
+                            String reason = errorMessage(signal.failure());
+                            if (observer != null) {
+                                observer.onRetry(retryCount, reason);
+                            }
+                            log.warn("分镜Agent输出未通过校验，准备带错因重试: operationId={}, retryCount={}, reason={}",
+                                    operationId, retryCount, reason);
+                        }))
                 .onErrorMap(exception -> {
                     if (exception instanceof RetryableAgentOutputException retryableException) {
                         return retryableException.businessException();
@@ -508,6 +839,14 @@ public class StoryboardAgentService {
                             : new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
                                     SystemMessage.of("business.storyboardAgentFailed", errorMessage(exception)));
                 });
+    }
+
+    private static boolean isTransientProviderError(Throwable error) {
+        if (error == null) {
+            return false;
+        }
+        String message = error.getMessage();
+        return message != null && TRANSIENT_PROVIDER_ERROR_PATTERN.matcher(message).find();
     }
 
     /**
@@ -781,34 +1120,39 @@ public class StoryboardAgentService {
     }
 
     /**
-     * 校验合成结果与输入镜头标识一一对应，并拒绝非中文为主的最终提示词。
-     *
-     * @param shots List<StoryboardShot> 输入镜头
-     * @param visualStyle String 用户指定的整体视觉风格
-     * @param result PromptCompositionResult Agent结构化结果
-     * @return List<StoryboardPrompt> 按输入镜头顺序排列的提示词映射
+     * 校验合成结果与输入镜头标识一一对应（兼容批内短序号 s1..sN 与原 UUID），
+     * 执行确定性格式自愈、@图片N 完整性与越界校验，并拒绝非中文为主的最终提示词。
      */
     private List<StoryboardDtos.StoryboardPrompt> validatePromptComposition(
-            List<StoryboardDtos.StoryboardShot> shots, String visualStyle, StoryboardDtos.PromptCompositionResult result) {
+            List<StoryboardDtos.StoryboardShot> shots,
+            String visualStyle,
+            List<StoryboardDtos.PromptReferenceImage> referenceImages,
+            Map<String, String> shortIdToRealId,
+            StoryboardDtos.PromptCompositionResult result) {
         if (result == null || result.prompts() == null || result.prompts().size() != shots.size()) {
             throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.storyboardPromptCountDoesNotMatchShotCount"));
         }
         String normalizedVisualStyle = normalizeLineBreaks(normalizeRequiredText(visualStyle, "视觉风格"));
-        Set<String> expectedShotIds = shots.stream().map(StoryboardDtos.StoryboardShot::id).collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+        Set<String> expectedShotIds = shots.stream().map(StoryboardDtos.StoryboardShot::id)
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
         Map<String, String> promptByShotId = new LinkedHashMap<>();
         for (StoryboardDtos.StoryboardPrompt prompt : result.prompts()) {
-            String shotId = prompt == null ? "" : normalizeRequiredText(prompt.shotId(), "分镜Agent返回的镜头标识");
-            String finalPrompt = prompt == null ? "" : normalizeRequiredText(prompt.finalPrompt(), "分镜Agent返回的最终提示词");
-            if (!expectedShotIds.contains(shotId) || promptByShotId.putIfAbsent(shotId, finalPrompt) != null) {
+            String returnedId = prompt == null ? "" : normalizeRequiredText(prompt.shotId(), "分镜Agent返回的镜头标识");
+            String resolvedShotId = shortIdToRealId.getOrDefault(returnedId, returnedId);
+            String rawFinalPrompt = prompt == null ? "" : normalizeRequiredText(prompt.finalPrompt(), "分镜Agent返回的最终提示词");
+            if (!expectedShotIds.contains(resolvedShotId) || promptByShotId.containsKey(resolvedShotId)) {
                 throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.storyboardAgentReturnedMissingDuplicateOrExtraShotIDs"));
             }
+            StoryboardDtos.StoryboardShot shot = shots.stream().filter(item -> item.id().equals(resolvedShotId)).findFirst().orElseThrow();
+            String finalPrompt = normalizeComposedPrompt(rawFinalPrompt, shot, normalizedVisualStyle, referenceImages);
             if (!isChinesePrompt(removeFirstOccurrence(normalizeLineBreaks(finalPrompt), normalizedVisualStyle))) {
                 throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.storyboardFinalPromptsMustPrimarilyUseChinese"));
             }
-            StoryboardDtos.StoryboardShot shot = shots.stream().filter(item -> item.id().equals(shotId)).findFirst().orElseThrow();
-            if (!isFixedPromptFormat(finalPrompt, shot, normalizedVisualStyle)) {
-                throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.storyboardFinalPromptFormatIsInvalid"));
+            String formatError = diagnosePromptFormatError(finalPrompt, shot, normalizedVisualStyle, referenceImages);
+            if (formatError != null) {
+                throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, formatError);
             }
+            promptByShotId.put(resolvedShotId, finalPrompt);
         }
         if (!promptByShotId.keySet().equals(expectedShotIds)) {
             throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.storyboardAgentReturnedIncompleteShotIDs"));
@@ -816,39 +1160,107 @@ public class StoryboardAgentService {
         return shots.stream().map(shot -> new StoryboardDtos.StoryboardPrompt(shot.id(), promptByShotId.get(shot.id()))).toList();
     }
 
-    /**
-     * 校验最终提示词是否符合 Seedance 2.0 方案 A（导演脚本流）结构、整秒连续时间轴及原样视觉风格要求。
-     *
-     * @param finalPrompt String Agent返回的最终提示词
-     * @param shot StoryboardShot 当前镜头
-     * @param visualStyle String 用户指定的整体视觉风格
-     * @return boolean 是否符合固定格式
-     */
-    private boolean isFixedPromptFormat(String finalPrompt, StoryboardDtos.StoryboardShot shot, String visualStyle) {
-        if (shot == null || shot.durationSeconds() == null || shot.durationSeconds() <= 0) {
-            return false;
+    /** 确定性格式自愈：统一换行、修正 @图1->@图片1、剥离行首列表符、补齐原样 visualStyle 与剥离无参考图时的幻觉编号。 */
+    private String normalizeComposedPrompt(
+            String rawPrompt,
+            StoryboardDtos.StoryboardShot shot,
+            String visualStyle,
+            List<StoryboardDtos.PromptReferenceImage> referenceImages) {
+        String normalized = ComicDramaPromptReferences.stripReferenceSection(normalizeLineBreaks(rawPrompt));
+        // 统一 @图1 / @Image 1 -> @图片1
+        normalized = ALT_IMAGE_REF_PATTERN.matcher(normalized).replaceAll("@图片$1");
+        // 若无参考图，确定性剥离模型幻觉编造的 @图片N
+        if (referenceImages == null || referenceImages.isEmpty()) {
+            normalized = IMAGE_REF_NUMBER_PATTERN.matcher(normalized).replaceAll("");
         }
-        String normalizedPrompt = finalPrompt.replace("\r\n", "\n").replace('\r', '\n').trim();
+        // 规范化标题括号与空行
+        normalized = normalized.replaceAll("【分镜时间轴\\s*[（(]\\s*(\\d+)\\s*秒\\s*[）)]\\s*】", "【分镜时间轴（$1秒）】");
+        normalized = normalized.replaceAll("\\n+(?=【分镜时间轴)", "\n\n");
+        normalized = normalized.replaceAll("\\n+(?=【声音设计】)", "\n\n");
+
+        // 剥离时间轴每行开头多余列表符
+        int timelineHeaderIdx = normalized.indexOf("【分镜时间轴（");
+        if (timelineHeaderIdx >= 0) {
+            int lineEnd = normalized.indexOf('\n', timelineHeaderIdx);
+            if (lineEnd > 0) {
+                String before = normalized.substring(0, lineEnd + 1);
+                String rest = normalized.substring(lineEnd + 1);
+                int soundIdx = rest.indexOf("\n\n【声音设计】");
+                String timelineBody = soundIdx >= 0 ? rest.substring(0, soundIdx) : rest;
+                String after = soundIdx >= 0 ? rest.substring(soundIdx) : "";
+                StringBuilder cleanedLines = new StringBuilder();
+                for (String line : timelineBody.split("\n", -1)) {
+                    String trimmed = line.trim();
+                    if (!trimmed.isEmpty()) {
+                        trimmed = LEADING_BULLET_PATTERN.matcher(trimmed).replaceFirst("");
+                    }
+                    if (cleanedLines.length() > 0) {
+                        cleanedLines.append('\n');
+                    }
+                    cleanedLines.append(trimmed);
+                }
+                normalized = before + cleanedLines + after;
+            }
+        }
+        // 若【视觉风格与约束】段因标点微调未逐字包含 visualStyle，确定性在段首补全原样 visualStyle。
         String styleHeader = "【视觉风格与约束】\n";
-        if (!normalizedPrompt.startsWith(styleHeader)
-                || normalizedPrompt.contains("【参考资产】")
-                || FORBIDDEN_EMPTY_SECTION_PATTERN.matcher(normalizedPrompt).find()) {
-            return false;
+        if (normalized.startsWith(styleHeader) && shot != null && shot.durationSeconds() != null) {
+            int endIdx = normalized.indexOf("\n\n【分镜时间轴");
+            if (endIdx > styleHeader.length()) {
+                String styleBody = normalized.substring(styleHeader.length(), endIdx).trim();
+                if (!styleBody.contains(visualStyle)) {
+                    String normStyle = normalizeLoosePunctuation(visualStyle);
+                    String normBody = normalizeLoosePunctuation(styleBody);
+                    if (!normBody.contains(normStyle)) {
+                        normalized = styleHeader + visualStyle + "。" + styleBody + normalized.substring(endIdx);
+                    }
+                }
+            }
+        }
+        return normalized.trim();
+    }
+
+    private static String normalizeLoosePunctuation(String text) {
+        return text == null ? "" : text.replaceAll("[，,。.;；:：!！?？、\\s\"'“”‘’()（）]", "");
+    }
+
+    /**
+     * 校验最终提示词格式与 @图片N 引用完整性；合法返回 null，否则返回明确中文诊断信息用于带错因重试。
+     */
+    private String diagnosePromptFormatError(
+            String finalPrompt,
+            StoryboardDtos.StoryboardShot shot,
+            String visualStyle,
+            List<StoryboardDtos.PromptReferenceImage> referenceImages) {
+        if (shot == null || shot.durationSeconds() == null || shot.durationSeconds() <= 0) {
+            return "镜头时长必须是正整数秒";
+        }
+        String normalizedPrompt = normalizeLineBreaks(finalPrompt).trim();
+        String styleHeader = "【视觉风格与约束】\n";
+        if (!normalizedPrompt.startsWith(styleHeader)) {
+            return "第一段标题必须严格为「【视觉风格与约束】」并单独占一行";
+        }
+        if (FORBIDDEN_EMPTY_SECTION_PATTERN.matcher(normalizedPrompt).find()) {
+            return "禁止输出「道具：无」或「声音：无」等空占位行";
         }
         Matcher timelineMatcher = Pattern.compile(
                 "\\n[ \\t]*\\n【分镜时间轴（" + shot.durationSeconds() + "\\s*秒）】\\n")
                 .matcher(normalizedPrompt);
         if (!timelineMatcher.find()) {
-            return false;
+            return "缺少或格式错误的「【分镜时间轴（" + shot.durationSeconds() + "秒）】」段落标题";
         }
         int timelineHeaderStart = timelineMatcher.start();
         int timelineContentStart = timelineMatcher.end();
         if (timelineMatcher.find()) {
-            return false;
+            return "不允许重复出现多个【分镜时间轴】段落";
         }
         String styleBody = normalizedPrompt.substring(styleHeader.length(), timelineHeaderStart).trim();
-        if (!StringUtils.hasText(styleBody) || !styleBody.contains(visualStyle)) {
-            return false;
+        if (!StringUtils.hasText(styleBody)) {
+            return "【视觉风格与约束】内容不能为空";
+        }
+        if (!styleBody.contains(visualStyle)
+                && !normalizeLoosePunctuation(styleBody).contains(normalizeLoosePunctuation(visualStyle))) {
+            return "【视觉风格与约束】必须包含输入的 visualStyle";
         }
         Matcher soundMatcher = SOUND_SECTION_HEADER_PATTERN.matcher(normalizedPrompt);
         soundMatcher.region(timelineContentStart, normalizedPrompt.length());
@@ -857,20 +1269,20 @@ public class StoryboardAgentService {
             timelineBody = normalizedPrompt.substring(timelineContentStart, soundMatcher.start()).trim();
             String soundBody = normalizedPrompt.substring(soundMatcher.end()).trim();
             if (!StringUtils.hasText(soundBody) || "无".equals(soundBody) || "无。".equals(soundBody)) {
-                return false;
+                return "【声音设计】正文不能为空或仅写「无」";
             }
             soundMatcher.region(soundMatcher.end(), normalizedPrompt.length());
             if (soundMatcher.find()) {
-                return false;
+                return "不允许重复出现多个【声音设计】段落";
             }
         } else {
             timelineBody = normalizedPrompt.substring(timelineContentStart).trim();
             if (StringUtils.hasText(shot.dialogueVoiceover()) || StringUtils.hasText(shot.soundEffect())) {
-                return false;
+                return "当前镜头存在对白或音效，必须输出【声音设计】段落";
             }
         }
         if (!StringUtils.hasText(timelineBody)) {
-            return false;
+            return "【分镜时间轴】内容不能为空";
         }
         int expectedStart = 0;
         boolean hasLine = false;
@@ -882,7 +1294,7 @@ public class StoryboardAgentService {
             hasLine = true;
             Matcher lineMatcher = TIMELINE_LINE_PATTERN.matcher(line);
             if (!lineMatcher.matches()) {
-                return false;
+                return "时间轴行「" + (line.length() > 30 ? line.substring(0, 30) + "…" : line) + "」必须严格匹配「起-止秒（景别与运镜）：内容」";
             }
             int start;
             int end;
@@ -890,16 +1302,52 @@ public class StoryboardAgentService {
                 start = Integer.parseInt(lineMatcher.group(1));
                 end = Integer.parseInt(lineMatcher.group(2));
             } catch (NumberFormatException exception) {
-                return false;
+                return "时间轴秒数必须为整秒整数";
             }
             if (start != expectedStart || end <= start
                     || !StringUtils.hasText(lineMatcher.group(3))
                     || !StringUtils.hasText(lineMatcher.group(4))) {
-                return false;
+                return "时间轴必须从 0 秒开始首尾相接（当前期望起点 " + expectedStart + " 秒，实际为 " + start + "-" + end + " 秒）";
             }
             expectedStart = end;
         }
-        return hasLine && expectedStart == shot.durationSeconds();
+        if (!hasLine || expectedStart != shot.durationSeconds()) {
+            return "时间轴必须完整覆盖 0-" + shot.durationSeconds() + " 秒（当前结束于 " + expectedStart + " 秒）";
+        }
+        // @图片N 越界与完整性护栏
+        if (referenceImages != null && !referenceImages.isEmpty()) {
+            int maxRef = referenceImages.size();
+            Set<Integer> usedNums = new LinkedHashSet<>();
+            Matcher refMatcher = IMAGE_REF_NUMBER_PATTERN.matcher(normalizedPrompt);
+            while (refMatcher.find()) {
+                int num;
+                try {
+                    num = Integer.parseInt(refMatcher.group(1));
+                } catch (NumberFormatException ignored) {
+                    continue;
+                }
+                if (num <= 0 || num > maxRef) {
+                    return "正文引用了不存在的 @图片" + num + "，当前仅提供了 @图片1~@图片" + maxRef;
+                }
+                usedNums.add(num);
+            }
+            List<String> missingTags = new ArrayList<>();
+            for (int i = 0; i < referenceImages.size(); i++) {
+                StoryboardDtos.PromptReferenceImage ref = referenceImages.get(i);
+                if (ref == null) {
+                    continue;
+                }
+                int expectedNum = i + 1;
+                if (!usedNums.contains(expectedNum)
+                        && ("character".equals(ref.assetType()) || "storyboard".equals(ref.assetType()))) {
+                    missingTags.add("@图片" + expectedNum + "（" + ref.name() + "）");
+                }
+            }
+            if (!missingTags.isEmpty()) {
+                return "【分镜时间轴】遗漏了关键参考图行内引用：" + String.join("、", missingTags);
+            }
+        }
+        return null;
     }
 
     /**
@@ -1119,21 +1567,6 @@ public class StoryboardAgentService {
         normalizeRequiredText(visualDescription, subject + "画面描述");
         if (!SHOT_SIZES.contains(normalizeRequiredText(shotSize, subject + "景别"))) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.invalidShotSize", subject));
-        }
-    }
-
-    /**
-     * 计算按镜头数量计费的总积分。
-     *
-     * @param unitCredits int 单镜头积分
-     * @param shotCount int 镜头数量
-     * @return int 总积分
-     */
-    private BigDecimal multiplyCredits(BigDecimal unitCredits, int shotCount) {
-        try {
-            return CreditAmounts.multiply(unitCredits, shotCount);
-        } catch (ArithmeticException exception) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.storyboardPromptCreditCalculationExceedsRange"));
         }
     }
 

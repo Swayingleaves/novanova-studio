@@ -1,6 +1,6 @@
 "use client";
 
-import type { CreditAmount } from "@/shared/lib/credit-amounts";
+import { creditAmount, creditText, type CreditAmount } from "@/shared/lib/credit-amounts";
 
 
 import { productionParameterLabel } from "../lib/production-labels";
@@ -43,7 +43,7 @@ import {
 } from "lucide-react";
 
 import { ModelPicker } from "@/features/settings/components/model-picker";
-import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { modelOptionName, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { ImageSettingsPanel } from "@/features/generation/components/image-settings-panel";
 import { VideoSettingsPanel, sizeFromAspectRatio } from "@/features/generation/components/video-settings-panel";
 import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
@@ -126,6 +126,7 @@ export function StageMedia() {
     const config = useEffectiveConfig();
     const workspace = useComicDramaStore((state) => state.workspace);
     const createGenerationTask = useComicDramaStore((state) => state.createGenerationTask);
+    const recordMediaTrackerCard = useComicDramaStore((state) => state.recordMediaTrackerCard);
     const adoptMedia = useComicDramaStore((state) => state.adoptMedia);
     const selectedShotId = useComicDramaStore((state) => state.selectedShotId);
     const pendingGeneration = useComicDramaStore((state) => state.pendingGeneration);
@@ -435,12 +436,27 @@ export function StageMedia() {
         }
         setGenerating(true);
         try {
-            await createGenerationTask({
+            const result = await createGenerationTask({
                 targetType: "shot",
                 targetIds: [targetShotId],
                 model,
                 settings: taskSettings,
             });
+            const targetShot = shots.find((item) => item.id === targetShotId);
+            const charged = creditAmount(result.chargedCredits ?? 0);
+            recordMediaTrackerCard(
+                {
+                    mediaType: mediaType === "video" ? "video" : "image",
+                    modelLabel: modelOptionName(model),
+                    chargedCredits: charged.greaterThan(0) ? creditText(charged) : undefined,
+                    items: result.mediaResults.map((item) => ({
+                        mediaId: item.id,
+                        targetId: item.targetId,
+                        name: targetShot ? `镜头 #${targetShot.shotNumber}` : "目标镜头",
+                    })),
+                },
+                { focus: false },
+            );
             message.success(translate("comicDrama.mediaTaskCreatedCheckQueueAndRenderProgressInThe"));
             setGenModalOpen(false);
         } catch (error) {
@@ -683,7 +699,7 @@ export function StageMedia() {
             >
                 <div className="flex flex-col gap-4 py-2">
                     <div>
-                        <label className="text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.targetShot")}</label>
+                        <label className="block text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.targetShot")}</label>
                         <Select
                             className="mt-1 w-full"
                             value={targetShotId}
@@ -699,7 +715,7 @@ export function StageMedia() {
                     </div>
 
                     <div>
-                        <label className="text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.mediaType")}</label>
+                        <label className="block text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.mediaType")}</label>
                         <Select
                             className="mt-1 w-full"
                             value={mediaType}

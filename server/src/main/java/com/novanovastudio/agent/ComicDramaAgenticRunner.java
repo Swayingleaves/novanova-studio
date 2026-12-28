@@ -24,6 +24,7 @@ import com.novanovastudio.dto.ComicDramaDtos;
 import com.novanovastudio.dto.TokenUsageSummary;
 import com.novanovastudio.dto.VideoCompositionDtos;
 import com.novanovastudio.repository.ComicDramaRepository;
+import com.novanovastudio.service.ComicDramaPromptReferences;
 import com.novanovastudio.service.ComicDramaService;
 import com.novanovastudio.service.SkillPromptAssembler;
 import com.novanovastudio.service.VideoCompositionTaskService;
@@ -568,7 +569,9 @@ public class ComicDramaAgenticRunner {
                                 }
                                 List<String> updatedFields = new ArrayList<>();
                                 mergeShot(target, row, updatedFields);
-                                String finalPrompt = str(row.get("finalPrompt"));
+                                String rawFinalPrompt = str(row.get("finalPrompt"));
+                                String finalPrompt = StringUtils.hasText(rawFinalPrompt)
+                                        ? ComicDramaPromptReferences.stripReferenceSection(rawFinalPrompt) : "";
                                 boolean promptChanged = StringUtils.hasText(finalPrompt);
                                 if (updatedFields.isEmpty() && !promptChanged) {
                                     return Mono.empty();
@@ -586,7 +589,7 @@ public class ComicDramaAgenticRunner {
                                             ComicDramaDtos.PromptVersion source = adoptedPrompts.get(target.id());
                                             return comicDramaService.savePrompt(new ComicDramaDtos.SavePromptRequest(
                                                     projectId, latest.revision(), target.id(), finalPrompt,
-                                                    null, source == null ? null : source.id())).then();
+                                                    null, source == null ? null : source.id(), true)).then();
                                         });
                                 if (promptChanged) {
                                     updatedFields.add("最终视频提示词");
@@ -925,32 +928,33 @@ public class ComicDramaAgenticRunner {
         return comicDramaService.getWorkspace(projectId).flatMap(ws -> {
             ShotRefMapping mapping = buildShotMapping(ws, defaultEpisodeId);
             Map<String, ComicDramaDtos.PromptVersion> adoptedPrompts = latestAdoptedPrompts(ws);
-            List<String> shotIds = requestedRefs.isEmpty()
-                    ? mapping.refToShot().values().stream()
-                            .filter(s -> !adoptedPrompts.containsKey(s.id()) || !StringUtils.hasText(adoptedPrompts.get(s.id()).prompt()))
-                            .map(ComicDramaDtos.Shot::id).toList()
-                    : requestedRefs.stream().map(mapping.refToShot()::get).filter(java.util.Objects::nonNull)
-                            .map(ComicDramaDtos.Shot::id).distinct().toList();
-            if (shotIds.isEmpty()) {
-                return Mono.just(okResult(callId, "comic_compose_prompts", Map.of(
-                        "ok", true, "message", "当前分集镜头均已有最终提示词，无需重复合成。", "chargedCredits", "0")));
-            }
-            return comicDramaService.composePrompts(new ComicDramaDtos.ComposePromptsRequest(
-                    projectId, ws.revision(), shotIds, effectiveModel, null, true))
-                    .map(res -> {
-                        String charged = CreditAmounts.text(res.chargedCredits() == null ? BigDecimal.ZERO : res.chargedCredits());
-                        Map<String, Object> out = new LinkedHashMap<>();
-                        out.put("ok", res.succeededShotIds() != null && !res.succeededShotIds().isEmpty());
-                        out.put("workspaceChanged", true);
-                        out.put("succeededCount", res.succeededShotIds() == null ? 0 : res.succeededShotIds().size());
-                        out.put("failedCount", res.failedShotIds() == null ? 0 : res.failedShotIds().size());
-                        out.put("chargedCredits", charged);
-                        if (StringUtils.hasText(res.failureMessage())) out.put("failureMessage", res.failureMessage());
-                        eventEmitter.emit(userId, AgentEvent.toolResult(
-                                sessionId, callId, Boolean.TRUE.equals(out.get("ok")),
-                                "已合成 " + out.get("succeededCount") + " 个镜头提示词", out));
-                        return okResult(callId, "comic_compose_prompts", out);
-                    });
+            List<ComicDramaDtos.Shot> scopedShots = new ArrayList<>(mapping.refToShot().values());
+            Mono<List<String>> targetIdsMono = requestedRefs.isEmpty()
+                    ? comicDramaService.findMissingOrStalePromptShotIds(projectId, scopedShots, ws.settings(), adoptedPrompts)
+                    : Mono.just(requestedRefs.stream().map(mapping.refToShot()::get).filter(java.util.Objects::nonNull)
+                            .map(ComicDramaDtos.Shot::id).distinct().toList());
+            return targetIdsMono.flatMap(shotIds -> {
+                if (shotIds.isEmpty()) {
+                    return Mono.just(okResult(callId, "comic_compose_prompts", Map.of(
+                            "ok", true, "message", "当前分集镜头均已有最新最终提示词，无需重复合成。", "chargedCredits", "0")));
+                }
+                return comicDramaService.composePrompts(new ComicDramaDtos.ComposePromptsRequest(
+                        projectId, ws.revision(), shotIds, effectiveModel, null, true))
+                        .map(res -> {
+                            String charged = CreditAmounts.text(res.chargedCredits() == null ? BigDecimal.ZERO : res.chargedCredits());
+                            Map<String, Object> out = new LinkedHashMap<>();
+                            out.put("ok", res.succeededShotIds() != null && !res.succeededShotIds().isEmpty());
+                            out.put("workspaceChanged", true);
+                            out.put("succeededCount", res.succeededShotIds() == null ? 0 : res.succeededShotIds().size());
+                            out.put("failedCount", res.failedShotIds() == null ? 0 : res.failedShotIds().size());
+                            out.put("chargedCredits", charged);
+                            if (StringUtils.hasText(res.failureMessage())) out.put("failureMessage", res.failureMessage());
+                            eventEmitter.emit(userId, AgentEvent.toolResult(
+                                    sessionId, callId, Boolean.TRUE.equals(out.get("ok")),
+                                    "已合成 " + out.get("succeededCount") + " 个镜头提示词", out));
+                            return okResult(callId, "comic_compose_prompts", out);
+                        });
+            });
         });
     }
 
@@ -1227,7 +1231,13 @@ public class ComicDramaAgenticRunner {
             item.put("soundDescription", shot.soundDescription());
         }
         item.put("videoStatus", videoStatus);
-        item.put("finalPrompt", prompt == null ? "" : prompt.prompt());
+        item.put("finalPrompt", prompt == null ? "" : ComicDramaPromptReferences.body(prompt));
+        if (prompt != null && prompt.sourceSnapshot() != null) {
+            String refInstructions = prompt.sourceSnapshot().getString("referenceInstructions");
+            if (StringUtils.hasText(refInstructions)) {
+                item.put("referenceInstructions", refInstructions);
+            }
+        }
 
         List<String> versionIds = shot.assetVersionIds() == null ? List.of() : shot.assetVersionIds();
         JSONArray assetsArr = new JSONArray();
@@ -1260,8 +1270,8 @@ public class ComicDramaAgenticRunner {
         String cameraMovement = pick(str(edit.get("cameraMovement")), base.cameraMovement(), "运镜", updatedFields);
         BigDecimal duration = base.durationSeconds();
         if (edit.get("durationSeconds") instanceof Number n) {
-            BigDecimal nextDur = BigDecimal.valueOf(n.doubleValue());
-            if (nextDur.compareTo(BigDecimal.valueOf(0.5)) >= 0 && nextDur.compareTo(BigDecimal.valueOf(120)) <= 0
+            BigDecimal nextDur = BigDecimal.valueOf(n.doubleValue()).setScale(0, java.math.RoundingMode.HALF_UP);
+            if (nextDur.compareTo(BigDecimal.ONE) >= 0 && nextDur.compareTo(BigDecimal.valueOf(120)) <= 0
                     && (base.durationSeconds() == null || nextDur.compareTo(base.durationSeconds()) != 0)) {
                 duration = nextDur;
                 updatedFields.add("时长");

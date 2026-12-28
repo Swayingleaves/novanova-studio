@@ -12,6 +12,7 @@ import jakarta.annotation.PreDestroy;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -317,39 +318,45 @@ public class ComicDramaPipelineService {
         return persistStep(userId, pipeline, "paused", "paused", progress);
     }
 
-    /** 阶段3：为本集缺少已采用最终提示词的镜头批量合成提示词。 */
+    /** 阶段3：为本集缺少已采用最终提示词（或因补齐资产图/修改设定已过期）的镜头批量合成提示词。 */
     private Mono<ComicDramaDtos.EpisodePipeline> runPromptStage(Long userId, ComicDramaDtos.EpisodePipeline pipeline) {
         if (!pipeline.config().getBooleanValue("includePrompts")) {
             return Mono.just(pipeline);
         }
         return comicDramaService.getWorkspace(pipeline.projectId()).flatMap(workspace -> {
             List<ComicDramaDtos.Shot> shots = filterEpisodeShots(workspace, pipeline.episodeId());
-            Set<String> adoptedShotIds = new LinkedHashSet<>();
+            Map<String, ComicDramaDtos.PromptVersion> adoptedByShot = new LinkedHashMap<>();
             for (ComicDramaDtos.PromptVersion version : workspace.promptVersions()) {
-                if ("adopted".equals(version.status())) {
-                    adoptedShotIds.add(version.shotId());
+                if (!"adopted".equals(version.status())) {
+                    continue;
+                }
+                ComicDramaDtos.PromptVersion existing = adoptedByShot.get(version.shotId());
+                if (existing == null || version.versionNumber() > existing.versionNumber()) {
+                    adoptedByShot.put(version.shotId(), version);
                 }
             }
-            List<String> missingPromptShots = shots.stream().map(ComicDramaDtos.Shot::id)
-                    .filter(id -> !adoptedShotIds.contains(id)).toList();
-            if (missingPromptShots.isEmpty()) {
-                JSONObject progress = updateProgress(pipeline, "prompts", "skipped", 58, "本集镜头均已有最终提示词，已跳过");
-                return persistStep(userId, pipeline, "prompts", "running", progress);
-            }
-            String textModel = pipeline.config().getString("textModel");
-            if (!StringUtils.hasText(textModel)) {
-                return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, "批量合成提示词缺少文本模型配置"));
-            }
-            JSONObject progress = updateProgress(pipeline, "prompts", "running", 54,
-                    "正在批量合成 " + missingPromptShots.size() + " 个镜头的最终视频提示词...");
-            return persistStep(userId, pipeline, "prompts", "running", progress)
-                    .flatMap(running -> comicDramaService.composePrompts(new ComicDramaDtos.ComposePromptsRequest(
-                                    pipeline.projectId(), workspace.revision(), missingPromptShots, textModel, null, true))
-                            .flatMap(result -> {
-                                JSONObject done = updateProgress(running, "prompts", "completed", 64,
-                                        "提示词合成完成（成功 " + result.succeededShotIds().size() + " 个）");
-                                return persistStep(userId, running, "prompts", "running", done);
-                            }));
+            return comicDramaService.findMissingOrStalePromptShotIds(
+                            pipeline.projectId(), shots, workspace.settings(), adoptedByShot)
+                    .flatMap(missingPromptShots -> {
+                        if (missingPromptShots.isEmpty()) {
+                            JSONObject progress = updateProgress(pipeline, "prompts", "skipped", 58, "本集镜头均已有最新最终提示词，已跳过");
+                            return persistStep(userId, pipeline, "prompts", "running", progress);
+                        }
+                        String textModel = pipeline.config().getString("textModel");
+                        if (!StringUtils.hasText(textModel)) {
+                            return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, "批量合成提示词缺少文本模型配置"));
+                        }
+                        JSONObject progress = updateProgress(pipeline, "prompts", "running", 54,
+                                "正在批量合成 " + missingPromptShots.size() + " 个镜头的最终视频提示词...");
+                        return persistStep(userId, pipeline, "prompts", "running", progress)
+                                .flatMap(running -> comicDramaService.composePrompts(new ComicDramaDtos.ComposePromptsRequest(
+                                                pipeline.projectId(), workspace.revision(), missingPromptShots, textModel, null, true))
+                                        .flatMap(result -> {
+                                            JSONObject done = updateProgress(running, "prompts", "completed", 64,
+                                                    "提示词合成完成（成功 " + result.succeededShotIds().size() + " 个）");
+                                            return persistStep(userId, running, "prompts", "running", done);
+                                        }));
+                    });
         });
     }
 

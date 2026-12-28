@@ -1,6 +1,6 @@
 "use client";
 
-import type { CreditAmount } from "@/shared/lib/credit-amounts";
+import { creditAmount, creditText, type CreditAmount } from "@/shared/lib/credit-amounts";
 
 
 import { translateMessage } from "@/features/locale/translate";
@@ -12,7 +12,7 @@ import { Bot, Check, Copy, Download, ExternalLink, ImagePlus, Layers, Loader2, P
 import { saveAs } from "file-saver";
 
 import { ModelPicker } from "@/features/settings/components/model-picker";
-import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { modelOptionName, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { estimateComicDramaGeneration, listComicDramaAssetVersions } from "@/services/api/comic-drama";
 import { availableImageResolutions, resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { downloadMedia, resolveMediaBlob } from "@/features/storage/services/media-download";
@@ -158,6 +158,7 @@ export function StageAssets() {
     const saveAsset = useComicDramaStore((state) => state.saveAsset);
     const saveAssetVersion = useComicDramaStore((state) => state.saveAssetVersion);
     const createGenerationTask = useComicDramaStore((state) => state.createGenerationTask);
+    const recordMediaTrackerCard = useComicDramaStore((state) => state.recordMediaTrackerCard);
 
     const [typeFilter, setTypeFilter] = useState<string>("all");
     const [searchKeyword, setSearchKeyword] = useState<string>("");
@@ -428,12 +429,26 @@ export function StageAssets() {
         }
         setGenerating(true);
         try {
-            await createGenerationTask({
+            const result = await createGenerationTask({
                 targetType: "assetVersion",
                 targetIds: [targetVersion.id],
                 model: genModel,
                 settings: assetImageSettings,
             });
+            const charged = creditAmount(result.chargedCredits ?? 0);
+            recordMediaTrackerCard(
+                {
+                    mediaType: "image",
+                    modelLabel: modelOptionName(genModel),
+                    chargedCredits: charged.greaterThan(0) ? creditText(charged) : undefined,
+                    items: result.mediaResults.map((item) => ({
+                        mediaId: item.id,
+                        targetId: item.targetId,
+                        name: targetAsset ? `${targetAsset.name}-${targetVersion.versionName}` : targetVersion.versionName,
+                    })),
+                },
+                { focus: false },
+            );
             message.success(translate("comicDrama.assetImageTaskCreatedCheckProgressOnTheRightOr"));
             setGenModalOpen(false);
         } catch (error) {
@@ -1231,6 +1246,12 @@ export function StageAssets() {
                 open={batchModalOpen}
                 versionIds={batchTargetVersionIds}
                 assetTypes={quickBatchType ? batchTargetVersionIds.map(() => quickBatchType) : selectedAssets.map((asset) => asset.assetType)}
+                versionNameMap={Object.fromEntries(
+                    assets.flatMap((asset) =>
+                        (versionsByAsset[asset.id] || []).map((version) => [version.id, `${asset.name}-${version.versionName}`]),
+                    ),
+                )}
+                focusOnSubmit={false}
                 notice={(
                     <>
                         {skippedAssetCount > 0 ? <span className="text-amber-500">{translate("comicDrama.batchAssetsSkipped", { value0: skippedAssetCount })}</span> : null}

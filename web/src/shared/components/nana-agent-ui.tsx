@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Popover, Tooltip } from "antd";
 import {
     ArrowUp,
@@ -15,6 +15,7 @@ import {
     Sparkles,
     Square,
     X,
+    XCircle,
 } from "lucide-react";
 
 import { useTranslation } from "@/features/locale/use-translation";
@@ -209,8 +210,44 @@ export type NanaTaskItem = {
     meta?: string;
     status: NanaTaskItemStatus;
     statusText?: string;
+    /** 失败原因或单步补充说明。 */
+    detailText?: string;
+    /** 实时生成输出流内容（仅执行中展示，不落库）。 */
+    streamOutput?: string;
     actions?: ReactNode;
 };
+
+/** 单个可展开子项的实时流式日志区，自动滚底显示最新生成片段。 */
+function NanaTaskItemStreamBox({
+    output,
+    detailText,
+}: {
+    output?: string;
+    detailText?: string;
+}) {
+    const outputRef = useRef<HTMLPreElement>(null);
+    useEffect(() => {
+        if (outputRef.current) outputRef.current.scrollTop = outputRef.current.scrollHeight;
+    }, [output]);
+    return (
+        <div className="mb-1.5 ml-5 space-y-1.5 rounded-lg border border-[var(--studio-line)] bg-[color-mix(in_srgb,var(--studio-ink)_4%,var(--studio-panel-solid))] px-2.5 py-2 text-[11px] leading-4">
+            {detailText ? (
+                <div className="whitespace-pre-wrap break-words text-[var(--studio-muted)]">{detailText}</div>
+            ) : null}
+            {output ? (
+                <div>
+                    <div className="mb-0.5 text-[10px] font-medium text-[var(--studio-muted)]">生成流</div>
+                    <pre
+                        ref={outputRef}
+                        className="m-0 max-h-32 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[10.5px] leading-4 text-[var(--studio-ink)] opacity-90"
+                    >
+                        {output}
+                    </pre>
+                </div>
+            ) : null}
+        </div>
+    );
+}
 
 /**
  * 与画布 `CanvasAgentPlanTimeline` 一致的折叠式任务执行时间线卡片：
@@ -223,6 +260,8 @@ export function NanaTaskTimeline({
     items,
     defaultExpanded = true,
     maxBodyHeight,
+    headerActions,
+    autoExpandActiveStream = false,
     footer,
 }: {
     title: string;
@@ -231,39 +270,72 @@ export function NanaTaskTimeline({
     items: NanaTaskItem[];
     defaultExpanded?: boolean;
     maxBodyHeight?: number;
+    /** 头部右侧自定义操作（如运行中任务的「取消」按钮），不会触发展开/折叠。 */
+    headerActions?: ReactNode;
+    /** 执行中自动展开当前第 1 个带流式输出的活跃子项，避免并发输出串行混杂。 */
+    autoExpandActiveStream?: boolean;
     footer?: ReactNode;
 }) {
     const [expanded, setExpanded] = useState(defaultExpanded);
+    const userToggledExpandedRef = useRef(false);
+    const prevStatusRef = useRef(status);
+    const [manualExpandedItemId, setManualExpandedItemId] = useState<string | null>(null);
+    const [dismissedAutoItemId, setDismissedAutoItemId] = useState<string | null>(null);
+
+    // 跟踪运行中 -> 全部完成自动收起；失败/警告保持展开便于查看原因。
+    useEffect(() => {
+        if (prevStatusRef.current === "running" && status === "done" && !userToggledExpandedRef.current) {
+            setExpanded(false);
+        }
+        prevStatusRef.current = status;
+    }, [status]);
+
+    const autoActiveItemId = autoExpandActiveStream
+        ? items.find(
+              (item) =>
+                  (item.status === "running" || item.status === "warning")
+                  && Boolean(item.streamOutput),
+          )?.id ?? null
+        : null;
+
+    // 当手动展开的项已完成且出现新活跃流项时，自动跟随切换至新项；手动折叠当前自动项不影响后续项自动展开。
+    const manualItem = manualExpandedItemId ? items.find((item) => item.id === manualExpandedItemId) : undefined;
+    const expandedItemId =
+        manualExpandedItemId && manualItem && (manualItem.status !== "done" || !autoActiveItemId)
+            ? manualExpandedItemId
+            : autoActiveItemId && autoActiveItemId !== dismissedAutoItemId
+                ? autoActiveItemId
+                : null;
 
     const headerIcon =
         status === "running" ? (
             <LoaderCircle className="size-3.5 animate-spin text-[var(--studio-muted)]" />
         ) : status === "failed" ? (
-            <CircleAlert className="size-3.5 text-red-500" />
+            <CircleAlert className="size-3.5 text-[var(--studio-danger)]" />
         ) : status === "warning" ? (
-            <CircleAlert className="size-3.5 text-amber-500" />
+            <CircleAlert className="size-3.5 text-[var(--studio-warning)]" />
         ) : (
-            <CheckCircle2 className="size-3.5 text-emerald-500" />
+            <CheckCircle2 className="size-3.5 text-[var(--studio-success)]" />
         );
 
     const itemBadge = (itemStatus: NanaTaskItemStatus) => {
         if (itemStatus === "done") {
             return (
-                <span className="relative z-10 grid size-[13px] shrink-0 place-items-center rounded-full bg-emerald-500">
+                <span className="relative z-10 grid size-[13px] shrink-0 place-items-center rounded-full bg-[var(--studio-success)]">
                     <Check className="size-2 text-white" strokeWidth={3.5} />
                 </span>
             );
         }
         if (itemStatus === "failed") {
             return (
-                <span className="relative z-10 grid size-[13px] shrink-0 place-items-center rounded-full bg-red-500">
+                <span className="relative z-10 grid size-[13px] shrink-0 place-items-center rounded-full bg-[var(--studio-danger)]">
                     <X className="size-2 text-white" strokeWidth={3.5} />
                 </span>
             );
         }
         if (itemStatus === "warning") {
             return (
-                <span className="relative z-10 grid size-[13px] shrink-0 place-items-center rounded-full bg-amber-500">
+                <span className="relative z-10 grid size-[13px] shrink-0 place-items-center rounded-full bg-[var(--studio-warning)]">
                     <span className="size-1.5 rounded-full bg-white" />
                 </span>
             );
@@ -271,7 +343,7 @@ export function NanaTaskTimeline({
         if (itemStatus === "running") {
             return (
                 <span className="relative z-10 grid size-[13px] shrink-0 place-items-center rounded-full bg-[var(--studio-panel-solid)]">
-                    <LoaderCircle className="size-3 animate-spin text-blue-500" />
+                    <LoaderCircle className="size-3 animate-spin text-[var(--studio-info)]" />
                 </span>
             );
         }
@@ -283,28 +355,34 @@ export function NanaTaskTimeline({
     };
 
     const statusTextColor = (itemStatus: NanaTaskItemStatus) => {
-        if (itemStatus === "running") return "text-blue-500";
-        if (itemStatus === "failed") return "text-red-500";
-        if (itemStatus === "warning") return "text-amber-500";
-        if (itemStatus === "done") return "text-emerald-600";
+        if (itemStatus === "running") return "text-[var(--studio-info)]";
+        if (itemStatus === "failed") return "text-[var(--studio-danger)]";
+        if (itemStatus === "warning") return "text-[var(--studio-warning)]";
+        if (itemStatus === "done") return "text-[var(--studio-success)]";
         return "text-[var(--studio-muted)]";
     };
 
     return (
         <div className="mr-6 rounded-xl border border-[var(--studio-line)] bg-[color-mix(in_srgb,var(--studio-ink)_3%,var(--studio-panel-solid))] text-xs text-[var(--studio-ink)]">
-            <button
-                type="button"
-                onClick={() => setExpanded((current) => !current)}
-                className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs! text-[var(--studio-ink)]!"
-                aria-expanded={expanded}
-            >
-                <span className="grid size-3.5 shrink-0 place-items-center">{headerIcon}</span>
-                <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
-                {summary ? <span className="shrink-0 text-[11px] text-[var(--studio-muted)]">{summary}</span> : null}
-                <ChevronDown
-                    className={`size-3.5 shrink-0 text-[var(--studio-muted)] transition-transform duration-150 ${expanded ? "rotate-180" : ""}`}
-                />
-            </button>
+            <div className="flex items-center gap-2 px-3 py-2">
+                <button
+                    type="button"
+                    onClick={() => {
+                        userToggledExpandedRef.current = true;
+                        setExpanded((current) => !current);
+                    }}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-xs! text-[var(--studio-ink)]!"
+                    aria-expanded={expanded}
+                >
+                    <span className="grid size-3.5 shrink-0 place-items-center">{headerIcon}</span>
+                    <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
+                    {summary ? <span className="shrink-0 text-[11px] text-[var(--studio-muted)]">{summary}</span> : null}
+                    <ChevronDown
+                        className={`size-3.5 shrink-0 text-[var(--studio-muted)] transition-transform duration-150 ${expanded ? "rotate-180" : ""}`}
+                    />
+                </button>
+                {headerActions ? <div className="flex shrink-0 items-center gap-1">{headerActions}</div> : null}
+            </div>
 
             {expanded ? (
                 <div className="px-3 pb-2.5">
@@ -318,24 +396,73 @@ export function NanaTaskTimeline({
                                 aria-hidden
                             />
                         ) : null}
-                        {items.map((item) => (
-                            <div key={item.id} className="relative flex items-center gap-2 py-[3px]">
-                                {itemBadge(item.status)}
-                                <span
-                                    className={`min-w-0 flex-1 truncate ${item.status === "failed" ? "text-red-500" : "text-[var(--studio-ink)]"}`}
-                                    title={`${item.name}${item.meta ? ` · ${item.meta}` : ""}`}
-                                >
-                                    {item.name}
-                                    {item.meta ? <span className="text-[var(--studio-muted)]"> · {item.meta}</span> : null}
-                                </span>
-                                {item.statusText ? (
-                                    <span className={`shrink-0 text-[11px] ${statusTextColor(item.status)}`}>
-                                        {item.statusText}
-                                    </span>
-                                ) : null}
-                                {item.actions ? <div className="flex shrink-0 items-center gap-1">{item.actions}</div> : null}
-                            </div>
-                        ))}
+                        {items.map((item) => {
+                            const hasDetails = Boolean(item.streamOutput || item.detailText);
+                            const isItemExpanded = hasDetails && expandedItemId === item.id;
+                            const showInlineFailure = !isItemExpanded && item.status === "failed" && Boolean(item.detailText);
+                            return (
+                                <div key={item.id} className="relative">
+                                    <div className="flex items-center gap-2 py-[3px]">
+                                        {itemBadge(item.status)}
+                                        {hasDetails ? (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    if (isItemExpanded) {
+                                                        setManualExpandedItemId(null);
+                                                        if (autoActiveItemId === item.id) {
+                                                            setDismissedAutoItemId(item.id);
+                                                        }
+                                                    } else {
+                                                        setManualExpandedItemId(item.id);
+                                                        if (dismissedAutoItemId === item.id) {
+                                                            setDismissedAutoItemId(null);
+                                                        }
+                                                    }
+                                                }}
+                                                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 text-left text-xs!"
+                                                title={`${item.name}${item.meta ? ` · ${item.meta}` : ""}`}
+                                            >
+                                                <span
+                                                    className={`min-w-0 truncate ${item.status === "failed" ? "text-[var(--studio-danger)]" : "text-[var(--studio-ink)]"}`}
+                                                >
+                                                    {item.name}
+                                                    {item.meta ? <span className="text-[var(--studio-muted)]"> · {item.meta}</span> : null}
+                                                </span>
+                                                <ChevronRight
+                                                    className={`size-3 shrink-0 text-[var(--studio-muted)] transition-transform duration-150 ${isItemExpanded ? "rotate-90" : ""}`}
+                                                />
+                                            </button>
+                                        ) : (
+                                            <span
+                                                className={`min-w-0 flex-1 truncate ${item.status === "failed" ? "text-[var(--studio-danger)]" : "text-[var(--studio-ink)]"}`}
+                                                title={`${item.name}${item.meta ? ` · ${item.meta}` : ""}`}
+                                            >
+                                                {item.name}
+                                                {item.meta ? <span className="text-[var(--studio-muted)]"> · {item.meta}</span> : null}
+                                            </span>
+                                        )}
+                                        {item.statusText ? (
+                                            <span className={`shrink-0 text-[11px] ${statusTextColor(item.status)}`}>
+                                                {item.statusText}
+                                            </span>
+                                        ) : null}
+                                        {item.actions ? <div className="flex shrink-0 items-center gap-1">{item.actions}</div> : null}
+                                    </div>
+                                    {showInlineFailure ? (
+                                        <div className="mb-1 ml-5 truncate text-[11px] text-[var(--studio-danger)] opacity-90" title={item.detailText}>
+                                            {item.detailText}
+                                        </div>
+                                    ) : null}
+                                    {isItemExpanded ? (
+                                        <NanaTaskItemStreamBox
+                                            output={item.streamOutput}
+                                            detailText={item.detailText}
+                                        />
+                                    ) : null}
+                                </div>
+                            );
+                        })}
                     </div>
                     {footer ? <div className="mt-2 flex items-center justify-end gap-1.5 border-t border-[var(--studio-line)] pt-2">{footer}</div> : null}
                 </div>
@@ -346,8 +473,10 @@ export function NanaTaskTimeline({
 
 /**
  * 与画布 `pendingApproval` 审批卡片一致的待确认动作建议卡片：
- * - `pending`（默认）：暖琥珀色细边框与柔和底色，突出仍需确认执行的下一步操作；
- * - `done`：中性边框与绿色对勾，用于已写入或对应板块已生成完成的历史卡片。
+ * - `pending`（默认）：暖预警色边框与底色，突出仍需确认执行的下一步操作；
+ * - `done`：中性边框与绿色对勾，用于已完成/已确认的历史卡片；
+ * - `cancelled`：中性边框与灰色取消图标，用于已取消/已忽略的历史卡片；
+ * - `error`：危险红边框与错误图标，用于执行失败的历史卡片。
  */
 export function NanaApprovalCard({
     title,
@@ -364,33 +493,46 @@ export function NanaApprovalCard({
     badge?: string;
     description?: string;
     warning?: string;
-    variant?: "pending" | "done";
+    variant?: "pending" | "done" | "cancelled" | "error";
     children?: ReactNode;
     actions?: ReactNode;
 }) {
-    const isDone = variant === "done";
+    const style =
+        variant === "done" || variant === "cancelled"
+            ? {
+                  borderColor: "var(--studio-line)",
+                  background: "color-mix(in srgb, var(--studio-ink) 3%, var(--studio-panel-solid))",
+              }
+            : variant === "error"
+                ? {
+                      borderColor: "color-mix(in srgb, var(--studio-danger) 40%, var(--studio-line))",
+                      background: "color-mix(in srgb, var(--studio-danger) 7%, var(--studio-panel-solid))",
+                  }
+                : {
+                      borderColor: "color-mix(in srgb, var(--studio-warning) 40%, var(--studio-line))",
+                      background: "color-mix(in srgb, var(--studio-warning) 7%, var(--studio-panel-solid))",
+                  };
+    const titleColor =
+        variant === "done"
+            ? "text-[var(--studio-success)]"
+            : variant === "cancelled"
+                ? "text-[var(--studio-muted)]"
+                : variant === "error"
+                    ? "text-[var(--studio-danger)]"
+                    : "text-[var(--studio-warning)]";
+    const icon =
+        variant === "done" ? (
+            <CheckCircle2 className="size-4 shrink-0" />
+        ) : variant === "cancelled" ? (
+            <XCircle className="size-4 shrink-0" />
+        ) : (
+            <CircleAlert className="size-4 shrink-0" />
+        );
     return (
-        <section
-            className="mr-6 rounded-xl border p-3 text-xs text-[var(--studio-ink)]"
-            style={
-                isDone
-                    ? {
-                          borderColor: "var(--studio-line)",
-                          background: "color-mix(in srgb, var(--studio-ink) 3%, var(--studio-panel-solid))",
-                      }
-                    : {
-                          borderColor: "color-mix(in srgb, #f59e0b 40%, var(--studio-line))",
-                          background: "color-mix(in srgb, #f59e0b 7%, var(--studio-panel-solid))",
-                      }
-            }
-        >
+        <section className="mr-6 rounded-xl border p-3 text-xs text-[var(--studio-ink)]" style={style}>
             <div className="flex items-start justify-between gap-2">
-                <div
-                    className={`flex min-w-0 flex-wrap items-center gap-1.5 font-medium ${
-                        isDone ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
-                    }`}
-                >
-                    {isDone ? <CheckCircle2 className="size-4 shrink-0" /> : <CircleAlert className="size-4 shrink-0" />}
+                <div className={`flex min-w-0 flex-wrap items-center gap-1.5 font-medium ${titleColor}`}>
+                    {icon}
                     <span className="truncate">{title}</span>
                     {tag ? (
                         <span className="rounded bg-[var(--studio-panel-solid)]/80 px-1.5 py-0.5 text-[10px] font-normal text-[var(--studio-muted)]">
@@ -401,7 +543,7 @@ export function NanaApprovalCard({
                 {badge ? <span className="shrink-0 text-[11px] font-medium text-[var(--studio-muted)]">{badge}</span> : null}
             </div>
             {description ? <p className="mt-1.5 whitespace-pre-line leading-5 text-[var(--studio-text)] opacity-90">{description}</p> : null}
-            {warning ? <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">{warning}</p> : null}
+            {warning ? <p className="mt-1 text-[11px] text-[var(--studio-warning)]">{warning}</p> : null}
             {children ? <div className="mt-2">{children}</div> : null}
             {actions ? <div className="mt-2.5 flex justify-end gap-1.5">{actions}</div> : null}
         </section>
