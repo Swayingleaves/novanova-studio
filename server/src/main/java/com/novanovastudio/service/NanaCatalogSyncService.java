@@ -246,6 +246,13 @@ public class NanaCatalogSyncService {
         if (video == null) {
             return;
         }
+        VideoBillingConfiguration existingConfig = null;
+        if (StringUtils.hasText(record.getVideoBillingConfiguration())) {
+            try {
+                existingConfig = JSON.parseObject(record.getVideoBillingConfiguration(), VideoBillingConfiguration.class);
+            } catch (Exception ignored) {
+            }
+        }
         String billingUnit = normalizeVideoBillingUnit(video.billingUnit());
         Map<String, Map<String, BigDecimal>> modePrices = new LinkedHashMap<>();
         if (video.modePricesCny() != null) {
@@ -279,6 +286,22 @@ public class NanaCatalogSyncService {
             }
             if (!map.isEmpty()) {
                 refVideoPrices = map;
+            }
+        }
+        // 上游某次未返回有效价格表时保留本地已有计费配置，避免误清空已有售价。
+        if (modePrices.isEmpty() && existingConfig != null
+                && existingConfig.modePrices() != null && !existingConfig.modePrices().isEmpty()) {
+            for (Map.Entry<String, Map<String, BigDecimal>> entry : existingConfig.modePrices().entrySet()) {
+                if (entry.getValue() != null && !entry.getValue().isEmpty()) {
+                    modePrices.put(entry.getKey(), new LinkedHashMap<>(entry.getValue()));
+                }
+            }
+            if (refVideoPrices == null && existingConfig.referenceVideoInputPrices() != null
+                    && !existingConfig.referenceVideoInputPrices().isEmpty()) {
+                refVideoPrices = new LinkedHashMap<>(existingConfig.referenceVideoInputPrices());
+            }
+            if (StringUtils.hasText(existingConfig.billingUnit())) {
+                billingUnit = existingConfig.billingUnit().trim();
             }
         }
         String videoProtocol = StringUtils.hasText(item.videoProtocol())
