@@ -223,8 +223,10 @@ flowchart LR
 
 > 管理后台还支持 **Evolink / Anthropic / loopling** 等渠道接入以及**自定义请求/响应模板**，关闭的模型不会出现在前端用户下拉列表中。
 
+### 渠道接入与 PR 说明
+
 > [!IMPORTANT]
-> **PR 接收说明：不再接受第三方中转站 / API 网关渠道 PR**
+> **不再接受第三方中转站 / API 网关渠道 PR**
 >
 > 为控制代码维护成本并避免引入第三方平台专属耦合，本仓库不再合并新增**第三方中转站 / API 聚合网关专属适配器**的 PR（例如类似 [#141](https://github.com/Swayingleaves/novanova-studio/pull/141) 这种绑定特定中转站接口、域名或计费体系的渠道接入）。
 >

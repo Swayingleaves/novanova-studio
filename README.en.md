@@ -207,8 +207,10 @@ flowchart LR
 
 > Also supports **Evolink / Anthropic / loopling** channels and **custom request/response templates** configured from the admin console.
 
+### Channel Integration and PR Policy
+
 > [!IMPORTANT]
-> **PR Policy: Third-Party Relay / API Gateway Channel PRs Are No Longer Accepted**
+> **Third-Party Relay / API Gateway Channel PRs Are No Longer Accepted**
 >
 > To keep maintenance costs manageable and avoid tight coupling with third-party platforms, this repository no longer accepts PRs that add dedicated adapters for **third-party relay / API gateway providers** (for example, PRs like [#141](https://github.com/Swayingleaves/novanova-studio/pull/141) that bind specific third-party domains, custom routes, or provider-specific billing behaviors).
 >
