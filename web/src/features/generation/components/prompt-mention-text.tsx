@@ -5,6 +5,7 @@ import { AudioLines } from "lucide-react";
 
 import type { ChatAttachment } from "@/features/chat/types";
 import { imageMentionPattern, type PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
+import { useMediaUrl } from "@/shared/hooks/use-media-url";
 
 /**
  * 把对话历史里的 @图片1 / @视频1 / @音频1 渲染成与输入框一致的缩略图芯片。
@@ -31,8 +32,14 @@ export function PromptMentionText({ text, references }: { text: string; referenc
     return <>{nodes}</>;
 }
 
-/** 与输入框 @ 芯片保持一致：缩略图 + 编号，悬停显示素材名称。 */
+/** 与输入框 @ 芯片保持一致：缩略图 + 编号，悬停显示素材名称；有存储键时优先走缓存并支持失败自动续签。 */
 function ReferenceMentionChip({ reference }: { reference: PromptImageReference }) {
+    const media = useMediaUrl({
+        storageKey: reference.kind === "audio" ? undefined : reference.storageKey,
+        url: reference.previewUrl,
+        kind: reference.kind === "image" ? "image" : "media",
+    });
+    const displayUrl = media.url || reference.previewUrl;
     return (
         // 让编号文字与正文共用基线，缩略图只在行内居中，不参与决定文字基线。
         <span className="inline-block rounded-sm bg-[var(--studio-surface-hover)] px-1 text-[var(--studio-action)] align-baseline whitespace-nowrap" title={reference.name}>
@@ -40,15 +47,15 @@ function ReferenceMentionChip({ reference }: { reference: PromptImageReference }
                 <span className="mr-1 inline-grid size-5 place-items-center rounded-xs bg-[var(--studio-primary-soft)] text-[var(--studio-action)] align-middle">
                     <AudioLines className="size-3.5" aria-hidden="true" />
                 </span>
-            ) : !reference.previewUrl ? (
+            ) : !displayUrl ? (
                 <span className="mr-1 inline-block size-5 rounded-xs bg-[var(--studio-media)] align-middle" />
             ) : reference.kind === "video" ? (
                 <span className="relative mr-1 inline-block size-5 overflow-hidden rounded-xs bg-black/70 align-middle">
-                    <video src={reference.previewUrl} muted playsInline preload="metadata" className="block size-full object-cover" />
+                    <video key={media.reloadVersion} src={displayUrl} muted playsInline preload="metadata" className="block size-full object-cover" onError={media.onError} />
                     <span className="pointer-events-none absolute inset-0 grid place-items-center text-[8px] leading-none text-white">▶</span>
                 </span>
             ) : (
-                <img src={reference.previewUrl} alt="" draggable={false} className="mr-1 inline-block size-5 rounded-xs object-cover align-middle" />
+                <img key={media.reloadVersion} src={displayUrl} alt="" draggable={false} className="mr-1 inline-block size-5 rounded-xs object-cover align-middle" onError={media.onError} />
             )}
             {`@${reference.label}`}
         </span>
@@ -68,8 +75,29 @@ export function chatAttachmentsToMentionReferences(attachments: ChatAttachment[]
     const videos = list.filter((attachment) => attachment.type?.startsWith("video/"));
     const audios = list.filter((attachment) => attachment.type?.startsWith("audio/"));
     return [
-        ...images.map((attachment, index) => ({ id: attachment.id, name: attachment.name, label: labelFor("image", index), previewUrl: attachment.url, kind: "image" as const })),
-        ...videos.map((attachment, index) => ({ id: attachment.id, name: attachment.name, label: labelFor("video", index), previewUrl: attachment.url, kind: "video" as const })),
-        ...audios.map((attachment, index) => ({ id: attachment.id, name: attachment.name, label: labelFor("audio", index), previewUrl: attachment.url, kind: "audio" as const })),
+        ...images.map((attachment, index) => ({
+            id: attachment.id,
+            name: attachment.name,
+            label: labelFor("image", index),
+            previewUrl: attachment.url,
+            ...(attachment.storageKey ? { storageKey: attachment.storageKey } : {}),
+            kind: "image" as const,
+        })),
+        ...videos.map((attachment, index) => ({
+            id: attachment.id,
+            name: attachment.name,
+            label: labelFor("video", index),
+            previewUrl: attachment.url,
+            ...(attachment.storageKey ? { storageKey: attachment.storageKey } : {}),
+            kind: "video" as const,
+        })),
+        ...audios.map((attachment, index) => ({
+            id: attachment.id,
+            name: attachment.name,
+            label: labelFor("audio", index),
+            previewUrl: attachment.url,
+            ...(attachment.storageKey ? { storageKey: attachment.storageKey } : {}),
+            kind: "audio" as const,
+        })),
     ];
 }

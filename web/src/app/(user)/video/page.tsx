@@ -396,6 +396,7 @@ export default function VideoPage() {
         name: reference.name,
         label: seedanceReferenceLabel("image", index),
         previewUrl: reference.dataUrl,
+        ...(reference.storageKey ? { storageKey: reference.storageKey } : {}),
         kind: "image",
         disabled: uploadingReferenceIds.includes(reference.id),
     })), [references, uploadingReferenceIds, translate.locale]);
@@ -407,6 +408,7 @@ export default function VideoPage() {
             name: reference.name,
             label: seedanceReferenceLabel("video", index),
             previewUrl: reference.url,
+            ...(reference.storageKey ? { storageKey: reference.storageKey } : {}),
             kind: "video",
             disabled: uploadingReferenceIds.includes(reference.id),
         })), [videoReferences, uploadingReferenceIds, translate.locale]);
@@ -416,6 +418,7 @@ export default function VideoPage() {
         name: reference.name,
         label: seedanceReferenceLabel("audio", index),
         previewUrl: reference.url,
+        ...(reference.storageKey ? { storageKey: reference.storageKey } : {}),
         kind: "audio",
         disabled: uploadingReferenceIds.includes(reference.id),
     })), [audioReferences, uploadingReferenceIds, translate.locale]);
@@ -1801,24 +1804,34 @@ export default function VideoPage() {
         const currentQuestion = pendingQuestion;
         setSubmittingQuestion(true);
         try {
+            const attachments = [...imageReferenceAttachments(references), ...videoReferenceAttachments(videoReferences)];
+            const chatAttachments = buildChatAttachments(attachments);
             await submitQuestionAnswers({
                 sessionId: targetSessionId,
                 callId: currentQuestion.callId,
                 skipped,
                 answers,
+                ...(attachments.length ? { attachments } : {}),
                 creationSettings: agentCreationSettings,
             });
             const answeredItem = buildAnsweredAskUserTimelineItem(currentQuestion, answers, skipped, Date.now());
             const echoMsgId = `ask-user-${answeredItem.id}`;
             setChatMessages((prev) => {
-                const next = prev.some((item) => item.id === echoMsgId)
-                    ? prev.map((item) => (item.id === echoMsgId ? { ...item, questionEcho: answeredItem } : item))
-                    : [...prev, { id: echoMsgId, role: "system" as const, text: "", questionEcho: answeredItem }];
+                const withAttachments = chatAttachments.length
+                    ? [...prev, { id: nanoid(), role: "user" as const, text: "", attachments: chatAttachments, skill: selectedSkill }]
+                    : prev;
+                const next = withAttachments.some((item) => item.id === echoMsgId)
+                    ? withAttachments.map((item) => (item.id === echoMsgId ? { ...item, questionEcho: answeredItem } : item))
+                    : [...withAttachments, { id: echoMsgId, role: "system" as const, text: "", questionEcho: answeredItem }];
                 chatMessagesRef.current = next;
                 return next;
             });
             setSessionTimeline((prev) => mergeTimelineItems(prev, [answeredItem]));
             setPendingQuestion(null);
+            if (attachments.length) {
+                setReferences([]);
+                setVideoReferences([]);
+            }
         } finally {
             setSubmittingQuestion(false);
         }
@@ -1852,9 +1865,9 @@ export default function VideoPage() {
         void handleActionReply(values.video.trim());
     };
 
-    /** 按动作打开图片或视频选择；视频存在最近上传记录时弹出选择器，支持直接复用或从本地上传。 */
+    /** 按动作打开图片或视频选择；视频存在最近上传记录且不在提问卡片挂起态时弹出选择器，支持直接复用或从本地上传。 */
     const openReferenceUpload = (kind: "image" | "video") => {
-        if (kind === "video" && recentReferenceAssets.some((asset) => asset.kind === "video")) {
+        if (!pendingQuestion && kind === "video" && recentReferenceAssets.some((asset) => asset.kind === "video")) {
             setVideoChoicePickerOpen(true);
             return;
         }
@@ -1943,11 +1956,12 @@ export default function VideoPage() {
         });
     };
 
-    /** 技能引导中"上传图片"按钮选择文件后：上传参考素材并在对话区回显，随后自动发送带附件的消息。 */
+    /** 技能引导中"上传图片"按钮选择文件后：提问卡片挂起时仅挂载到输入框随卡片提交，否则自动发送带附件的消息。 */
     const handleUploadFromChoice = async (files?: FileList | null) => {
         if (!files?.length) return;
         if (!ensureModelConfiguration("video", model) || !ensureModelConfiguration("text")) return;
         const { images, videos, mode } = await addReferences(files);
+        if (pendingQuestion) return;
         const attachments = [...imageReferenceAttachments(images), ...videoReferenceAttachments(videos)];
         if (!attachments.length || isStreaming || isQueued) return;
         const videoModel = effectiveConfig.videoModel || effectiveConfig.model || model;
@@ -3003,6 +3017,13 @@ export default function VideoPage() {
                         <AgentQuestionCard
                             payload={pendingQuestion}
                             submitting={submittingQuestion}
+                            attachedReferences={[
+                                ...references.map((reference) => ({ id: reference.id, name: reference.name, kind: "image" as const })),
+                                ...videoReferences.map((reference) => ({ id: reference.id, name: reference.name, kind: "video" as const })),
+                            ]}
+                            onUploadImage={() => openReferenceUpload("image")}
+                            onUploadVideo={() => openReferenceUpload("video")}
+                            onOpenModelConfig={() => setSettingsOpen(true)}
                             onSubmit={(answers, skipped) => void handleSubmitQuestionAnswers(answers, skipped)}
                         />
                     ) : undefined
@@ -3150,11 +3171,23 @@ function splitChatAttachments(attachments: ChatAttachment[] | undefined): { imag
     const images: ReferenceImage[] = [];
     const videos: ReferenceVideo[] = [];
     for (const attachment of attachments || []) {
-        if (!attachment.url.trim()) continue;
+        if (!attachment.url.trim() && !attachment.storageKey?.trim()) continue;
         if (attachment.type?.startsWith("video/")) {
-            videos.push({ id: attachment.id, name: attachment.name, type: attachment.type || "video/*", url: attachment.url });
+            videos.push({
+                id: attachment.id,
+                name: attachment.name,
+                type: attachment.type || "video/*",
+                url: attachment.url,
+                ...(attachment.storageKey ? { storageKey: attachment.storageKey } : {}),
+            });
         } else if (!attachment.type?.startsWith("audio/")) {
-            images.push({ id: attachment.id, name: attachment.name, type: attachment.type || "image/*", dataUrl: attachment.url });
+            images.push({
+                id: attachment.id,
+                name: attachment.name,
+                type: attachment.type || "image/*",
+                dataUrl: attachment.url,
+                ...(attachment.storageKey ? { storageKey: attachment.storageKey } : {}),
+            });
         }
     }
     return { images, videos };
@@ -3350,7 +3383,7 @@ function buildVideoConversationItems(conversations: Conversation[], activeId: st
             subtitle: translate("video.rounds", { value0: formatConversationTime(conversation.updatedAt), value1: conversation.rounds.length }),
             preview: latestVideo?.storageKey
                 ? <VideoListCover storageKey={latestVideo.storageKey} className="size-10 rounded-xl object-cover" />
-                : <MediaPreview kind="image" className="size-10 rounded-xl object-cover" />,
+                : <MediaPreview kind="video" className="size-10 rounded-xl object-cover" />,
             active: activeId === conversation.id,
             selected: selectedIds.includes(conversation.id),
             status: isSessionBusy(conversation.id) ? "running" : getGenerationConversationStatus(conversation),
@@ -3404,6 +3437,7 @@ function buildVideoThreadSections(
                 name: reference.name,
                 label: seedanceReferenceLabel("image", index),
                 previewUrl: reference.dataUrl,
+                ...(reference.storageKey ? { storageKey: reference.storageKey } : {}),
                 kind: "image" as const,
             })),
             ...round.videoReferences.filter((reference) => hasPlayableVideoUrl(reference.url)).map((reference, index) => ({
@@ -3411,6 +3445,7 @@ function buildVideoThreadSections(
                 name: reference.name,
                 label: seedanceReferenceLabel("video", index),
                 previewUrl: reference.url,
+                ...(reference.storageKey ? { storageKey: reference.storageKey } : {}),
                 kind: "video" as const,
             })),
             ...(round.audioReferences || []).map((reference, index) => ({
@@ -3418,6 +3453,7 @@ function buildVideoThreadSections(
                 name: reference.name,
                 label: seedanceReferenceLabel("audio", index),
                 previewUrl: reference.url,
+                ...(reference.storageKey ? { storageKey: reference.storageKey } : {}),
                 kind: "audio" as const,
             })),
         ];
@@ -3751,7 +3787,7 @@ function ResultCard({
     // 有存储键时通过接口换取当前临时地址，视频加载失败会再续签一次。
     const media = useMediaUrl({ storageKey: video.storageKey, url: video.url, objectStorage: video.objectStorage, kind: "media" });
     const displaySrc = media.url || video.url;
-    const preview = useMediaFallback(displaySrc);
+    const preview = useMediaFallback(displaySrc, "video");
     useEffect(() => {
         const storageKey = video.storageKey.trim();
         if (!storageKey || !video.objectStorage?.url || !cover.ready || cover.src || coverCreationAttempted.current === storageKey) return;
@@ -3975,12 +4011,13 @@ function isPendingWorkflowTask(value: WorkflowTaskSnapshot): value is WorkflowTa
     return typeof value.taskId === "string" && (value.status === "pending" || value.status === "running");
 }
 
-function buildChatAttachments(attachments: AgentAttachment[]) {
+function buildChatAttachments(attachments: AgentAttachment[]): ChatAttachment[] {
     return attachments.map((attachment, index) => ({
         id: `reference-${index}-${attachment.storageKey || attachment.url || "unknown"}`,
         name: attachment.name,
         url: attachment.url,
         type: attachment.type,
+        ...(attachment.storageKey ? { storageKey: attachment.storageKey } : {}),
     }));
 }
 

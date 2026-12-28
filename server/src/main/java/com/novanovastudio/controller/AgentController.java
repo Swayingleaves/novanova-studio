@@ -249,7 +249,7 @@ public class AgentController {
                 "",
                 request.canvasSnapshot(),
                 List.of(),
-                List.of(),
+                request.attachments() == null ? List.of() : request.attachments(),
                 List.of(),
                 request.creationSettings(),
                 request.skillId(),
@@ -316,8 +316,24 @@ public class AgentController {
             String approvalMode,
             String skillId,
             List<String> skillIds,
-            String entrySource
+            String entrySource,
+            List<AgentChatRequest.Attachment> attachments
     ) {
+        /** 兼容不携带附件的旧调用方。 */
+        public SubmitQuestionAnswersRequest(
+                String sessionId,
+                String callId,
+                Boolean skipped,
+                List<Map<String, Object>> answers,
+                Map<String, Object> canvasSnapshot,
+                CreationSettings creationSettings,
+                String approvalMode,
+                String skillId,
+                List<String> skillIds,
+                String entrySource) {
+            this(sessionId, callId, skipped, answers, canvasSnapshot, creationSettings,
+                    approvalMode, skillId, skillIds, entrySource, List.of());
+        }
     }
 
     /**

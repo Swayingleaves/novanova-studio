@@ -18,33 +18,36 @@ import org.junit.jupiter.params.provider.ValueSource;
 class AiImageSizeSupportTest {
 
     /**
-     * 页面全部比例应在三档清晰度下得到确定的像素尺寸。
+     * 页面全部比例应在四档清晰度下得到确定的像素尺寸。
      *
      * @param ratio String 页面比例
      * @param firstResolution String 1K像素尺寸
      * @param secondResolution String 2K像素尺寸
      * @param fourthResolution String 4K像素尺寸
+     * @param eighthResolution String 8K像素尺寸
      */
     @ParameterizedTest
     @CsvSource({
-            "1:1,1024x1024,2048x2048,2880x2880",
-            "1:2,512x1024,1024x2048,1648x3296",
-            "2:1,1024x512,2048x1024,3296x1648",
-            "9:16,720x1280,1152x2048,2160x3840",
-            "16:9,1280x720,2048x1152,3840x2160",
-            "3:4,864x1152,1536x2048,2448x3264",
-            "4:3,1152x864,2048x1536,3264x2448",
-            "3:2,1536x1024,2400x1600,3456x2304",
-            "2:3,1024x1536,1600x2400,2304x3456",
-            "5:4,1120x896,2240x1792,3200x2560",
-            "4:5,896x1120,1792x2240,2560x3200",
-            "21:9,1344x576,2016x864,3808x1632",
-            "9:21,576x1344,864x2016,1632x3808"
+            "1:1,1024x1024,2048x2048,2880x2880,5760x5760",
+            "1:2,512x1024,1024x2048,1648x3296,3296x6592",
+            "2:1,1024x512,2048x1024,3296x1648,6592x3296",
+            "9:16,720x1280,1152x2048,2160x3840,4320x7680",
+            "16:9,1280x720,2048x1152,3840x2160,7680x4320",
+            "3:4,864x1152,1536x2048,2448x3264,4896x6528",
+            "4:3,1152x864,2048x1536,3264x2448,6528x4896",
+            "3:2,1536x1024,2400x1600,3456x2304,6912x4608",
+            "2:3,1024x1536,1600x2400,2304x3456,4608x6912",
+            "5:4,1120x896,2240x1792,3200x2560,6400x5120",
+            "4:5,896x1120,1792x2240,2560x3200,5120x6400",
+            "21:9,1344x576,2016x864,3808x1632,7616x3264",
+            "9:21,576x1344,864x2016,1632x3808,3264x7616"
     })
-    void shouldResolveAllImageRatios(String ratio, String firstResolution, String secondResolution, String fourthResolution) {
+    void shouldResolveAllImageRatios(String ratio, String firstResolution, String secondResolution,
+                                     String fourthResolution, String eighthResolution) {
         Assertions.assertEquals(firstResolution, AiImageSizeSupport.resolveSize(Map.of("size", ratio, "resolution", "1K"), true));
         Assertions.assertEquals(secondResolution, AiImageSizeSupport.resolveSize(Map.of("size", ratio, "resolution", "2K"), true));
         Assertions.assertEquals(fourthResolution, AiImageSizeSupport.resolveSize(Map.of("size", ratio, "resolution", "4K"), true));
+        Assertions.assertEquals(eighthResolution, AiImageSizeSupport.resolveSize(Map.of("size", ratio, "resolution", "8K"), true));
         Assertions.assertEquals(ratio, AiImageSizeSupport.resolveSize(Map.of("size", ratio, "resolution", "unsupported"), false));
     }
 
@@ -72,14 +75,13 @@ class AiImageSizeSupportTest {
         Assertions.assertThrows(BusinessException.class, () -> AiImageSizeSupport.resolveSize(Map.of("size", ratio), true));
     }
 
-    /** 开启转换后不支持的清晰度不能被自动替换，未配置8K默认像素时也应明确报错。 */
+    /** 开启转换后不支持的清晰度不能被自动替换，已预置的8K默认像素应直接解析。 */
     @Test
     void shouldRejectUnsupportedResolution() {
         Assertions.assertThrows(BusinessException.class,
                 () -> AiImageSizeSupport.resolveSize(Map.of("size", "9:16", "resolution", "16K"), true));
-        BusinessException missingMapping = Assertions.assertThrows(BusinessException.class,
-                () -> AiImageSizeSupport.resolveSize(Map.of("size", "9:16", "resolution", "8K"), true));
-        Assertions.assertEquals("business.imageSizeMappingNotConfigured", missingMapping.getSystemMessage().key());
+        Assertions.assertEquals("4320x7680",
+                AiImageSizeSupport.resolveSize(Map.of("size", "9:16", "resolution", "8K"), true));
     }
 
     /** 自定义表支持8K且只影响当前模型，缺失档位明确报错，不回退系统默认值。 */

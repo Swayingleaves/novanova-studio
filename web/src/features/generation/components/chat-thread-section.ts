@@ -8,6 +8,7 @@ import { AudioLines, BookOpenText, LoaderCircle, Palette } from "lucide-react";
 import { nanoid } from "nanoid";
 
 import type { AgentAction, AgentTimelineItem } from "@/services/api/canvas-agent";
+import { useMediaUrl } from "@/shared/hooks/use-media-url";
 import type { AgentActivityState, ChatAttachment, ChatGenerationStyle, ChatMessageItem, ThinkingBlockState, ToolCallState } from "../../chat/types.ts";
 import { isAgentActivityState } from "./agent-activity.ts";
 import type { CreationThreadRound, CreationThreadSection } from "./creation-workspace-types.ts";
@@ -63,6 +64,7 @@ export function buildChatThreadSection(
     const hasPendingRoundContent = () =>
         Boolean(
             currentUserText
+            || currentUserAttachments
             || currentActivities.length
             || currentQuestionEchoes.length
             || currentAssistantText
@@ -224,8 +226,36 @@ function makeRound(
     } as CreationThreadRound;
 }
 
+function ChatAttachmentImage({ attachment }: { attachment: ChatAttachment }) {
+    const media = useMediaUrl({ storageKey: attachment.storageKey, url: attachment.url, kind: "image" });
+    return React.createElement(Image, {
+        key: media.reloadVersion,
+        src: media.url || attachment.url || undefined,
+        alt: attachment.name,
+        title: attachment.name,
+        width: 112,
+        height: 112,
+        style: { objectFit: "contain" },
+        className: "rounded-lg",
+        onError: media.onError,
+    });
+}
+
+function ChatAttachmentVideo({ attachment }: { attachment: ChatAttachment }) {
+    const media = useMediaUrl({ storageKey: attachment.storageKey, url: attachment.url, kind: "media" });
+    return React.createElement("video", {
+        key: media.reloadVersion,
+        src: media.url || attachment.url || undefined,
+        className: "size-24 rounded-lg object-contain",
+        title: attachment.name,
+        muted: true,
+        controls: true,
+        onError: media.onError,
+    });
+}
+
 function renderUserAttachments(attachments?: ChatAttachment[], styles?: ChatGenerationStyle[], skill?: { id: number; name: string; targetType: string } | null): React.ReactNode {
-    const visibleAttachments = attachments?.filter((attachment) => Boolean(attachment.url.trim())) || [];
+    const visibleAttachments = attachments?.filter((attachment) => Boolean(attachment.url.trim() || attachment.storageKey?.trim())) || [];
     if (!visibleAttachments.length && !styles?.length && !skill) {
         return null;
     }
@@ -263,24 +293,14 @@ function renderUserAttachments(attachments?: ChatAttachment[], styles?: ChatGene
         React.createElement(
             Image.PreviewGroup,
             null,
-            imageAttachments.map((attachment) => React.createElement(Image, {
+            imageAttachments.map((attachment) => React.createElement(ChatAttachmentImage, {
                 key: attachment.id,
-                src: attachment.url,
-                alt: attachment.name,
-                title: attachment.name,
-                width: 112,
-                height: 112,
-                style: { objectFit: "contain" },
-                className: "rounded-lg",
+                attachment,
             })),
         ),
-        videoAttachments.map((attachment) => React.createElement("video", {
+        videoAttachments.map((attachment) => React.createElement(ChatAttachmentVideo, {
             key: attachment.id,
-            src: attachment.url,
-            className: "size-24 rounded-lg object-contain",
-            title: attachment.name,
-            muted: true,
-            controls: true,
+            attachment,
         })),
         audioAttachments.map((attachment) => React.createElement(
             "span",

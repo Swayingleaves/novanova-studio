@@ -1052,7 +1052,7 @@ V51 新增逐集正文批量生成，复用全书改编的任务、工作流快�
 | `team_configuration_modes` | 提示词、通知、风格、技能、首页分别选择实时继承或团队独立内容 |
 | `team_disabled_periods` | 禁用起止区间，按实际重叠秒数免收存储费用 |
 | `team_member_cleanup_jobs` | 可重试移除清理；取消任务并按原钱包退款，物理对象删除确认后清理本空间私有数据 |
-| `storage_objects` | 实际对象大小、用户、空间、配置、资源所有者、写入时间、删除请求及确认时间；配置和对象键唯一，重复引用不重复收费 |
+| `storage_objects` | 实际对象大小、用户、空间、配置、资源所有者、写入时间、删除请求、确认时间及用户确认强制删除标记 `force_delete`；配置和对象键唯一，重复引用不重复收费 |
 | `storage_billing_rates` | 费率版本及生效时间；首次启用不追收历史，后续改价下月生效 |
 | `storage_bills` | 用户、发生空间、收费方、自然月唯一；保存用量和费率快照，欠费与实收分开 |
 
@@ -1103,6 +1103,7 @@ R2DBC连接在每次借出时切换至无登录、无RLS绕过权限的 `novanov
 | `storage_capacity_packages` | 提供方`team_id`、名称、整数`capacity_gigabytes`、六位小数正数`credits`、`enabled`及`revision`；只读平台套餐按授权可见 |
 | `storage_capacity_purchases` | `(team_id,user_id,client_request_id)`唯一；保存套餐版本、实际钱包、增加字节数、实付积分及完整快照 |
 | `storage_upload_reservations` | 配置及对象键唯一，所属用户空间、真实大小、状态、租约、清理错误；账户查询索引和失败清理轮转索引 |
+| `storage_capacity_adjustments` | 管理员手动增减用户永久扩容容量的审计记录，包含 `team_id`、`user_id`、`operator_user_id`、`change_bytes`（非零，1 G = 1,000,000,000 字节）、`purchased_bytes_after`（非负）、`deducted_credits`（本次同步扣减积分，默认 0）、`wallet_team_id`（扣款或记录对应钱包空间）、`reason` 及 `created_at`；启用强制 RLS 按空间隔离，建有 `(team_id, user_id, created_at DESC)` 索引。同步写入 `user_credit_transactions`（`transaction_type = 'storage_adjustment'`，免费调整允许 `change_amount = 0`），并在 `system_notifications`（新增 `target_user_id` 定向字段及个人通知 RLS 策略）写入仅目标用户可见的已发布站内通知 |
 
 所有新增表和字段带中文注释，并强制行级空间隔离。容量字节数在接口中以十进制字符串传输。已用量聚合`storage_objects.deleted_at IS NULL`的实际对象，不含远程链接；预占统计所有未释放租约，包括删除失败的对象。成员移除后保留容量账户与购买审计，重新加入原空间恢复已购容量。
 

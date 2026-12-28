@@ -30,6 +30,8 @@ export type ChatAttachment = {
   name: string;
   url: string;
   type?: string;
+  /** 媒体存储键，用于回显时优先读取缓存并自动续签私有存储桶临时地址。 */
+  storageKey?: string;
 };
 
 export type ThinkingBlockState = {

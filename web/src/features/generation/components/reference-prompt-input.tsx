@@ -1,11 +1,13 @@
 "use client";
 
-import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ComponentRef, type KeyboardEvent } from "react";
+import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ComponentRef, type KeyboardEvent } from "react";
 import { Popover } from "antd";
 import { AudioLines } from "lucide-react";
 import CodeMirror, { Compartment, Decoration, EditorState, EditorView, ExternalChange, StateField, Transaction, WidgetType, minimalSetup, type DecorationSet, type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 
 import { useTranslation } from "@/features/locale/use-translation";
+import { readCachedMediaUrl, resolveMediaUrl } from "@/features/storage/services/file-storage";
+import { resolveImageUrl } from "@/features/storage/services/image-storage";
 import { imageMentionPattern, readImageMentionCommand, type PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
 
 export type ReferencePromptInputHandle = {
@@ -26,7 +28,7 @@ type ReferencePromptInputProps = {
 };
 
 /** 创建引用缩略图：图片直接裁切显示，视频显示首帧并叠加播放标记，音频显示波形图标。 */
-function createReferenceThumbnail(reference: PromptImageReference, size: number) {
+function createReferenceThumbnail(reference: PromptImageReference, size: number, onMediaError?: (reference: PromptImageReference) => void) {
     const style = `width:${size}px;height:${size}px`;
     if (reference.kind === "audio") {
         const wrapper = document.createElement("span");
@@ -61,6 +63,7 @@ function createReferenceThumbnail(reference: PromptImageReference, size: number)
         frame.playsInline = true;
         frame.preload = "metadata";
         frame.className = "block size-full object-cover";
+        frame.onerror = () => onMediaError?.(reference);
         const marker = document.createElement("span");
         marker.className = "pointer-events-none absolute inset-0 grid place-items-center text-white";
         marker.style.fontSize = `${Math.max(8, Math.round(size * 0.38))}px`;
@@ -68,23 +71,33 @@ function createReferenceThumbnail(reference: PromptImageReference, size: number)
         wrapper.append(frame, marker);
         return wrapper;
     }
+    if (!reference.previewUrl) {
+        const placeholder = document.createElement("span");
+        placeholder.className = "mr-1 inline-block rounded-xs bg-[var(--studio-media)] align-middle";
+        placeholder.style.cssText = style;
+        return placeholder;
+    }
     const thumbnail = document.createElement("img");
     thumbnail.src = reference.previewUrl;
     thumbnail.alt = "";
     thumbnail.draggable = false;
     thumbnail.className = "mr-1 inline-block rounded-xs object-cover align-middle";
     thumbnail.style.cssText = style;
+    thumbnail.onerror = () => onMediaError?.(reference);
     return thumbnail;
 }
 
 /** 用不可拆分的行内缩略图展示素材引用，文档仍然保存可直接提交的纯文本。 */
 class ReferenceWidget extends WidgetType {
-    constructor(private readonly reference: PromptImageReference) {
+    constructor(
+        private readonly reference: PromptImageReference,
+        private readonly onMediaError?: (reference: PromptImageReference) => void,
+    ) {
         super();
     }
 
     eq(other: ReferenceWidget) {
-        return this.reference.id === other.reference.id && this.reference.label === other.reference.label && this.reference.previewUrl === other.reference.previewUrl && this.reference.kind === other.reference.kind;
+        return this.reference.id === other.reference.id && this.reference.label === other.reference.label && this.reference.previewUrl === other.reference.previewUrl && this.reference.storageKey === other.reference.storageKey && this.reference.kind === other.reference.kind;
     }
 
     toDOM() {
@@ -93,7 +106,7 @@ class ReferenceWidget extends WidgetType {
         chip.className = "inline-block rounded-sm bg-[var(--studio-surface-hover)] px-1 text-[var(--studio-action)] align-baseline whitespace-nowrap";
         chip.setAttribute("data-reference-id", this.reference.id);
         chip.title = this.reference.name;
-        chip.append(createReferenceThumbnail(this.reference, 20), document.createTextNode(`@${this.reference.label}`));
+        chip.append(createReferenceThumbnail(this.reference, 20, this.onMediaError), document.createTextNode(`@${this.reference.label}`));
         return chip;
     }
 
@@ -103,11 +116,11 @@ class ReferenceWidget extends WidgetType {
 }
 
 /** 为已知素材编号生成装饰与原子范围，交由编辑器统一处理光标、删除和撤销。 */
-function referenceMentionExtension(references: PromptImageReference[]) {
+function referenceMentionExtension(references: PromptImageReference[], onMediaError?: (reference: PromptImageReference) => void) {
     const referencesByLabel = new Map(references.map((reference) => [reference.label, reference]));
     const pattern = imageMentionPattern([...referencesByLabel.keys()]);
     const decorate = (value: string) =>
-        Decoration.set(pattern ? Array.from(value.matchAll(pattern), (match) => Decoration.replace({ widget: new ReferenceWidget(referencesByLabel.get(match[1])!) }).range(match.index!, match.index! + match[0].length)) : []);
+        Decoration.set(pattern ? Array.from(value.matchAll(pattern), (match) => Decoration.replace({ widget: new ReferenceWidget(referencesByLabel.get(match[1])!, onMediaError) }).range(match.index!, match.index! + match[0].length)) : []);
     const field = StateField.define<DecorationSet>({
         create: (state) => decorate(state.doc.toString()),
         update: (decorations, transaction) => (transaction.docChanged ? decorate(transaction.newDoc.toString()) : decorations),
@@ -142,9 +155,65 @@ export const ReferencePromptInput = forwardRef<ReferencePromptInputHandle, Refer
     const listId = useId();
     const [command, setCommand] = useState<ReturnType<typeof readImageMentionCommand>>(null);
     const [highlightedIndex, setHighlightedIndex] = useState(0);
-    const candidates = images.filter((image) => !image.disabled && `${image.label} ${image.name}`.toLocaleLowerCase().includes((command?.query ?? "").toLocaleLowerCase()));
+    const [resolvedUrls, setResolvedUrls] = useState<Record<string, string>>({});
+    const retriedKeysRef = useRef<Map<string, number>>(new Map());
+    const refreshingKeysRef = useRef<Set<string>>(new Set());
+
+    // 优先使用已刷新或缓存的临时签名地址，避免草稿/历史引用恢复后行内 @ 缩略图显示裂图。
+    const resolvedImages = useMemo(
+        () =>
+            images.map((image) => {
+                const storageKey = image.storageKey?.trim();
+                if (!storageKey || image.kind === "audio") return image;
+                const displayUrl = resolvedUrls[storageKey] || readCachedMediaUrl(storageKey) || image.previewUrl;
+                return displayUrl === image.previewUrl ? image : { ...image, previewUrl: displayUrl };
+            }),
+        [images, resolvedUrls],
+    );
+
+    const handleMediaError = useCallback((reference: PromptImageReference) => {
+        const storageKey = reference.storageKey?.trim();
+        if (!storageKey || reference.kind === "audio") return;
+        const attempts = retriedKeysRef.current.get(storageKey) ?? 0;
+        if (attempts >= 2 || refreshingKeysRef.current.has(storageKey)) return;
+        retriedKeysRef.current.set(storageKey, attempts + 1);
+        refreshingKeysRef.current.add(storageKey);
+        const resolver = reference.kind === "image" ? resolveImageUrl : resolveMediaUrl;
+        void resolver(storageKey, reference.previewUrl, true)
+            .then((nextUrl) => {
+                if (nextUrl) setResolvedUrls((current) => (current[storageKey] === nextUrl ? current : { ...current, [storageKey]: nextUrl }));
+            })
+            .catch(() => undefined)
+            .finally(() => refreshingKeysRef.current.delete(storageKey));
+    }, []);
+
+    useEffect(() => {
+        let cancelled = false;
+        const activeKeys = new Set(images.map((image) => image.storageKey?.trim()).filter((key): key is string => Boolean(key)));
+        for (const key of retriedKeysRef.current.keys()) {
+            if (!activeKeys.has(key)) retriedKeysRef.current.delete(key);
+        }
+        for (const image of images) {
+            const storageKey = image.storageKey?.trim();
+            if (!storageKey || image.kind === "audio" || resolvedUrls[storageKey] || readCachedMediaUrl(storageKey)) continue;
+            if (refreshingKeysRef.current.has(storageKey)) continue;
+            refreshingKeysRef.current.add(storageKey);
+            const resolver = image.kind === "image" ? resolveImageUrl : resolveMediaUrl;
+            void resolver(storageKey, image.previewUrl, false)
+                .then((nextUrl) => {
+                    if (!cancelled && nextUrl) setResolvedUrls((current) => (current[storageKey] === nextUrl ? current : { ...current, [storageKey]: nextUrl }));
+                })
+                .catch(() => undefined)
+                .finally(() => refreshingKeysRef.current.delete(storageKey));
+        }
+        return () => {
+            cancelled = true;
+        };
+    }, [images, resolvedUrls]);
+
+    const candidates = resolvedImages.filter((image) => !image.disabled && `${image.label} ${image.name}`.toLocaleLowerCase().includes((command?.query ?? "").toLocaleLowerCase()));
     const activeIndex = Math.min(highlightedIndex, Math.max(0, candidates.length - 1));
-    const extensions = useMemo(() => [promptTheme, EditorView.lineWrapping, externalPromptChanges, editingCompartment.of(editingExtensions), referenceMentionExtension(images)], [images, editingCompartment]);
+    const extensions = useMemo(() => [promptTheme, EditorView.lineWrapping, externalPromptChanges, editingCompartment.of(editingExtensions), referenceMentionExtension(resolvedImages, handleMediaError)], [resolvedImages, handleMediaError, editingCompartment]);
     const accessibleExtensions = useMemo(
         () => [
             ...extensions,
@@ -246,11 +315,11 @@ export const ReferencePromptInput = forwardRef<ReferencePromptInputHandle, Refer
                                     </span>
                                 ) : reference.kind === "video" ? (
                                     <span className="relative block size-9 shrink-0 overflow-hidden rounded-sm bg-black/70">
-                                        <video src={reference.previewUrl} muted playsInline preload="metadata" className="size-full object-cover" />
+                                        <video src={reference.previewUrl} muted playsInline preload="metadata" className="size-full object-cover" onError={() => handleMediaError(reference)} />
                                         <span className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-white">▶</span>
                                     </span>
                                 ) : (
-                                    <img src={reference.previewUrl} alt="" width={36} height={36} className="size-9 shrink-0 rounded-sm object-cover" />
+                                    <img src={reference.previewUrl} alt="" width={36} height={36} className="size-9 shrink-0 rounded-sm object-cover" onError={() => handleMediaError(reference)} />
                                 )}
                                 <span className="min-w-0 flex-1">
                                     <span className="block text-sm font-medium">@{reference.label}</span>

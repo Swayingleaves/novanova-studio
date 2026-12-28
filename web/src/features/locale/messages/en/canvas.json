@@ -1009,5 +1009,11 @@
     "canvasArranged": "{value0, plural, one {Arranged # node} other {Arranged # nodes}}",
     "canvasAlreadyArranged": "Nodes are already neatly arranged",
     "notEnoughNodesToArrange": "At least 2 nodes are required to arrange",
-    "arrangeNodesShortcut": "Auto-arrange canvas or selected nodes"
+    "arrangeNodesShortcut": "Auto-arrange canvas or selected nodes",
+    "canvasConflictDetected": "Canvas was updated in another window or plugin. Auto-save is paused",
+    "reloadLatestCanvas": "Load latest",
+    "overwriteCanvas": "Overwrite save",
+    "canvasReloadedLatest": "Loaded latest canvas",
+    "canvasOverwritten": "Saved current changes over remote version",
+    "canvasConflictActionFailed": "Failed to resolve canvas conflict. Please try again"
 }

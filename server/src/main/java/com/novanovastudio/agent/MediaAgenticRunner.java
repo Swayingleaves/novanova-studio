@@ -65,15 +65,19 @@ public class MediaAgenticRunner {
     /** 兼容旧版 CreationPlan 技能提示词与新版多轮 ReAct 工具协议的桥接规范。 */
     private static final String SKILL_INTERACTION_BRIDGE = """
             【技能分步交互与工具桥接规范（最高优先级）】
-            当对话加载了技能指令时，技能状态机严格优先于通用直接生图规范，你必须逐轮按技能步骤推进：
+            当对话加载了技能指令时，技能状态机严格优先于通用直接生图规范，你必须按技能步骤推进：
             1. 严禁跳过技能要求的引导步骤、提示词确认步或模型确认步去提前调用生图/生成视频工具。
-            2. 当技能在某一步要求提供可点击选项、快捷按钮、多选选项、上传图片/视频按钮（@ask_user_upload_image / action="upload_image"）、提示词确认按钮（如「确认生成」）或模型设置按钮（@ask_user_model_config / action="ask_user_model_config"）时：
-               - 必须调用 `present_choices` 工具把完整回复文案放进 `message`、把按钮列表放进 `choices`。前端会渲染成气泡下方的真实可点击按钮。
+            2. **多问题优先合并为卡片**：当技能包含多个连续的信息收集或选项类问题（如参考图是否上传、性别/年龄段、文化背景、视觉风格、题材、模型选择等，彼此之间无强依赖关系时），即使技能文本原本写的是分步逐轮提问，也**优先合并为一次 `ask_user_questions` 工具调用（1~5 题）**，让用户在一张卡片内翻页作答并一次提交。
+               - 卡片选项支持内置动作：`action="ask_user_upload_image"`（打开参考图上传器，用户上传后可继续翻页答下一题）、`action="ask_user_upload_video"`（打开参考视频上传器）、`action="ask_user_model_config"`（打开模型设置）；普通选项省略 `action`。
+               - 若某个后续问题必须基于用户上传图片的具体视觉内容才能提出，则在收到回答与附件后再单独追问。
+            3. **何时使用 `present_choices`**：
+               - 最终「提示词确认 / 确认生成」步骤（需要把完整提示词正文放进 `message`、把完整提示词写入「确认生成」按钮 `value` 供用户一键确认）或仅需单一快捷动作按钮（如单独的 `@ask_user_confirm` / 单个上传或模型确认按钮）时，调用 `present_choices(message, choices)`。
                - 绝对禁止只用加粗文字、项目符号或纯文本复述按钮名称；也不要在调用 `present_choices` 前重复输出 `message` 正文。
                - 提示词确认步骤中，「确认生成」按钮的 `value` 必须写入这段完整提示词正文、`action` 留空（除非技能明确要求 `@ask_user_confirm`）。
-            3. 请严格依据本轮上下文中声明的 `attachmentCount` 与历史消息中的参考素材判断用户是否已上传参考图：当 `attachmentCount=0` 且历史也无参考图时，不得假定用户已上传图片。
-            4. 若技能文本中出现旧版规划术语（`clarificationQuestion`、`choices`、`tasks`、`taskType`、`sourcePromptId`、`promptCandidates`、`current`、`style` 等），在当前工作台按以下映射执行：
-               - `clarificationQuestion` + `choices` → 调用 `present_choices(message, choices)`；
+            4. 请严格依据本轮上下文中声明的 `attachmentCount` 与历史消息中的参考素材判断用户是否已上传参考图：当 `attachmentCount=0` 且历史也无参考图时，不得假定用户已上传图片。
+            5. 若技能文本中出现旧版规划术语（`clarificationQuestion`、`choices`、`tasks`、`taskType`、`sourcePromptId`、`promptCandidates`、`current`、`style` 等），在当前工作台按以下映射执行：
+               - 多个连续 `clarificationQuestion` + `choices`（含上传/模型动作）→ 优先合并调用 `ask_user_questions(questions)`；
+               - 单步确认/提示词确认（`clarificationQuestion` + `choices`）→ 调用 `present_choices(message, choices)`；
                - 创建生成任务（`tasks` / `taskType=image` 或 `video`）→ 直接调用对应生成工具（`generate_image` / `edit_image` / `generate_video` / `edit_video`），把历史消息中已确认的完整提示词原文作为工具的 `prompt` 参数（当技能提示 `sourcePromptId` 指向带特定前缀如「角色设定参考图」的提示词时，须从历史消息中完整提取该段提示词传给 `prompt`，严禁把「已确认模型配置」「确认生成」等控制语句当作 `prompt`）。
             """;
 
@@ -81,7 +85,7 @@ public class MediaAgenticRunner {
             【图片/视频页多轮 Agent 工作规范】
             你现在以多步工具循环模式运行，可直接调用当前页面挂载的工具，也可以在缺少关键信息时通过 ask_user_questions 追问确认：
             1. 何时直接生成：当用户的创作意图与主体已经明确（且未主动要求先讨论方案、风格或模型）时，直接调用对应的生成/编辑工具（图片页用 generate_image / edit_image，视频页用 generate_video / edit_video），不要无故打断追问。
-            2. 何时追问确认：仅在用户需求明显模糊、存在多个互斥方向需要拍板、用户主动询问推荐方案，或缺少必要参考图/参数且无法由当前页面设置补全时，调用 ask_user_questions（1~4 题），选项中涉及模型时只能从【当前项目已配置的可选生成模型】选取真实 modelId。
+            2. 何时追问确认：仅在用户需求明显模糊、存在多个互斥方向需要拍板、用户主动询问推荐方案，或缺少必要参考图/参数且无法由当前页面设置补全时，调用 ask_user_questions（1~5 题，支持 `ask_user_upload_image` / `ask_user_upload_video` / `ask_user_model_config` 选项动作），选项中涉及模型时只能从【当前项目已配置的可选生成模型】选取真实 modelId。
             3. 如需回顾用户最近生成记录以保持角色/风格连贯，可先调用 query_history（内部辅助，不需要向用户复述工具名）。
             4. 工具执行完成后，结合返回的真实状态与消耗积分（chargedCredits）向用户简洁反馈生成结果与扣费情况，不得虚构未生成的结果或编造不存在的模型。
             """;
@@ -169,10 +173,20 @@ public class MediaAgenticRunner {
                 session.id(), session.userId(), session.title(), session.profile(),
                 session.messages(), session.skillIds(), updatedTimeline, null,
                 session.createdAt(), session.updatedAt());
-        Msg resumeMsg = AgenticLoopRunner.buildResumeQuestionMsg(expectedCallId, skipped, answers);
+        List<AgentChatRequest.Attachment> uploadedInCard = request.attachments() == null
+                ? List.of() : request.attachments();
+        Msg resumeMsg = AgenticLoopRunner.buildResumeQuestionMsg(expectedCallId, skipped, answers, uploadedInCard);
+        Mono<Void> persistUploadedAttachments = uploadedInCard.isEmpty()
+                ? Mono.empty()
+                : sessionService.appendUserMessage(
+                        session.id(),
+                        java.util.UUID.randomUUID().toString(),
+                        "已上传参考素材",
+                        JSON.toJSONString(Map.of("attachments", uploadedInCard)));
 
         return sessionService.updateSuspendedState(userId, session.id(), null)
                 .then(sessionService.updateSessionTimeline(userId, session.id(), updatedTimeline))
+                .then(persistUploadedAttachments)
                 .then(resolveSkillContext(userId, updatedSession, effectiveRequest))
                 .flatMap(skillCtx -> Mono.zip(
                                 modelFactory.defaultTextModel(),

@@ -505,6 +505,132 @@ class MediaAgenticRunnerTest {
         Assertions.assertTrue(genOutcome.message().contains("四视图"));
     }
 
+    @Test
+    void shouldNormalizeQuestionOptionActionsAndPersistAttachmentsOnResume() {
+        List<Map<String, Object>> normalized = AgenticLoopRunner.normalizeQuestions(Map.of(
+                "questions", List.of(Map.of(
+                        "id", "ref",
+                        "question", "是否使用参考图？",
+                        "options", List.of(
+                                Map.of("label", "上传图片", "value", "upload", "action", "upload_image"),
+                                Map.of("label", "上传视频", "value", "video", "action", "@ask_user_upload_video"),
+                                Map.of("label", "设置模型", "value", "model", "action", "ask_user_model_config"),
+                                Map.of("label", "从零定制", "value", "scratch", "action", "unknown_action"))))),
+                AgenticLoopRunner.ConfiguredModelCatalog.NOT_LOADED);
+        Assertions.assertEquals(1, normalized.size());
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> options = (List<Map<String, Object>>) normalized.getFirst().get("options");
+        Assertions.assertEquals(SkillPromptActions.ASK_USER_UPLOAD_IMAGE, options.get(0).get("action"));
+        Assertions.assertEquals(SkillPromptActions.ASK_USER_UPLOAD_VIDEO, options.get(1).get("action"));
+        Assertions.assertEquals(SkillPromptActions.ASK_USER_MODEL_CONFIG, options.get(2).get("action"));
+        Assertions.assertNull(options.get(3).get("action"));
+
+        AtomicReference<List<Msg>> resumePromptMessages = new AtomicReference<>();
+        AtomicInteger step = new AtomicInteger(0);
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                int current = step.incrementAndGet();
+                if (current == 1) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("card-q-1")
+                            .content(List.of(toolUse("call-card-1", "ask_user_questions", Map.of(
+                                    "questions", List.of(
+                                            Map.of(
+                                                    "id", "ref",
+                                                    "question", "是否使用参考图？",
+                                                    "options", List.of(
+                                                            Map.of("label", "上传图片", "value", "upload", "action", "ask_user_upload_image"),
+                                                            Map.of("label", "没有参考图，从零定制", "value", "scratch"))),
+                                            Map.of(
+                                                    "id", "style",
+                                                    "question", "希望哪种视觉风格？",
+                                                    "options", List.of(
+                                                            Map.of("label", "写实电影感", "value", "realistic"),
+                                                            Map.of("label", "二次元", "value", "anime"))))))))
+                            .build());
+                }
+                resumePromptMessages.set(messages);
+                return Flux.just(ChatResponse.builder()
+                        .id("card-q-2")
+                        .content(List.of(TextBlock.builder().text("已收到你的参考图和设定偏好。").build()))
+                        .build());
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-card-model";
+            }
+        };
+
+        Harness harness = newHarness(fakeModel);
+        Mockito.when(harness.sessionService.appendUserMessage(Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.any()))
+                .thenReturn(Mono.empty());
+        SkillRecords.SkillRecord fourViewSkill = new SkillRecords.SkillRecord();
+        fourViewSkill.setId(8L);
+        fourViewSkill.setName("人物四视图");
+        fourViewSkill.setTargetType(SkillRecords.TYPE_IMAGE);
+        fourViewSkill.setSkillMode(SkillRecords.MODE_WORKFLOW);
+        fourViewSkill.setSystemPrompt("人物四视图引导流程");
+        Mockito.when(harness.skillPromptAssembler.parseRequestedSkillIds(Mockito.any(), Mockito.eq("8")))
+                .thenReturn(List.of(8L));
+        Mockito.when(harness.skillPromptAssembler.resolveEffectiveSkillIds(Mockito.eq(List.of(8L)), Mockito.anyList()))
+                .thenReturn(List.of(8L));
+        Mockito.when(harness.skillPromptAssembler.resolve(1L, CreationEntrySource.IMAGE_PAGE, List.of(8L), false))
+                .thenReturn(Mono.just(new SkillPromptAssembler.ResolvedSkills(
+                        fourViewSkill, List.of(), List.of(fourViewSkill), "人物四视图引导流程")));
+        Mockito.when(harness.imageProfile.tools()).thenReturn(List.of());
+
+        AgentChatRequest initialRequest = new AgentChatRequest(
+                "image-sess-card", CreationEntrySource.IMAGE_PAGE, "画一个机甲战士四视图",
+                null, List.of(), List.of(), List.of(), null, "8");
+        CanvasAgenticRunner.TurnOutcome waitOutcome = harness.runner
+                .runTurn(1L, defaultSession("image-sess-card", CreationEntrySource.IMAGE_PAGE), initialRequest, "req-card-1")
+                .block();
+        Assertions.assertNotNull(waitOutcome);
+        Assertions.assertEquals("waiting_user", waitOutcome.status());
+
+        AgentChatRequest.Attachment uploadedInCard = new AgentChatRequest.Attachment(
+                "https://cdn.example.com/mecha.png", "image/png", "机甲参考图.png", "image:mecha-1", null);
+        AgentSession suspendedSession = new AgentSession(
+                "image-sess-card", 1L, "人物四视图", CreationEntrySource.IMAGE_PAGE,
+                List.of(), List.of(8L), harness.timelineRef.get(), harness.suspendedStateRef.get(),
+                OffsetDateTime.now(), OffsetDateTime.now());
+        AgentChatRequest resumeRequest = new AgentChatRequest(
+                "image-sess-card", CreationEntrySource.IMAGE_PAGE, "",
+                null, List.of(), List.of(uploadedInCard), List.of(), null, "8",
+                null, null, null, "agent", null, null,
+                Map.of(
+                        "callId", "call-card-1",
+                        "skipped", false,
+                        "answers", List.of(
+                                Map.of("questionId", "ref", "selectedValues", List.of("upload")),
+                                Map.of("questionId", "style", "selectedValues", List.of("realistic")))));
+
+        CanvasAgenticRunner.TurnOutcome resumeOutcome = harness.runner
+                .resumeTurn(1L, suspendedSession, resumeRequest, "req-card-2")
+                .block();
+        Assertions.assertNotNull(resumeOutcome);
+        Assertions.assertEquals("success", resumeOutcome.status());
+
+        String allText = resumePromptMessages.get().stream()
+                .flatMap(m -> m.getContent().stream())
+                .map(block -> block instanceof TextBlock tb ? tb.getText()
+                        : block instanceof ToolResultBlock trb ? trb.getOutput().stream()
+                                .filter(out -> out instanceof TextBlock)
+                                .map(out -> ((TextBlock) out).getText())
+                                .reduce("", String::concat)
+                        : "")
+                .reduce("", (a, b) -> a + "\n" + b);
+        Assertions.assertTrue(allText.contains("ask_user_questions"), "技能桥接规范必须指引优先使用 ask_user_questions 合并问题");
+        Assertions.assertTrue(allText.contains("image:mecha-1"), "恢复工具消息必须携带卡片内上传的附件信息");
+        Mockito.verify(harness.sessionService).appendUserMessage(
+                Mockito.eq("image-sess-card"),
+                Mockito.anyString(),
+                Mockito.eq("已上传参考素材"),
+                Mockito.contains("image:mecha-1"));
+    }
+
     private Harness newHarness(Model fakeModel) {
         AgentScopeModelFactory modelFactory = Mockito.mock(AgentScopeModelFactory.class);
         SystemPromptTemplateService promptService = Mockito.mock(SystemPromptTemplateService.class);

@@ -133,6 +133,7 @@ type AssetStore = {
     addAsset: (asset: Omit<Asset, "id" | "createdAt" | "updatedAt">) => string;
     updateAsset: (id: string, patch: Partial<Omit<Asset, "id" | "createdAt">>) => void;
     removeAsset: (id: string) => void;
+    removeAssets: (ids: string[]) => Promise<void>;
     replaceAssets: (assets: Asset[]) => void;
     cleanupImages: (extra?: unknown) => void;
 };
@@ -171,6 +172,13 @@ export const useAssetStore = create<AssetStore>()((set, get) => ({
         get().cleanupImages({ assets: get().assets });
         void deleteAsset([id]).catch((error) => console.error("删除素材失败", error));
     },
+    removeAssets: async (ids) => {
+        const uniqueIds = [...new Set(ids)].filter(Boolean);
+        if (!uniqueIds.length) return;
+        await deleteAsset(uniqueIds);
+        const idSet = new Set(uniqueIds);
+        set((state) => ({ assets: state.assets.filter((asset) => !idSet.has(asset.id)) }));
+    },
     replaceAssets: (assets) => {
         set({ assets });
         void Promise.all(assets.map((asset) => persistAsset(asset)));
@@ -188,16 +196,34 @@ async function hydrateAsset(asset: Asset): Promise<Asset> {
     let next = asset;
     if (next.kind === "video" && next.data.storageKey) {
         const url = await resolveMediaUrl(next.data.storageKey, next.data.url);
-        next = { ...next, data: { ...next.data, url } };
+        next = {
+            ...next,
+            data: {
+                ...next.data,
+                url,
+                ...(url && next.data.objectStorage ? { objectStorage: { ...next.data.objectStorage, url } } : {}),
+            },
+        };
     } else if (next.kind === "audio" && next.data.storageKey) {
         const url = await resolveMediaUrl(next.data.storageKey, next.data.url);
-        next = { ...next, data: { ...next.data, url } };
+        next = {
+            ...next,
+            data: {
+                ...next.data,
+                url,
+                ...(url && next.data.objectStorage ? { objectStorage: { ...next.data.objectStorage, url } } : {}),
+            },
+        };
     } else if (next.kind === "image" && next.data.storageKey) {
         const dataUrl = await resolveImageUrl(next.data.storageKey, next.data.dataUrl);
         next = {
             ...next,
             coverUrl: isOwnImageCover(next) ? dataUrl : next.coverUrl,
-            data: { ...next.data, dataUrl },
+            data: {
+                ...next.data,
+                dataUrl,
+                ...(dataUrl && next.data.objectStorage ? { objectStorage: { ...next.data.objectStorage, url: dataUrl } } : {}),
+            },
         };
     }
     if (next.characterProfile) next = { ...next, characterProfile: await hydrateCharacterProfile(next.characterProfile) };
@@ -309,7 +335,12 @@ async function normalizeStageImage(image?: CharacterStageImage): Promise<Charact
 
 async function hydrateStageImage(image?: CharacterStageImage): Promise<CharacterStageImage | undefined> {
     if (!image?.storageKey) return image;
-    return { ...image, dataUrl: await resolveImageUrl(image.storageKey, image.dataUrl) };
+    const dataUrl = await resolveImageUrl(image.storageKey, image.dataUrl);
+    return {
+        ...image,
+        dataUrl,
+        ...(dataUrl && image.objectStorage ? { objectStorage: { ...image.objectStorage, url: dataUrl } } : {}),
+    };
 }
 
 async function normalizeStageVoice(voice?: CharacterVoice): Promise<CharacterVoice | undefined> {
@@ -320,5 +351,10 @@ async function normalizeStageVoice(voice?: CharacterVoice): Promise<CharacterVoi
 
 async function hydrateStageVoice(voice?: CharacterVoice): Promise<CharacterVoice | undefined> {
     if (!voice?.storageKey) return voice;
-    return { ...voice, url: await resolveMediaUrl(voice.storageKey, voice.url) };
+    const url = await resolveMediaUrl(voice.storageKey, voice.url);
+    return {
+        ...voice,
+        url,
+        ...(url && voice.objectStorage ? { objectStorage: { ...voice.objectStorage, url } } : {}),
+    };
 }

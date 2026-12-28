@@ -30,4 +30,66 @@ export const saveStorageCapacityPackage = (request: Omit<StorageCapacityPackage,
 
 export const listStorageFiles = (query: StorageFileQuery) => serverGet<StorageFilePage>(`/storage/listFiles?${new URLSearchParams({ ...query, page: String(query.page), pageSize: String(query.pageSize) })}`);
 export const getStorageFileAccess = (objectId: string, purpose: "preview" | "download") => serverGet<{ url: string; expiresAt: string }>(`/storage/getFileAccess?${new URLSearchParams({ objectId, purpose })}`);
-export const deleteStorageFile = (objectId: string) => serverPost<{ objectId: string; status: "pendingDeletion" | "deleted" }>("/storage/deleteFile", { objectId });
+export type StorageFileBatchDeleteItem = {
+    objectId: string;
+    fileName: string;
+    status: "pendingDeletion" | "deleted" | "failed";
+    reason?: string;
+    referencedUsages?: string[];
+};
+export type StorageFileBatchDeleteResult = {
+    total: number;
+    pendingDeletionCount: number;
+    deletedCount: number;
+    failedCount: number;
+    results: StorageFileBatchDeleteItem[];
+};
+export const deleteStorageFile = (objectId: string) =>
+    serverPost<{ objectId: string; status: "pendingDeletion" | "deleted"; referencedUsages?: string[] }>("/storage/deleteFile", { objectId });
+export const deleteStorageFiles = (objectIds: string[]) => serverPost<StorageFileBatchDeleteResult>("/storage/deleteFiles", { objectIds });
+
+export type StorageCapacityAdjustment = {
+    id: string;
+    userId: number;
+    operatorUserId: number;
+    operatorName: string;
+    changeBytes: string;
+    purchasedBytesAfter: string;
+    deductedCredits: string;
+    reason: string;
+    createdAt: string;
+};
+export type UserStorageCapacityRecord = {
+    id: string;
+    recordType: "purchase" | "admin_adjustment";
+    title: string;
+    reason: string;
+    changeBytes: string;
+    credits: string;
+    createdAt: string;
+};
+export type AdminUserStorageCapacity = {
+    capacity: StorageCapacity;
+    adjustments: StorageCapacityAdjustment[];
+};
+export type AdjustUserStorageCapacityRequest = {
+    userId: number;
+    changeGigabytes: number;
+    reason: string;
+    deductCredits?: string | null;
+};
+export type AdjustUserStorageCapacityResult = AdminUserStorageCapacity & {
+    adjustmentId: string;
+    userId: number;
+    changeBytes: string;
+    purchasedBytesAfter: string;
+    deductedCredits: string;
+    creditBalanceAfter: string;
+};
+
+export const listMyStorageCapacityRecords = () =>
+    serverGet<UserStorageCapacityRecord[]>("/storage/listCapacityRecords");
+export const getAdminUserStorageCapacity = (userId: number, signal?: AbortSignal) =>
+    serverGet<AdminUserStorageCapacity>(`/storage/getUserCapacity?userId=${userId}`, { signal });
+export const adjustAdminUserStorageCapacity = (request: AdjustUserStorageCapacityRequest) =>
+    serverPost<AdjustUserStorageCapacityResult>("/storage/adjustUserCapacity", request);

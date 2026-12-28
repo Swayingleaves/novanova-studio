@@ -69,6 +69,25 @@ public class StorageBillingController {
     }
 
     /**
+     * @param request 本人对象标识列表
+     * @return 批量删除汇总及逐项结果，支持部分成功
+     */
+    @PostMapping("/deleteFiles")
+    public Mono<ApiResponse<JSONObject>> deleteFiles(@Valid @RequestBody StorageFileDtos.BatchDeleteRequest request) {
+        return fileService.deleteFiles(request.objectIds()).map(ApiResponse::ok);
+    }
+
+    /**
+     * 当前用户的云存储扩容与管理员手动调整记录。
+     *
+     * @return 容量变更记录列表
+     */
+    @GetMapping("/listCapacityRecords")
+    public Mono<ApiResponse<List<JSONObject>>> listCapacityRecords() {
+        return capacityService.listMyCapacityRecords().map(ApiResponse::ok);
+    }
+
+    /**
      * 默认存储提供方的可购套餐及实际扣款钱包。
      *
      * @return 默认存储提供方的可购套餐及实际扣款钱包
@@ -94,6 +113,32 @@ public class StorageBillingController {
      */
     @GetMapping("/getCapacitySettings")
     public Mono<ApiResponse<JSONObject>> getCapacitySettings() { return adminGuard.requireAdmin().then(capacityService.getSettings()).map(ApiResponse::ok); }
+
+    /**
+     * 查询指定用户的云存储容量与最近手动调整记录。
+     *
+     * @param userId 目标用户标识
+     * @return 容量快照与调整记录
+     */
+    @GetMapping("/getUserCapacity")
+    public Mono<ApiResponse<JSONObject>> getUserCapacity(@RequestParam Long userId) {
+        return adminGuard.requireAdmin()
+                .then(capacityService.getUserCapacityForAdmin(userId))
+                .map(ApiResponse::ok);
+    }
+
+    /**
+     * 管理员手动增减指定用户的永久云存储容量。
+     *
+     * @param request 调整目标、整数G变动量及原因
+     * @return 调整回执、最新容量与调整记录
+     */
+    @PostMapping("/adjustUserCapacity")
+    public Mono<ApiResponse<JSONObject>> adjustUserCapacity(@Valid @RequestBody StorageCapacityDtos.AdjustUserCapacityRequest request) {
+        return adminGuard.requireAdmin()
+                .then(capacityService.adjustUserCapacity(request))
+                .map(ApiResponse::ok);
+    }
 
     /**
      * 保存结果。

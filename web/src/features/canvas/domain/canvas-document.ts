@@ -45,7 +45,7 @@ export function renameCanvasDocument(document: CanvasDocument, title: string, no
 }
 
 export function replaceCanvasScene(document: CanvasDocument, scene: CanvasScene, now: string): CanvasDocument {
-    if (scene === document.scene) return document;
+    if (areCanvasValuesEqual(scene, document.scene)) return document;
 
     return {
         ...document,
@@ -58,7 +58,7 @@ export function replaceCanvasScene(document: CanvasDocument, scene: CanvasScene,
 }
 
 export function replaceCanvasConversation(document: CanvasDocument, conversation: CanvasConversation, now: string): CanvasDocument {
-    if (conversation === document.conversation) return document;
+    if (areCanvasValuesEqual(conversation, document.conversation)) return document;
 
     return {
         ...document,
@@ -71,7 +71,9 @@ export function replaceCanvasConversation(document: CanvasDocument, conversation
 }
 
 export function updateCanvasPreferences(document: CanvasDocument, preferences: CanvasPreferences, now: string): CanvasDocument {
-    if (preferences === document.preferences) return document;
+    const normalizedCurrent = { ...document.preferences, defaultModels: document.preferences.defaultModels ?? {} };
+    const normalizedNext = { ...preferences, defaultModels: preferences.defaultModels ?? {} };
+    if (areCanvasValuesEqual(normalizedNext, normalizedCurrent)) return document;
 
     return {
         ...document,
@@ -87,4 +89,13 @@ export function removeCanvasDocuments(documents: CanvasDocument[], documentIds: 
     if (!documentIds.length) return documents;
     const removedDocumentIds = new Set(documentIds);
     return documents.filter((document) => !removedDocumentIds.has(document.identity.id));
+}
+
+function areCanvasValuesEqual(left: unknown, right: unknown): boolean {
+    if (left === right) return true;
+    try {
+        return JSON.stringify(left) === JSON.stringify(right);
+    } catch {
+        return false;
+    }
 }

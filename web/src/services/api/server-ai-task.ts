@@ -361,6 +361,12 @@ function ensureAiTaskEventSource() {
             .then((module) => module.refreshCreditWallets({ force: true }))
             .catch((error) => console.error("刷新积分钱包失败", error));
     });
+    source.addEventListener("storage-change", () => {
+        void Promise.all([
+            import("@/features/storage/capacity-events").then((module) => module.notifyStorageCapacityChanged()),
+            import("@/features/notification/stores/use-notification-store").then((module) => module.useNotificationStore.getState().loadNotifications({ force: true })),
+        ]).catch((error) => console.error("刷新云存储状态失败", error));
+    });
     source.addEventListener("task", (event) => {
         const payload = parseAiTaskEventData((event as MessageEvent).data);
         if (!payload.task) return;

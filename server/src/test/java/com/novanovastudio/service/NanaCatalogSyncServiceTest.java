@@ -456,4 +456,61 @@ class NanaCatalogSyncServiceTest {
                 imgAudRecord.getVideoBillingConfiguration(), VideoBillingConfiguration.class);
         assertEquals(0, new BigDecimal("15").compareTo(imgAudBilling.resolveUnitPrice("image-to-video", "768p", false)));
     }
+
+    @Test
+    void preservesExistingVideoPricesWhenRemoteModePricesAreEmptyAndOverwritesWhenPresent() {
+        NanaCatalogDtos.PricingRule rule = new NanaCatalogDtos.PricingRule(
+                new BigDecimal("10"), BigDecimal.ONE, "round", 2);
+
+        PersistenceRecords.UserAiModelConfigRecord record = new PersistenceRecords.UserAiModelConfigRecord();
+        record.setModelName("happywan");
+        record.setModelType("video");
+        record.setCreditUnit("second");
+        VideoBillingConfiguration existing = new VideoBillingConfiguration(
+                "second", 4, 15,
+                Map.of("text-to-video", Map.of("720p", new BigDecimal("6"))),
+                Map.of("720p", new BigDecimal("7")),
+                9, 3, 3, "openai", null, null);
+        record.setVideoBillingConfiguration(JSON.toJSONString(existing));
+
+        // 1. 远程未返回 mode_prices_cny 时，保留本地已有价格和计费单位，同时正常更新元数据
+        NanaCatalogDtos.CatalogModelItem emptyPriceItem = new NanaCatalogDtos.CatalogModelItem(
+                "happywan", null, null, null, "video", "normal",
+                List.of("vip"), "vip", "1",
+                List.of("text-to-video", "image-to-video", "reference-to-video", "audio-input"),
+                "openai", null, false,
+                new NanaCatalogDtos.CatalogVideoPricing(
+                        "generation", 4, 45, 50, 10, 10, null, null, null, null),
+                null, null);
+        NanaCatalogSyncService.applyCatalogItemToRecord(record, emptyPriceItem, rule, false);
+        VideoBillingConfiguration preserved = JSON.parseObject(
+                record.getVideoBillingConfiguration(), VideoBillingConfiguration.class);
+        assertEquals("second", record.getCreditUnit());
+        assertEquals("second", preserved.billingUnit());
+        assertEquals(45, preserved.maximumDurationSeconds());
+        assertEquals(50, preserved.maximumReferenceImageCount());
+        assertEquals(10, preserved.maximumReferenceVideoCount());
+        assertEquals(10, preserved.maximumReferenceAudioCount());
+        assertEquals(0, new BigDecimal("6").compareTo(preserved.resolveUnitPrice("text-to-video", "720p", false)));
+        assertEquals(0, new BigDecimal("7").compareTo(preserved.referenceVideoInputPrices().get("720p")));
+
+        // 2. 远程恢复返回有效 mode_prices_cny 时，正常覆盖价格与计费单位
+        NanaCatalogDtos.CatalogModelItem pricedItem = new NanaCatalogDtos.CatalogModelItem(
+                "happywan", null, null, null, "video", "normal",
+                List.of("vip"), "vip", "1",
+                List.of("text-to-video", "image-to-video", "reference-to-video", "audio-input"),
+                "openai", null, false,
+                new NanaCatalogDtos.CatalogVideoPricing(
+                        "second", 4, 45, 50, 10, 10, null, null,
+                        Map.of("text-to-video", Map.of("720p", "0.85")),
+                        Map.of("720p", "0.95")),
+                null, null);
+        NanaCatalogSyncService.applyCatalogItemToRecord(record, pricedItem, rule, false);
+        VideoBillingConfiguration updated = JSON.parseObject(
+                record.getVideoBillingConfiguration(), VideoBillingConfiguration.class);
+        assertEquals("second", record.getCreditUnit());
+        assertEquals("second", updated.billingUnit());
+        assertEquals(0, new BigDecimal("8.5").compareTo(updated.resolveUnitPrice("text-to-video", "720p", false)));
+        assertEquals(0, new BigDecimal("9.5").compareTo(updated.referenceVideoInputPrices().get("720p")));
+    }
 }

@@ -213,6 +213,7 @@ export function UserCreditMenu({ className, tourAnchor }: UserCreditMenuProps) {
                 trigger={["hover", "click"]}
                 placement="bottomRight"
                 mouseEnterDelay={0}
+                mouseLeaveDelay={0.3}
                 menu={{ items: team ? items.filter((item) => !item || !("key" in item) || !["checkIn", "purchase", "redeem", "orders", "invitation"].includes(String(item.key))) : items }}
             >
                 <button

@@ -47,6 +47,7 @@ public class NotificationRepository {
             return databaseClient.sql("SELECT " + NOTIFICATION_COLUMNS + """
                     FROM system_notifications
                     WHERE notification_type = :notificationType
+                      AND target_user_id IS NULL
                     ORDER BY created_at DESC, id DESC
                     """)
                     .bind("notificationType", notificationType.trim())
@@ -55,6 +56,7 @@ public class NotificationRepository {
         }
         return databaseClient.sql("SELECT " + NOTIFICATION_COLUMNS + """
                 FROM system_notifications
+                WHERE target_user_id IS NULL
                 ORDER BY created_at DESC, id DESC
                 """)
                 .map((row, metadata) -> mapNotificationRow(row))
@@ -62,7 +64,7 @@ public class NotificationRepository {
     }
 
     /**
-     * 查询已发布的系统公告（仅公告类型，不含顶部横幅）
+     * 查询已发布的系统公告（仅公告类型，不含顶部横幅），含广播公告及定向发给当前用户的个人通知。
      *
      * @param userId Long 用户ID
      * @return Flux<SystemNotificationRecord> 公告列表
@@ -71,8 +73,9 @@ public class NotificationRepository {
         return databaseClient.sql("SELECT " + NOTIFICATION_COLUMNS + """
                 FROM system_notifications
                 WHERE status = 1 AND notification_type = 'announcement'
+                  AND (target_user_id IS NULL OR (target_user_id = :userId AND team_id = current_team_id()))
                 ORDER BY published_at DESC, id DESC
-                """).map((row, metadata) -> mapNotificationRow(row)).all();
+                """).bind("userId", userId).map((row, metadata) -> mapNotificationRow(row)).all();
     }
 
     /**
@@ -84,6 +87,7 @@ public class NotificationRepository {
         return databaseClient.sql("SELECT " + NOTIFICATION_COLUMNS + """
                 FROM system_notifications
                 WHERE status = 1 AND notification_type = 'banner'
+                  AND target_user_id IS NULL
                 ORDER BY published_at DESC, id DESC
                 """).map((row, metadata) -> mapNotificationRow(row)).all();
     }
@@ -248,7 +252,40 @@ public class NotificationRepository {
     }
 
     /**
-     * 标记用户的所有已发布公告为已读。
+     * 创建一条定向发给单个用户的已发布个人通知。
+     *
+     * @param targetUserId 目标用户ID
+     * @param createdBy 创建人用户ID
+     * @param title 通知标题
+     * @param content 通知正文
+     * @param actionLabel 引导按钮文案
+     * @param targetPath 站内跳转路径
+     * @return Mono<Long> 新通知ID
+     */
+    public Mono<Long> createPersonalNotification(long targetUserId, long createdBy, String title, String content, String actionLabel, String targetPath) {
+        DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                INSERT INTO system_notifications(
+                    notification_type, title, content, action_label, target_path,
+                    priority, status, published_at, created_by, target_user_id
+                )
+                VALUES (
+                    'announcement', :title, :content, :actionLabel, :targetPath,
+                    'normal', 1, CURRENT_TIMESTAMP, :createdBy, :targetUserId
+                )
+                """)
+                .bind("title", title == null ? "" : title)
+                .bind("content", content == null ? "" : content)
+                .bind("createdBy", createdBy)
+                .bind("targetUserId", targetUserId);
+        spec = bindNullableString(spec, "actionLabel", actionLabel);
+        spec = bindNullableString(spec, "targetPath", targetPath);
+        return spec.fetch()
+                .rowsUpdated()
+                .then(databaseClient.sql("SELECT LASTVAL()").map((row, metadata) -> row.get(0, Long.class)).one());
+    }
+
+    /**
+     * 标记用户的所有已发布公告（含本空间个人通知）为已读。
      *
      * @param userId Long 用户ID
      * @return Mono<Void> 操作完成信号
@@ -259,6 +296,7 @@ public class NotificationRepository {
                 SELECT :userId, notifications.id
                 FROM system_notifications notifications
                 WHERE notifications.status = 1 AND notifications.notification_type = 'announcement'
+                  AND (notifications.target_user_id IS NULL OR (notifications.target_user_id = :userId AND notifications.team_id = current_team_id()))
                 ON CONFLICT (team_id, user_id, notification_id) DO NOTHING
                 """).bind("userId", userId).fetch().rowsUpdated().then();
     }

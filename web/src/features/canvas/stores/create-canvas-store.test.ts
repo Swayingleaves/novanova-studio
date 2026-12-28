@@ -19,6 +19,8 @@ test("新建画布文档立即写入状态并保存", () => {
             },
             schedule: () => undefined,
             cancel: () => undefined,
+            flush: async () => undefined,
+            isDirty: () => false,
         },
     });
 
@@ -40,6 +42,8 @@ test("分镜节点及其剧本连线可随画布场景序列化保存", () => {
             saveNow: async () => undefined,
             schedule: (document) => scheduledScenes.push(document.scene),
             cancel: () => undefined,
+            flush: async () => undefined,
+            isDirty: () => false,
         },
     });
     const documentId = store.getState().createDocument("分镜画布");
@@ -84,6 +88,8 @@ test("立即替换场景时直接保存，不等待防抖", async () => {
             },
             schedule: () => assert.fail("立即保存不应进入防抖队列"),
             cancel: () => undefined,
+            flush: async () => undefined,
+            isDirty: () => false,
         },
     });
     const documentId = store.getState().createDocument("模板画布");
@@ -117,6 +123,8 @@ test("并发加载画布文档只请求一次", async () => {
             saveNow: async () => undefined,
             schedule: () => undefined,
             cancel: () => undefined,
+            flush: async () => undefined,
+            isDirty: () => false,
         },
     });
 
@@ -145,6 +153,8 @@ test("删除持久化失败时通过依赖明确上报", async () => {
             saveNow: async () => undefined,
             schedule: () => undefined,
             cancel: () => undefined,
+            flush: async () => undefined,
+            isDirty: () => false,
         },
     });
 
@@ -154,9 +164,101 @@ test("删除持久化失败时通过依赖明确上报", async () => {
     assert.equal(errors.length, 1);
 });
 
+test("等值场景、会话与偏好更新不会触发无效保存", () => {
+    let scheduleCount = 0;
+    const store = createCanvasStore({
+        createId: () => "document-1",
+        createTimestamp: () => "2026-12-27T00:00:00.000Z",
+        persistence: createMemoryPersistence(),
+        onDeleteError: () => assert.fail("不应删除失败"),
+        saveScheduler: {
+            saveNow: async () => undefined,
+            schedule: () => {
+                scheduleCount += 1;
+            },
+            cancel: () => undefined,
+            flush: async () => undefined,
+            isDirty: () => false,
+        },
+    });
+    const documentId = store.getState().createDocument("未改动画布");
+
+    store.getState().replaceScene(documentId, { nodes: [], connections: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 } });
+    store.getState().replaceConversation(documentId, { sessions: [], activeSessionId: null });
+    store.getState().updatePreferences(documentId, { background: "dots", showImageInformation: false, defaultModels: {} });
+
+    assert.equal(scheduleCount, 0);
+});
+
+test("存在版本冲突时暂停自动保存，支持刷新最新与覆盖保存恢复", async () => {
+    const savedRevisions: Array<number | undefined> = [];
+    let remoteRevision = 3;
+    const persistence = createMemoryPersistence();
+    persistence.loadDocument = async (documentId) => ({
+        identity: {
+            id: documentId,
+            title: `远端版本-${remoteRevision}`,
+            createdAt: "2026-12-27T00:00:00.000Z",
+            updatedAt: "2026-12-27T00:01:00.000Z",
+            revision: remoteRevision,
+        },
+        scene: { nodes: [], connections: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 } },
+        conversation: { sessions: [], activeSessionId: null },
+        preferences: { background: "dots", showImageInformation: false },
+    });
+    const store = createCanvasStore({
+        createId: () => "document-1",
+        createTimestamp: () => "2026-12-27T00:00:00.000Z",
+        persistence,
+        onDeleteError: () => assert.fail("不应删除失败"),
+        saveScheduler: {
+            saveNow: async (document) => {
+                savedRevisions.push(document.identity.revision);
+            },
+            schedule: (document) => {
+                savedRevisions.push(document.identity.revision);
+            },
+            cancel: () => undefined,
+            flush: async () => undefined,
+            isDirty: () => false,
+        },
+    });
+    const documentId = store.getState().createDocument("本地画布");
+    savedRevisions.length = 0;
+
+    store.setState({ saveConflicts: { [documentId]: "画布已在其他窗口更新，请刷新后重试" } });
+    store.getState().renameDocument(documentId, "本地新标题");
+    assert.deepEqual(savedRevisions, []);
+    assert.equal(store.getState().findDocument(documentId)?.identity.title, "本地新标题");
+
+    await store.getState().overwriteDocument(documentId);
+    assert.deepEqual(savedRevisions, [3]);
+    assert.equal(store.getState().saveConflicts[documentId], undefined);
+    assert.equal(store.getState().findDocument(documentId)?.identity.title, "本地新标题");
+
+    remoteRevision = 5;
+    store.setState({ saveConflicts: { [documentId]: "画布已在其他窗口更新，请刷新后重试" } });
+    const refreshed = await store.getState().refreshDocument(documentId);
+    assert.equal(refreshed.identity.revision, 5);
+    assert.equal(store.getState().findDocument(documentId)?.identity.title, "远端版本-5");
+    assert.equal(store.getState().saveConflicts[documentId], undefined);
+});
+
 function createMemoryPersistence(): CanvasDocumentPersistence {
     return {
         loadDocuments: async () => [],
+        loadDocument: async (documentId) => ({
+            identity: {
+                id: documentId,
+                title: "测试画布",
+                createdAt: "2026-07-12T00:00:00.000Z",
+                updatedAt: "2026-07-12T00:00:00.000Z",
+                revision: 1,
+            },
+            scene: { nodes: [], connections: [], viewport: { offsetX: 0, offsetY: 0, zoom: 1 } },
+            conversation: { sessions: [], activeSessionId: null },
+            preferences: { background: "dots", showImageInformation: false },
+        }),
         saveDocument: async () => undefined,
         deleteDocuments: async () => undefined,
     };

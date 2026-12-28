@@ -353,7 +353,7 @@ public class StorageBillingRepository {
      */
     public Mono<Void> cancelDeletion(long id) {
         return databaseClient.sql("""
-                UPDATE storage_objects SET deletion_requested_at = NULL, deletion_last_attempt_at = NULL, deletion_error = NULL
+                UPDATE storage_objects SET deletion_requested_at = NULL, force_delete = FALSE, deletion_last_attempt_at = NULL, deletion_error = NULL
                 WHERE id = :id AND deleted_at IS NULL AND deletion_requested_at IS NOT NULL
                 """).bind("id", id).fetch().rowsUpdated().then();
     }

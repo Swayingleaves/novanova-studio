@@ -1,6 +1,7 @@
 package com.novanovastudio.dto;
 
 import jakarta.validation.constraints.*;
+import java.util.List;
 
 /**
  * 云文件元数据、列表和操作请求。
@@ -34,4 +35,10 @@ public final class StorageFileDtos {
      * @param objectId 本人当前空间的对象标识
      */
     public record DeleteRequest(@NotBlank @Pattern(regexp = "[1-9][0-9]{0,18}") String objectId) { }
+
+    /**
+     * @param objectIds 本人当前空间的待删除对象标识列表，最多一百条
+     */
+    public record BatchDeleteRequest(
+            @NotEmpty @Size(max = 100) List<@NotBlank @Pattern(regexp = "[1-9][0-9]{0,18}") String> objectIds) { }
 }

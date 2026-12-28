@@ -4,6 +4,8 @@ export type PromptImageReference = {
     name: string;
     label: string;
     previewUrl: string;
+    /** 媒体存储键，用于消息回显时解析或续签私有存储桶临时地址。 */
+    storageKey?: string;
     kind: "image" | "video" | "audio";
     disabled?: boolean;
 };

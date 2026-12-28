@@ -10,8 +10,13 @@ import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.security.TeamScope;
 import com.novanovastudio.storage.MediaAccessService;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -96,8 +101,10 @@ public class StorageFileService {
     }
 
     /**
+     * 登记本人云文件删除；即使存在业务引用也允许删除，并返回引用用途供前端提示删除后无法显示。
+     *
      * @param objectId 用户可见的对象标识
-     * @return 幂等的异步删除状态
+     * @return 幂等的异步删除状态及可选的引用用途提示
      * @throws BusinessException 对象不存在或不属于本人当前空间时抛出
      */
     public Mono<JSONObject> deleteFile(String objectId) {
@@ -105,13 +112,142 @@ public class StorageFileService {
             if (object.get("deletedAt") != null) return Mono.just(JSONObject.of("objectId", objectId, "status", "deleted"));
             long identifier = object.getLongValue("objectId");
             return TeamScope.current().flatMap(scope -> referenceRepository.referencedObjectUsages(scope.teamId(), userId, identifier).collectList())
-                    .flatMap(usages -> !usages.isEmpty()
-                            ? Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
-                                    "文件仍被以下内容引用：" + String.join("、", usages) + "，请先解除引用再删除"))
-                            : repository.requestDeletion(userId, identifier))
-                    .thenReturn(JSONObject.of("objectId", objectId, "status", "pendingDeletion"))
-                    .doOnSuccess(result -> log.info("登记本人云文件删除：userId={}, objectId={}", userId, objectId));
+                    .flatMap(usages -> repository.requestDeletion(userId, identifier).thenReturn(usages))
+                    .map(usages -> {
+                        JSONObject result = JSONObject.of("objectId", objectId, "status", "pendingDeletion");
+                        if (!usages.isEmpty()) result.put("referencedUsages", usages);
+                        return result;
+                    })
+                    .doOnSuccess(result -> log.info("登记本人云文件删除：userId={}, objectId={}, referencedUsages={}",
+                            userId, objectId, result.getJSONArray("referencedUsages")));
         })).as(transactionalOperator::transactional);
+    }
+
+    /**
+     * 批量登记删除本人云文件，单次扫描业务引用并返回逐项处理结果以支持部分成功。
+     *
+     * @param objectIds 待删除对象标识列表
+     * @return 汇总统计及逐项状态结果
+     * @throws BusinessException 列表为空或超过上限时抛出
+     */
+    public Mono<JSONObject> deleteFiles(List<String> objectIds) {
+        if (objectIds == null || objectIds.isEmpty()) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "请至少选择一个云文件"));
+        }
+        Set<String> uniqueIds = new LinkedHashSet<>();
+        for (String id : objectIds) {
+            if (id != null && !id.isBlank()) uniqueIds.add(id.trim());
+        }
+        if (uniqueIds.isEmpty() || uniqueIds.size() > 100) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "单次批量删除数量需在1到100之间"));
+        }
+        Map<String, Long> parsedIds = new LinkedHashMap<>();
+        Map<String, JSONObject> resultMap = new LinkedHashMap<>();
+        List<Long> sortedIds = new ArrayList<>();
+        for (String objectId : uniqueIds) {
+            try {
+                long identifier = Long.parseLong(objectId);
+                if (identifier <= 0) {
+                    resultMap.put(objectId, failedResult(objectId, "", "文件标识不正确"));
+                } else {
+                    parsedIds.put(objectId, identifier);
+                    sortedIds.add(identifier);
+                }
+            } catch (NumberFormatException exception) {
+                resultMap.put(objectId, failedResult(objectId, "", "文件标识不正确"));
+            }
+        }
+        if (sortedIds.isEmpty()) {
+            return Mono.just(buildBatchDeleteResponse(uniqueIds, resultMap, 0L));
+        }
+        sortedIds.sort(Long::compareTo);
+        return currentUserProvider.currentUserId().flatMap(userId -> repository.lockOwnedBatch(userId, sortedIds).collectList()
+                .flatMap(lockedObjects -> {
+                    Map<Long, JSONObject> ownedMap = new HashMap<>();
+                    for (JSONObject obj : lockedObjects) {
+                        ownedMap.put(obj.getLongValue("objectId"), obj);
+                    }
+                    List<Long> candidateIds = new ArrayList<>();
+                    for (var entry : parsedIds.entrySet()) {
+                        String objectId = entry.getKey();
+                        long identifier = entry.getValue();
+                        JSONObject object = ownedMap.get(identifier);
+                        if (object == null) {
+                            resultMap.put(objectId, failedResult(objectId, "", "当前空间中不存在该云文件"));
+                        } else if (object.get("deletedAt") != null) {
+                            resultMap.put(objectId, statusResult(objectId, object.getString("fileName"), "deleted"));
+                        } else {
+                            candidateIds.add(identifier);
+                        }
+                    }
+                    if (candidateIds.isEmpty()) {
+                        return Mono.just(buildBatchDeleteResponse(uniqueIds, resultMap, userId));
+                    }
+                    return TeamScope.current()
+                            .flatMap(scope -> referenceRepository.referencedObjectUsagesByIds(scope.teamId(), userId, candidateIds).collectList())
+                            .flatMap(usages -> {
+                                Map<Long, List<String>> usageMap = new HashMap<>();
+                                for (StorageReferenceRepository.ObjectUsage usage : usages) {
+                                    usageMap.computeIfAbsent(usage.objectId(), key -> new ArrayList<>()).add(usage.usageLabel());
+                                }
+                                List<Long> deletableIds = new ArrayList<>();
+                                for (var entry : parsedIds.entrySet()) {
+                                    String objectId = entry.getKey();
+                                    long identifier = entry.getValue();
+                                    if (!candidateIds.contains(identifier)) continue;
+                                    JSONObject object = ownedMap.get(identifier);
+                                    String fileName = object.getString("fileName");
+                                    List<String> fileUsages = usageMap.get(identifier);
+                                    deletableIds.add(identifier);
+                                    JSONObject item = statusResult(objectId, fileName, "pendingDeletion");
+                                    if (fileUsages != null && !fileUsages.isEmpty()) {
+                                        item.put("referencedUsages", fileUsages);
+                                    }
+                                    resultMap.put(objectId, item);
+                                }
+                                Mono<Void> markAction = deletableIds.isEmpty()
+                                        ? Mono.empty()
+                                        : repository.requestDeletionBatch(userId, deletableIds);
+                                return markAction.thenReturn(buildBatchDeleteResponse(uniqueIds, resultMap, userId));
+                            });
+                })).as(transactionalOperator::transactional);
+    }
+
+    /**
+     * @param uniqueIds 去重后的请求标识顺序
+     * @param resultMap 逐项结果映射
+     * @param userId 当前用户标识，用于日志记录
+     * @return 批量删除汇总响应
+     */
+    private JSONObject buildBatchDeleteResponse(Set<String> uniqueIds, Map<String, JSONObject> resultMap, long userId) {
+        List<JSONObject> results = new ArrayList<>(uniqueIds.size());
+        int pendingDeletionCount = 0;
+        int deletedCount = 0;
+        int failedCount = 0;
+        for (String objectId : uniqueIds) {
+            JSONObject item = resultMap.get(objectId);
+            results.add(item);
+            String status = item.getString("status");
+            if ("pendingDeletion".equals(status)) pendingDeletionCount++;
+            else if ("deleted".equals(status)) deletedCount++;
+            else failedCount++;
+        }
+        log.info("批量登记本人云文件删除：userId={}, total={}, pendingDeletion={}, deleted={}, failed={}",
+                userId, results.size(), pendingDeletionCount, deletedCount, failedCount);
+        return JSONObject.of(
+                "total", results.size(),
+                "pendingDeletionCount", pendingDeletionCount,
+                "deletedCount", deletedCount,
+                "failedCount", failedCount,
+                "results", results);
+    }
+
+    private JSONObject statusResult(String objectId, String fileName, String status) {
+        return JSONObject.of("objectId", objectId, "fileName", fileName == null ? "" : fileName, "status", status);
+    }
+
+    private JSONObject failedResult(String objectId, String fileName, String reason) {
+        return JSONObject.of("objectId", objectId, "fileName", fileName == null ? "" : fileName, "status", "failed", "reason", reason);
     }
 
     /**

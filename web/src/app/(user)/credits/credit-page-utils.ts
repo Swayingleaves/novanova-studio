@@ -3,7 +3,7 @@ import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import { currentLanguageTag } from "@/features/locale/translate";
 
 import { translateMessage as translate } from "@/features/locale/translate";
-import { AudioLines, CalendarCheck, Coins, Gift, Image as ImageIcon, MessageSquareText, RotateCcw, ShoppingCart, Sparkles, TimerOff, UserCog, UserPlus, Video } from "lucide-react";
+import { AudioLines, CalendarCheck, Cloud, Coins, Gift, Image as ImageIcon, MessageSquareText, RotateCcw, ShoppingCart, Sparkles, TimerOff, UserCog, UserPlus, Video } from "lucide-react";
 
 import type { ServerGenerationSource, ServerGenerationTaskType } from "@/services/api/server-ai-task";
 import type { ServerCreditDirection, ServerCreditDistributionItem, ServerCreditSource, ServerCreditTransactionType, ServerUserCreditTransaction } from "@/services/api/server-credits";
@@ -49,6 +49,12 @@ export const createCreditSourceOptions = (translator: typeof translate = transla
             return translator("storage.permanentExpansion");
         },
         value: "storage_purchase",
+    },
+    {
+        get label() {
+            return translator("storage.storageAdjustment");
+        },
+        value: "storage_adjustment",
     },
     {
         get label() {
@@ -172,6 +178,7 @@ export function creditTransactionIcon(transaction: Pick<ServerUserCreditTransact
     }
     if (transaction.transactionType === "task_refund") return RotateCcw;
     if (transaction.transactionType === "card_redeem") return Coins;
+    if (transaction.transactionType === "storage_purchase" || transaction.transactionType === "storage_adjustment" || transaction.transactionType === "storage_charge") return Cloud;
     if (transaction.transactionType === "admin_adjustment") return UserCog;
     if (transaction.transactionType === "invitation_reward") return UserPlus;
     if (transaction.transactionType === "daily_check_in") return CalendarCheck;
@@ -189,6 +196,7 @@ export function creditTransactionIcon(transaction: Pick<ServerUserCreditTransact
  */
 export function creditTransactionTypeLabel(transactionType: ServerCreditTransactionType | null | undefined) {
     if (transactionType === "storage_purchase") return translate("storage.permanentExpansion");
+    if (transactionType === "storage_adjustment") return translate("storage.storageAdjustment");
     if (transactionType === "storage_charge") return translate("storage.historicalMonthlyStorage");
     if (transactionType === "task_requery_charge") return translate("credits.taskRequeryCharge");
     if (transactionType === "task_charge") return translate("credits.taskCharge");
