@@ -467,6 +467,7 @@ export function EpisodeOneClickModal({
                                             { value: "medium", label: "中等 (5~8s)" },
                                             { value: "long", label: "较长 (10~15s)" },
                                             { value: "extraLong", label: "超长 (固定 30s)" },
+                                            { value: "ultraLong", label: "超长 (固定 45s)" },
                                         ]}
                                     />
                                 </div>

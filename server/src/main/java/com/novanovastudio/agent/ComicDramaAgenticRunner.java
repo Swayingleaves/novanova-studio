@@ -486,7 +486,7 @@ public class ComicDramaAgenticRunner {
         // 7. 自动拆分当前分集镜头并应用
         Map<String, Object> splitParams = schema(Map.of(
                 "episodeId", prop("string", "目标分集ID（留空使用当前分集）"),
-                "shotDuration", prop("string", "单镜头时长档位：short / medium / long / extraLong"),
+                "shotDuration", prop("string", "单镜头时长档位：short / medium / long / extraLong / ultraLong"),
                 "rhythm", prop("string", "分镜节奏说明，如 紧凑爽感、细腻抒情"),
                 "focus", prop("string", "补充拆分重点或镜头要求")), List.of());
         toolkit.registerAgentTool(agentTool("comic_split_episode_shots",
@@ -1091,7 +1091,7 @@ public class ComicDramaAgenticRunner {
             return Mono.just(errResult(callId, "comic_split_episode_shots", "未配置文本模型"));
         }
         String shotDuration = str(args.get("shotDuration"));
-        if (!Set.of("short", "medium", "long", "extraLong").contains(shotDuration)) {
+        if (!Set.of("short", "medium", "long", "extraLong", "ultraLong").contains(shotDuration)) {
             shotDuration = "medium";
         }
         String rhythm = StringUtils.hasText(str(args.get("rhythm"))) ? str(args.get("rhythm")) : "紧凑叙事节奏";

@@ -72,7 +72,7 @@ export type ComicDramaFieldHighlight = {
 export type ComicDramaSplitDraftPayload = {
     episodeId?: string;
     rhythm: string;
-    shotDuration: "short" | "medium" | "long" | "extraLong";
+    shotDuration: "short" | "medium" | "long" | "extraLong" | "ultraLong";
     shotCount: number | null;
     focus: string;
     model: string;
@@ -178,8 +178,8 @@ type ComicDramaState = {
         shotCount?: number;
         rhythm: string;
         focus: string;
-        /** 单镜头时长档位：short 约 5 秒，medium 为 5 到 8 秒，long 为 10 到 15 秒，extraLong 固定 30 秒。 */
-        shotDuration: "short" | "medium" | "long" | "extraLong";
+        /** 单镜头时长档位：short 约 5 秒，medium 为 5 到 8 秒，long 为 10 到 15 秒，extraLong 固定 30 秒，ultraLong 固定 45 秒。 */
+        shotDuration: "short" | "medium" | "long" | "extraLong" | "ultraLong";
         model: string;
     }) => Promise<ComicDramaShotDraft>;
     confirmShotDraft: (draftId: string) => Promise<ComicDramaMutationResult>;
