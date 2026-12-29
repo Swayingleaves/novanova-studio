@@ -783,6 +783,14 @@ public class ScriptDirectImportService {
                             charIds.add(cid);
                         }
                     }
+                    // 从对白行首括号修饰中提取 OS/VO/电话/广播传递方式与表演情绪提示，保留原始正文不改写。
+                    String deliveryType = "normal";
+                    String emotionCue = "";
+                    if ("dialogue".equals(type) || "narration".equals(type)) {
+                        String[] cue = extractDeliveryAndEmotion(rawContent);
+                        deliveryType = cue[0];
+                        emotionCue = cue[1];
+                    }
                     // 单块超长时按长度切片保存，保证零丢失且通过长度校验。
                     for (String piece : splitLongBlock(rawContent)) {
                         if (blocks.size() >= 1000) {
@@ -790,7 +798,7 @@ public class ScriptDirectImportService {
                         }
                         blocks.add(new ScriptDtos.ScriptBlock(
                                 blkOrder == 0 || piece.equals(rawContent) ? blk.id() : UUID.randomUUID().toString(),
-                                type, cid, piece, "original", blkOrder++));
+                                type, cid, piece, "original", deliveryType, emotionCue, blkOrder++));
                         if (StringUtils.hasText(piece)) {
                             hasAnyBlock = true;
                         }
@@ -934,6 +942,41 @@ public class ScriptDirectImportService {
             case "exterior", "mixed" -> safe(raw);
             default -> "interior";
         };
+    }
+
+    /** 从对白/旁白行首括号修饰中提取传递方式（OS/VO/电话/广播）与情绪语气提示，不改写原始正文。 */
+    private static String[] extractDeliveryAndEmotion(String rawContent) {
+        if (!StringUtils.hasText(rawContent)) {
+            return new String[]{"normal", ""};
+        }
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("^\\s*((?:[（(\\[【][^）)\\]】]{1,24}[）)\\]】]\\s*)+)")
+                .matcher(rawContent);
+        if (!matcher.find()) {
+            return new String[]{"normal", ""};
+        }
+        String qualifiers = matcher.group(1);
+        String delivery = "normal";
+        List<String> emotions = new ArrayList<>();
+        java.util.regex.Matcher tokenMatcher = java.util.regex.Pattern
+                .compile("[（(\\[【]([^）)\\]】]{1,24})[）)\\]】]")
+                .matcher(qualifiers);
+        while (tokenMatcher.find()) {
+            String token = tokenMatcher.group(1).trim();
+            String lower = token.toLowerCase(java.util.Locale.ROOT);
+            if (lower.matches(".*(?:\\bo\\.?s\\.?\\b|内心|心声|独白|默念).*")) {
+                delivery = "os";
+            } else if (lower.matches(".*(?:\\bv\\.?o\\.?\\b|画外音|旁白).*")) {
+                delivery = "vo";
+            } else if (lower.matches(".*(?:电话|通话|手机|免提|phone).*")) {
+                delivery = "phone";
+            } else if (lower.matches(".*(?:广播|电视|音响|扬声器|播音|broadcast|radio).*")) {
+                delivery = "broadcast";
+            } else if (!token.isEmpty()) {
+                emotions.add(token);
+            }
+        }
+        return new String[]{delivery, truncate(String.join("，", emotions), 160)};
     }
 
     private String preferFilled(String primary, String fallback) {

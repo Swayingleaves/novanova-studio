@@ -159,6 +159,13 @@ public class ComicDramaController {
         return execute("初始化漫剧项目", httpRequest, request, service.initializeProject(request));
     }
 
+    /** 幂等从共享剧本补齐尚未承接的人物与场景基础视觉资产。 */
+    @PostMapping("/syncAssetsFromScript")
+    public Mono<ApiResponse<ComicDramaDtos.Workspace>> syncAssetsFromScript(
+            @Valid @RequestBody ComicDramaDtos.ProjectIdRequest request, ServerHttpRequest httpRequest) {
+        return execute("从剧本同步基础资产", httpRequest, request, service.syncAssetsFromScript(request.projectId()));
+    }
+
     /** 更新项目生产设置。 */
     @PostMapping("/updateSettings")
     public Mono<ApiResponse<ComicDramaDtos.MutationResult>> updateSettings(

@@ -402,14 +402,31 @@ public class StoryboardAgentService {
      */
     public String renderAssetImagePromptText(String kind, String name, String description,
                                              String visualStyle, String sceneViewMode) {
+        return renderAssetImagePromptText(kind, name, description, visualStyle, sceneViewMode, "");
+    }
+
+    /**
+     * 渲染包含时代氛围的资产图片提示词预览文本，供快照、报价与实际生图共享同一口径。
+     *
+     * @param kind 资产类别
+     * @param name 资产名称
+     * @param description 有效外观描述
+     * @param visualStyle 整体视觉风格
+     * @param sceneViewMode 场景视图类型，可为空
+     * @param eraAtmosphere 时代氛围，可为空
+     * @return 渲染后的提示词
+     */
+    public String renderAssetImagePromptText(String kind, String name, String description,
+                                             String visualStyle, String sceneViewMode, String eraAtmosphere) {
         String normalizedKind = StringUtils.hasText(kind) ? kind.trim() : "character";
         String normalizedName = StringUtils.hasText(name) ? name.trim() : "未命名资产";
         String normalizedStyle = StringUtils.hasText(visualStyle) ? visualStyle.trim() : "电影感写实风格";
+        String normalizedEra = eraAtmosphere == null ? "" : eraAtmosphere.trim();
         StoryboardDtos.StoryboardAsset asset = new StoryboardDtos.StoryboardAsset(
                 "preview", normalizedKind, normalizedName, description == null ? "" : description.trim());
         StoryboardDtos.CreateAssetImageTaskRequest req = new StoryboardDtos.CreateAssetImageTaskRequest(
                 "canvas-script", asset, normalizedStyle, "preview",
-                new StoryboardDtos.AssetImageSettings("standard", "1k", "1:1", sceneViewMode));
+                new StoryboardDtos.AssetImageSettings("standard", "1k", "1:1", sceneViewMode, normalizedEra));
         return renderAssetImagePrompt(req);
     }
 
@@ -1460,10 +1477,13 @@ public class StoryboardAgentService {
      */
     private String renderAssetImagePrompt(StoryboardDtos.CreateAssetImageTaskRequest request) {
         StoryboardDtos.StoryboardAsset asset = request.asset();
+        String eraAtmosphere = request.settings().eraAtmosphere() == null
+                ? "" : request.settings().eraAtmosphere().trim();
         Map<String, String> values = Map.of(
                 "name", asset.name().trim(),
                 "description", asset.description() == null ? "" : asset.description().trim(),
-                "visualStyle", request.visualStyle().trim());
+                "visualStyle", request.visualStyle().trim(),
+                "eraAtmosphere", eraAtmosphere);
         List<String> rendered = new ArrayList<>();
         for (String line : readAssetImagePromptSection(asset.kind().trim(), request.settings().sceneViewMode()).split("\n", -1)) {
             Matcher matcher = ASSET_PROMPT_PLACEHOLDER.matcher(line);

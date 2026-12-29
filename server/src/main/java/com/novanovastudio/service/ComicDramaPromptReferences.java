@@ -547,6 +547,7 @@ public final class ComicDramaPromptReferences {
                 }
                 sb.append("asset=").append(safe(asset.id()))
                         .append('|').append(safe(asset.name()))
+                        .append('|').append(safe(asset.description()))
                         .append('|').append(safe(asset.voiceProfile()))
                         .append('\n');
             }

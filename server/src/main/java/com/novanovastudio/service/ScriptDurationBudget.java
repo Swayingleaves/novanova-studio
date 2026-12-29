@@ -24,14 +24,31 @@ final class ScriptDurationBudget {
     /** 单集最大时长秒数（10分钟）。 */
     static final int MAX_EPISODE_SECONDS = 600;
 
-    /** 单场最短秒数：避免同一时空被切碎为 10-15 秒碎片场次，单集时长按此换算场次数上限。 */
+    /** 单场最短秒数：短剧/漫剧（≤120s）15秒，中长剧（>120s）25秒。 */
     static final int MIN_SCENE_SECONDS = 25;
 
-    /** 单场最长秒数：每场容纳完整起承转合，单集时长按此换算场次数下限。 */
+    /** 单场最长秒数：中长剧（>120s）45秒。 */
     static final int MAX_SCENE_SECONDS = 40;
 
     /** 禁止实例化工具类。 */
     private ScriptDurationBudget() {
+    }
+
+    /**
+     * 按内容形式返回默认单集目标秒数。
+     *
+     * @param contentType 内容形式
+     * @return 默认单集目标秒数
+     */
+    static int defaultEpisodeSeconds(String contentType) {
+        if (contentType == null) {
+            return DEFAULT_EPISODE_SECONDS;
+        }
+        return switch (contentType.trim()) {
+            case "comicDrama", "liveActionShort" -> 90;
+            case "advertisement" -> 30;
+            default -> DEFAULT_EPISODE_SECONDS;
+        };
     }
 
     /**
@@ -59,7 +76,48 @@ final class ScriptDurationBudget {
             }
             return clampEpisodeSeconds(overview.targetDurationSeconds());
         }
-        return DEFAULT_EPISODE_SECONDS;
+        return overview != null ? defaultEpisodeSeconds(overview.contentType()) : DEFAULT_EPISODE_SECONDS;
+    }
+
+    /**
+     * 按统一口径（去除空白后：对白/旁白 4 字/秒 + 动作/转场 12 字/秒）估算场次真实秒数。
+     *
+     * @param scenes 场次列表
+     * @return 真实估算总秒数
+     */
+    static double estimateSeconds(java.util.List<ScriptDtos.Scene> scenes) {
+        if (scenes == null || scenes.isEmpty()) {
+            return 0.0;
+        }
+        double total = 0.0;
+        for (ScriptDtos.Scene scene : scenes) {
+            if (scene == null || scene.blocks() == null) {
+                continue;
+            }
+            for (ScriptDtos.ScriptBlock block : scene.blocks()) {
+                int len = countVisibleChars(block.content());
+                if ("dialogue".equals(block.blockType()) || "narration".equals(block.blockType())) {
+                    total += len / 4.0;
+                } else {
+                    total += len / 12.0;
+                }
+            }
+        }
+        return total;
+    }
+
+    /** 去除空白字符后统计有效字数。 */
+    static int countVisibleChars(String text) {
+        if (text == null || text.isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        for (int i = 0; i < text.length(); i++) {
+            if (!Character.isWhitespace(text.charAt(i))) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /**
@@ -82,7 +140,8 @@ final class ScriptDurationBudget {
         if (episodeSeconds < 60) {
             return 1;
         }
-        return Math.max(2, episodeSeconds / MAX_SCENE_SECONDS);
+        int maxScene = episodeSeconds <= 120 ? 30 : 45;
+        return Math.max(2, episodeSeconds / maxScene);
     }
 
     /**
@@ -93,7 +152,8 @@ final class ScriptDurationBudget {
      */
     static int maximumScenes(int episodeSeconds) {
         int minimum = minimumScenes(episodeSeconds);
-        return Math.max(minimum + 1, (int) Math.round((double) episodeSeconds / MIN_SCENE_SECONDS));
+        int minScene = episodeSeconds <= 120 ? 15 : 25;
+        return Math.max(minimum + 1, (int) Math.round((double) episodeSeconds / minScene));
     }
 
     /**
@@ -151,12 +211,17 @@ final class ScriptDurationBudget {
         int minimumSceneCount = minimumScenes(episodeSeconds);
         int maximumSceneCount = maximumScenes(episodeSeconds);
         int maximumCharacterCount = maximumBodyCharacters(episodeSeconds);
+        int minimumCharacterCount = Math.max(60, (int) Math.round(episodeSeconds * 2.0));
+        int minSceneSec = episodeSeconds <= 120 ? 15 : 25;
+        int maxSceneSec = episodeSeconds <= 120 ? 30 : 45;
         return "本集目标时长为 " + episodeSeconds + " 秒（约 " + formatMinutes(episodeSeconds) + "）。"
-                + "按每场 " + MIN_SCENE_SECONDS + "-" + MAX_SCENE_SECONDS + " 秒编排，本集应拆分为 "
+                + "按每场 " + minSceneSec + "-" + maxSceneSec + " 秒编排，本集应拆分为 "
                 + minimumSceneCount + "-" + maximumSceneCount + " 场；同一时空下连续发生的动作与对白应合并在同一场内写饱满（每场通常包含 4-8 个动作/对白块），"
-                + "严禁把连续冲突拆成 10-15 秒、只有一两句话的碎片场次。"
+                + "严禁把连续冲突拆成只有一两句话的碎片场次。"
                 + "每场必须写清 sceneGoal（本场意图：一句话点明这一场要完成的冲突与叙事推进）、characterIds（出场人物）以及 previousRelation/nextRelation（承上与启下的衔接转场），不得用空洞描写充数。"
-                + "全集动作与对白总字数控制在 " + maximumCharacterCount + " 字以内，只写可直接拍成画面的可见动作与精炼台词，禁止堆砌冗长心理活动或文学修辞，确保全部内容能在 "
+                + "同时在 episode.openingHook 中写清本集前3秒强视觉/冲突开场钩子；对白/旁白的传递方式填入 deliveryType（normal/os/vo/phone/broadcast），语气微表情填入 emotionCue，保持 content 为纯净可配音台词。"
+                + "全集动作与对白总字数建议在 " + minimumCharacterCount + "-" + maximumCharacterCount + " 字（" + maximumCharacterCount + " 字以内），"
+                + "按口播约4字/秒、动作约12字/秒合理分配动静节奏，避免纯站桩对话或干瘪大纲感，确保全部内容能在 "
                 + episodeSeconds + " 秒内自然演完。";
     }
 

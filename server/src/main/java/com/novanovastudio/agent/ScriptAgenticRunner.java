@@ -360,9 +360,21 @@ public class ScriptAgenticRunner {
             Map<String, String> novelRefMap) {
         AgenticLoopRunner.TimelineRecorder recorder = new AgenticLoopRunner.TimelineRecorder(
                 session.timeline() == null ? List.of() : session.timeline(), requestId);
+        List<Long> activeSkillIds = loopRequest.skillIds() == null ? List.of()
+                : loopRequest.skillIds().stream()
+                        .filter(StringUtils::hasText)
+                        .map(id -> {
+                            try {
+                                return Long.parseLong(id.trim());
+                            } catch (NumberFormatException ignored) {
+                                return null;
+                            }
+                        })
+                        .filter(java.util.Objects::nonNull)
+                        .toList();
         Toolkit toolkit = buildToolkit(
                 userId, session.id(), projectId, defaultEpisodeId, defaultTargetType,
-                defaultTargetId, defaultTargetLabel, textModel, novelRefMap, recorder);
+                defaultTargetId, defaultTargetLabel, textModel, novelRefMap, activeSkillIds, recorder);
         String sysPrompt = StringUtils.hasText(extraSkillPrompt)
                 ? SYSTEM_PROMPT + "\n\n【当前加载技能规范与流程指南】\n" + extraSkillPrompt
                 : SYSTEM_PROMPT;
@@ -412,6 +424,7 @@ public class ScriptAgenticRunner {
             String defaultTargetLabel,
             String textModel,
             Map<String, String> novelRefMap,
+            List<Long> activeSkillIds,
             AgenticLoopRunner.TimelineRecorder recorder) {
         Toolkit toolkit = new Toolkit(ToolkitConfig.builder().parallel(true).build());
         AgenticLoopRunner.registerAskUserQuestionsSchema(toolkit);
@@ -442,7 +455,7 @@ public class ScriptAgenticRunner {
                     }
                     return scriptService.getEpisode(projectId, epId)
                             .map(epDetail -> okResult(callId, "script_read_episode",
-                                    buildEpisodeDetailPayload(epDetail, buildRefMapping(project, epDetail))));
+                                    buildEpisodeDetailPayload(epDetail, buildRefMapping(project, epDetail), project.characters())));
                 }).onErrorResume(err -> Mono.just(errResult(callId, "script_read_episode", err.getMessage())))));
 
         // 3. 写入故事概览
@@ -533,7 +546,7 @@ public class ScriptAgenticRunner {
                 "调用正式剧本 AI 草稿流水线生成待审核草稿（按文本模型实时计费），返回 draftId 与实际消耗积分。生成后前端会在对话回复下方直接展示草稿确认卡片。",
                 draftParams, (callId, args) -> executeGenerateDraft(
                         userId, sessionId, callId, projectId, defaultEpisodeId, defaultTargetType,
-                        defaultTargetId, defaultTargetLabel, textModel, args, recorder)
+                        defaultTargetId, defaultTargetLabel, textModel, activeSkillIds, args, recorder)
                         .onErrorResume(err -> Mono.just(errResult(callId, "script_generate_draft", err.getMessage())))));
 
         if (novelAgentTools != null) {
@@ -662,13 +675,13 @@ public class ScriptAgenticRunner {
                         pickText(str(m.get("occupation")), base == null ? "" : base.occupation(), 120),
                         pickText(str(m.get("roleType")), base == null ? "" : base.roleType(), 80),
                         pickText(str(m.get("personality")), base == null ? "" : base.personality(), 8000),
-                        base == null ? "" : safe(base.valuesDescription()),
+                        pickText(str(m.get("valuesDescription")), base == null ? "" : base.valuesDescription(), 8000),
                         pickText(str(m.get("goal")), base == null ? "" : base.goal(), 8000),
                         pickText(str(m.get("desire")), base == null ? "" : base.desire(), 8000),
                         pickText(str(m.get("fear")), base == null ? "" : base.fear(), 8000),
                         pickText(str(m.get("motivation")), base == null ? "" : base.motivation(), 8000),
                         pickText(str(m.get("appearanceDescription")), base == null ? "" : base.appearanceDescription(), 12000),
-                        base == null ? "" : safe(base.habits()),
+                        pickText(str(m.get("habits")), base == null ? "" : base.habits(), 8000),
                         pickText(str(m.get("speechStyle")), base == null ? "" : base.speechStyle(), 8000),
                         pickText(str(m.get("backgroundStory")), base == null ? "" : base.backgroundStory(), 16000),
                         pickText(str(m.get("characterArc")), base == null ? "" : base.characterArc(), 16000),
@@ -807,6 +820,7 @@ public class ScriptAgenticRunner {
             String defaultTargetId,
             String defaultTargetLabel,
             String textModel,
+            List<Long> activeSkillIds,
             Map<String, Object> args,
             AgenticLoopRunner.TimelineRecorder recorder) {
         String actionType = str(args.get("actionType"));
@@ -835,7 +849,8 @@ public class ScriptAgenticRunner {
                     defaultTargetType, defaultTargetId, defaultTargetLabel);
             ScriptDtos.GenerateDraftRequest draftReq = new ScriptDtos.GenerateDraftRequest(
                     projectId, project.revision(), actionType, target.targetType(),
-                    emptyToNull(target.targetId()), instruction, textModel, durationSeconds, targetEpisodeCount);
+                    emptyToNull(target.targetId()), instruction, textModel, durationSeconds, targetEpisodeCount,
+                    activeSkillIds == null || activeSkillIds.isEmpty() ? null : activeSkillIds);
             return scriptAgentService.generateDraft(draftReq).map(draft -> {
                 if (recorder != null) {
                     recorder.appendMessageMeta("draftIds", draft.id());
@@ -994,7 +1009,7 @@ public class ScriptAgenticRunner {
             ctx.put("currentTarget", targetObj);
         }
         if (selectedEpisode != null) {
-            ctx.put("selectedEpisodeDetail", buildEpisodeDetailPayload(selectedEpisode, mapping));
+            ctx.put("selectedEpisodeDetail", buildEpisodeDetailPayload(selectedEpisode, mapping, project.characters()));
         }
         String content = request.message().trim() + "\n\n【当前剧本实时上下文】\n" + ctx.toJSONString();
         msgs.add(UserMessage.builder().content(List.of(TextBlock.builder().text(content).build())).build());
@@ -1045,6 +1060,9 @@ public class ScriptAgenticRunner {
                 item.put("name", safe(ch.name()));
                 item.put("roleType", safe(ch.roleType()));
                 item.put("identity", clip(ch.identity(), 160));
+                item.put("personality", clip(ch.personality(), 160));
+                item.put("speechStyle", clip(ch.speechStyle(), 160));
+                item.put("habits", clip(ch.habits(), 120));
                 item.put("goal", clip(ch.goal(), 160));
                 charArr.add(item);
             }
@@ -1097,37 +1115,66 @@ public class ScriptAgenticRunner {
         return root;
     }
 
-    private JSONObject buildEpisodeDetailPayload(ScriptDtos.EpisodeDetail ep, RefMapping mapping) {
+    private JSONObject buildEpisodeDetailPayload(ScriptDtos.EpisodeDetail ep, RefMapping mapping,
+                                                 List<ScriptDtos.Character> characters) {
+        Map<String, String> charNames = new LinkedHashMap<>();
+        if (characters != null) {
+            for (ScriptDtos.Character ch : characters) {
+                charNames.put(ch.id(), safe(ch.name()));
+            }
+        }
         JSONObject out = new JSONObject();
         out.put("episodeNumber", ep.episode().episodeNumber());
         out.put("title", safe(ep.episode().title()));
+        out.put("openingHook", clip(ep.episode().openingHook(), 240));
         out.put("summary", clip(ep.episode().summary(), 400));
+        out.put("endingHook", clip(ep.episode().endingHook(), 240));
         JSONArray scenesArr = new JSONArray();
-        mapping.refToScene().forEach((ref, scene) -> {
+        int remainingChars = 18_000;
+        boolean truncated = false;
+        for (Map.Entry<String, ScriptDtos.Scene> entry : mapping.refToScene().entrySet()) {
+            ScriptDtos.Scene scene = entry.getValue();
             JSONObject s = new JSONObject();
-            s.put("ref", ref);
+            s.put("ref", entry.getKey());
             s.put("sceneNumber", scene.sceneNumber());
             s.put("title", safe(scene.title()));
             s.put("sceneGoal", clip(scene.sceneGoal(), 240));
-            s.put("excerpt", buildSceneExcerpt(scene));
+            JSONArray blocksArr = new JSONArray();
+            if (scene.blocks() != null) {
+                for (ScriptDtos.ScriptBlock block : scene.blocks()) {
+                    if (!StringUtils.hasText(block.content())) continue;
+                    String content = block.content().trim();
+                    if (remainingChars <= 0) {
+                        truncated = true;
+                        break;
+                    }
+                    if (content.length() > remainingChars) {
+                        content = content.substring(0, remainingChars);
+                        truncated = true;
+                    }
+                    remainingChars -= content.length();
+                    JSONObject b = new JSONObject();
+                    b.put("blockType", safe(block.blockType()));
+                    if ("dialogue".equals(block.blockType())) {
+                        String speaker = charNames.getOrDefault(block.characterId(), "");
+                        if (StringUtils.hasText(speaker)) b.put("characterName", speaker);
+                    }
+                    String delivery = ScriptDtos.ScriptBlock.normalizeDeliveryType(block.deliveryType());
+                    if (!"normal".equals(delivery)) b.put("deliveryType", delivery);
+                    if (StringUtils.hasText(block.emotionCue())) b.put("emotionCue", block.emotionCue().trim());
+                    b.put("content", content);
+                    blocksArr.add(b);
+                }
+            }
+            s.put("blocks", blocksArr);
             scenesArr.add(s);
-        });
+            if (truncated) break;
+        }
         out.put("scenes", scenesArr);
+        if (truncated) {
+            out.put("truncated", true);
+        }
         return out;
-    }
-
-    private String buildSceneExcerpt(ScriptDtos.Scene scene) {
-        if (scene.blocks() == null || scene.blocks().isEmpty()) {
-            return clip(scene.actionSummary(), 320);
-        }
-        StringBuilder sb = new StringBuilder();
-        for (ScriptDtos.ScriptBlock block : scene.blocks()) {
-            if (!StringUtils.hasText(block.content())) continue;
-            if (!sb.isEmpty()) sb.append(" / ");
-            sb.append(block.content().trim());
-            if (sb.length() >= 360) break;
-        }
-        return clip(sb.toString(), 360);
     }
 
     private boolean isActionUnlocked(String actionType, boolean overviewReady, boolean outlineReady, boolean hasEpisodes) {

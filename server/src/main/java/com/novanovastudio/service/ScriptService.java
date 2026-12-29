@@ -147,7 +147,7 @@ public class ScriptService {
                                         text(template.genre()), text(request.logline()), "", 0,
                                         template.recommendedEpisodeCount(), "", "", "", "", "");
                                 ScriptRepository.ProjectRecord record = new ScriptRepository.ProjectRecord(projectId, userId, overview,
-                                        "idea", 0, 0, null, null, null, coverUrl);
+                                        "idea", 0, 0, null, null, null, coverUrl, text(request.templateKey()));
                                 List<ScriptDtos.OutlineSection> outlines = new ArrayList<>();
                                 for (int index = 0; index < sections.size(); index++) {
                                     ScriptDtos.TemplateSection section = sections.get(index);
@@ -380,8 +380,13 @@ public class ScriptService {
         return currentUserProvider.currentUserId().flatMap(userId -> requireProject(userId, request.projectId())
                 .then(requireStableIdsAvailable(request.projectId(), "worldItem", worldItemIds, "世界观条目标识已属于其他项目"))
                 .then(requireStableIdsAvailable(request.projectId(), "location", locationIdsToSave, "地点标识已属于其他项目"))
-                .then(repository.listLocations(request.projectId()).collectList())
-                .flatMap(current -> {
+                .then(Mono.zip(
+                        repository.listLocations(request.projectId()).collectList(),
+                        repository.getWorldSetting(request.projectId())))
+                .flatMap(currentPair -> {
+                    List<ScriptDtos.Location> current = currentPair.getT1();
+                    ScriptDtos.WorldSetting currentSetting = currentPair.getT2();
+                    boolean worldSettingChanged = !java.util.Objects.equals(currentSetting, request.worldSetting());
                     List<String> deletedIds = current.stream().map(ScriptDtos.Location::id)
                             .filter(id -> !locationIds.contains(id)).toList();
                     return repository.countLocationReferences(request.projectId(), deletedIds).flatMap(referenceCount -> {
@@ -393,7 +398,12 @@ public class ScriptService {
                                 .then(recalculateProgress(userId, request.projectId())))
                                 .flatMap(result -> comicDramaImpactService.markUpstreamChanges(request.projectId(), "world",
                                         java.util.stream.Stream.concat(locationIdsToSave.stream(), deletedIds.stream()).distinct().toList(),
-                                        "世界观或地点文字设定发生变化").thenReturn(result));
+                                        "世界观或地点文字设定发生变化")
+                                        .then(worldSettingChanged
+                                                ? comicDramaImpactService.markUpstreamChanges(request.projectId(), "worldSetting",
+                                                        List.of(request.projectId()), "世界观时代与基调发生变化")
+                                                : Mono.just(0L))
+                                        .thenReturn(result));
                     });
                 }));
     }
@@ -627,6 +637,62 @@ public class ScriptService {
             items.add(readiness("pendingAiDrafts", pendingDrafts.isEmpty() ? "ready" : "suggested",
                     "待确认AI草稿", pendingDrafts.isEmpty() ? "没有待处理的AI草稿"
                             : "存在" + pendingDrafts.size() + "个待确认AI草稿，建议先确认或放弃", "aiDrafts"));
+            // 以下为漫剧可拍性建议项（status=warning/suggested，不阻断进入，帮助创作者在烧钱出图前补齐视觉底子）。
+            long charWithAppearance = project.characters().stream()
+                    .filter(ch -> StringUtils.hasText(ch.appearanceDescription())).count();
+            if (!project.characters().isEmpty() && charWithAppearance < project.characters().size()) {
+                items.add(readiness("characterAppearance", "warning", "人物外貌描述待补全",
+                        "已有 " + charWithAppearance + "/" + project.characters().size() + " 位人物填写外貌设定，缺失外貌会影响角色设定图一致性",
+                        "characters"));
+            }
+            long locWithAtmosphere = project.locations().stream()
+                    .filter(loc -> StringUtils.hasText(loc.atmosphere()) || StringUtils.hasText(loc.spacePurpose())).count();
+            if (!project.locations().isEmpty() && locWithAtmosphere < project.locations().size()) {
+                items.add(readiness("locationAtmosphere", "warning", "场景氛围设定待补全",
+                        "已有 " + locWithAtmosphere + "/" + project.locations().size() + " 个地点填写氛围或空间描述，补全后场景图更贴合剧情",
+                        "locations"));
+            }
+            int durationSkewEpisodes = 0;
+            int talkingHeadScenes = 0;
+            int crowdScenes = 0;
+            for (ScriptDtos.EpisodeDetail ep : episodes) {
+                int targetSec = ep.episode().targetDurationSeconds();
+                double estimatedSec = ScriptDurationBudget.estimateSeconds(ep.scenes());
+                if (targetSec > 0 && estimatedSec > 0
+                        && (estimatedSec < targetSec * 0.5 || estimatedSec > targetSec * 1.4)) {
+                    durationSkewEpisodes++;
+                }
+                for (ScriptDtos.Scene sc : ep.scenes()) {
+                    int actionChars = 0;
+                    int dialogueCount = 0;
+                    Set<String> sceneChars = new java.util.LinkedHashSet<>(sc.characterIds());
+                    for (ScriptDtos.ScriptBlock blk : sc.blocks()) {
+                        if ("action".equals(blk.blockType())) {
+                            actionChars += ScriptDurationBudget.countVisibleChars(blk.content());
+                        } else if ("dialogue".equals(blk.blockType())) {
+                            dialogueCount++;
+                            if (StringUtils.hasText(blk.characterId())) sceneChars.add(blk.characterId());
+                        }
+                    }
+                    if (dialogueCount >= 3 && actionChars < 30) talkingHeadScenes++;
+                    if (sceneChars.size() > 5) crowdScenes++;
+                }
+            }
+            if (durationSkewEpisodes > 0) {
+                items.add(readiness("episodeDurationBalance", "warning", "部分分集真实时长偏离目标",
+                        "有 " + durationSkewEpisodes + " 集按正文折算的真实时长偏离目标超过 40%（过短或过长），建议先校准节奏",
+                        "episodes"));
+            }
+            if (talkingHeadScenes > 0) {
+                items.add(readiness("talkingHeadScenes", "warning", "存在站桩纯对白场次",
+                        "检测到 " + talkingHeadScenes + " 场连续对白较多但缺少动作画面描写，建议补充肢体或道具交互",
+                        "episodes"));
+            }
+            if (crowdScenes > 0) {
+                items.add(readiness("crowdScenes", "warning", "部分场次出场人物偏多",
+                        "检测到 " + crowdScenes + " 场出场人物超过 5 人，建议分镜时将特写说话角色收口至 4 人以内",
+                        "episodes"));
+            }
             boolean ready = items.stream().noneMatch(item -> "missing".equals(item.status()));
             return new ScriptDtos.ProductionReadiness(projectId, ready, items);
         });
@@ -1404,10 +1470,20 @@ public class ScriptService {
                     draftData.getJSONArray("characters") == null ? List.of() : draftData.getJSONArray("characters").stream()
                             .map(value -> ((JSONObject) value).getString("id")).filter(StringUtils::hasText).toList(),
                     "应用AI人物草稿");
-            case "world" -> comicDramaImpactService.markUpstreamChanges(draft.projectId(), "world",
-                    draftData.getJSONArray("locations") == null ? List.of() : draftData.getJSONArray("locations").stream()
-                            .map(value -> ((JSONObject) value).getString("id")).filter(StringUtils::hasText).toList(),
-                    "应用AI世界观草稿");
+            case "world" -> {
+                List<String> locationIds = draftData.getJSONArray("locations") == null ? List.of() : draftData.getJSONArray("locations").stream()
+                        .map(value -> ((JSONObject) value).getString("id")).filter(StringUtils::hasText).toList();
+                ScriptDtos.WorldSetting nextSetting = draftData.getObject("worldSetting", ScriptDtos.WorldSetting.class);
+                boolean settingChanged = nextSetting != null && !java.util.Objects.equals(
+                        snapshot.project().worldSetting(), nextSetting);
+                yield comicDramaImpactService.markUpstreamChanges(draft.projectId(), "world",
+                        locationIds, "应用AI世界观草稿")
+                        .flatMap(count -> settingChanged
+                                ? comicDramaImpactService.markUpstreamChanges(draft.projectId(), "worldSetting",
+                                        List.of(draft.projectId()), "应用AI世界观时代与基调草稿")
+                                        .map(extra -> count + extra)
+                                : Mono.just(count));
+            }
             case "episode" -> comicDramaImpactService.markUpstreamChanges(draft.projectId(), "episode",
                     List.of(draft.targetId()), "应用AI分集草稿");
             case "scene" -> comicDramaImpactService.markUpstreamChanges(draft.projectId(), "scene",
@@ -1560,7 +1636,7 @@ public class ScriptService {
             String id = existingEpisodeIds.contains(episode.id()) ? episode.id() : UUID.randomUUID().toString();
             return new ScriptDtos.EpisodeSummary(id, episode.episodeNumber(), episode.title(), episode.summary(),
                     episode.keyEvents(), episode.mainConflict(), episode.climax(), episode.endingHook(),
-                    episode.targetDurationSeconds(), episode.completionStatus(), episode.sortOrder());
+                    episode.openingHook(), episode.targetDurationSeconds(), episode.completionStatus(), episode.sortOrder());
         }).toList();
         draftData.putAll(JSON.parseObject(JSON.toJSONString(new ScriptDtos.EpisodePlanDraft(episodes))));
     }

@@ -191,10 +191,12 @@ export function NovelAdaptationPanel({ onOpenStoryBible }: { onOpenStoryBible?: 
     const runWholeBook = async () => {
         const selectedModel = useScriptStore.getState().assistantModel || config.textModel;
         if (!ensureModelConfiguration("text", selectedModel)) return;
-        if (!["saved", "idle"].includes(saveStatus)) return message.warning(translate("script.saveScriptChangesBeforeStartingAdaptation"));
+        const savedOk = await useScriptStore.getState().ensureSaved();
+        if (!savedOk) return message.warning(useScriptStore.getState().saveError || translate("script.saveScriptChangesBeforeStartingAdaptation"));
+        const latestProject = useScriptStore.getState().project || project;
         setJobBusy(true);
         try {
-            const quote = await quoteWholeBookAdaptation({ projectId, expectedRevision: project.revision, model: selectedModel, options: settings });
+            const quote = await quoteWholeBookAdaptation({ projectId, expectedRevision: latestProject.revision, model: selectedModel, options: settings });
             const rateText = formatTextBillingRate(
                 quote.billingConfiguration ?? resolveModelTextBillingConfiguration(config.modelCosts, selectedModel),
             );

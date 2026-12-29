@@ -165,7 +165,6 @@
     "textOrAudioTracksContainUnsavedMovesOrTrims": "Text or audio tracks contain unsaved moves or trims.",
     "couldNotCheckDeletionImpact": "Could not check deletion impact",
     "shotCountDeleted": "Shot #{value0} deleted",
-    "confirmDelete": "Confirm delete",
     "notSet": "Not set",
     "noVisualDescription": "No visual description",
     "checkingAffectedMedia": "Checking affected media...",
@@ -1013,5 +1012,7 @@
     "confirmOverwriteExistingShotsContent": "{value0} existing shots in this scope will be replaced with {value1} new shots, and {value2} linked generated media items and prompt records will be removed. Continue?",
     "confirmOverwriteAction": "Replace and apply",
     "shotDraftReplacedExistingSuccess": "Shot draft applied, replacing {value0} existing shots",
-    "nanaAgent": "Nana Agent"
+    "nanaAgent": "Nana Agent",
+    "appearanceDescriptionLabel": "Version Appearance Description",
+    "appearanceDescriptionVersionPlaceholder": "Describe this variant (costume/battle damage/age); leave blank to inherit main asset description"
 }

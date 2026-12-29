@@ -85,8 +85,18 @@ export function getComicDramaWorkspace(projectId: string) {
     return serverPost<ComicDramaWorkspace>(`${COMIC_DRAMA_PATH}/getWorkspace`, { projectId });
 }
 
-export function initializeComicDramaProject(input: { scriptProjectId: string; projectType?: string }) {
+export function initializeComicDramaProject(input: {
+    scriptProjectId: string;
+    projectType?: string;
+    visualStyle?: string;
+    aspectRatio?: string;
+}) {
     return serverPost<ComicDramaWorkspace>(`${COMIC_DRAMA_PATH}/initializeProject`, input);
+}
+
+/** 幂等从共享剧本补齐尚未承接的人物与场景基础视觉资产。 */
+export function syncComicDramaAssetsFromScript(projectId: string) {
+    return serverPost<ComicDramaWorkspace>(`${COMIC_DRAMA_PATH}/syncAssetsFromScript`, { projectId });
 }
 
 export function updateComicDramaSettings(projectId: string, expectedRevision: number, settings: ComicDramaSettings) {

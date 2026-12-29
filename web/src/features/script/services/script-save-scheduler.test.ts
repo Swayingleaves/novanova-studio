@@ -163,3 +163,30 @@ test("cancel 可以清掉失败记录并解除暂停", async () => {
     assert.equal(scheduler.cancel("episode:1"), true);
     assert.equal(status, "saved");
 });
+
+test("并发调用 flush 必须等待在途保存完成后才返回", async () => {
+    let finished = false;
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const scheduler = createScriptSaveScheduler({
+        isConflict: () => false,
+        onStatusChange: () => undefined,
+    });
+    scheduler.schedule("overview", async () => {
+        await gate;
+        finished = true;
+    });
+    const first = scheduler.flush();
+    await pause(10);
+    let secondResolved = false;
+    const second = scheduler.flush().then((ok) => {
+        secondResolved = true;
+        return ok;
+    });
+    await pause(15);
+    assert.equal(secondResolved, false, "在途保存尚未结束时第二次 flush 不应提前返回");
+    release?.();
+    assert.equal(await first, true);
+    assert.equal(await second, true);
+    assert.equal(finished, true);
+});

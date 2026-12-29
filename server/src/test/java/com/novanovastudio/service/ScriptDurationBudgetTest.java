@@ -40,8 +40,8 @@ class ScriptDurationBudgetTest {
         String shortPlanInstruction = ScriptDurationBudget.episodePlanInstruction(90);
         String shortBodyInstruction = ScriptDurationBudget.episodeBodyInstruction(90);
         assertTrue(shortPlanInstruction.contains("90 秒"));
-        assertTrue(shortPlanInstruction.contains("2-4 个场次"));
-        assertTrue(shortBodyInstruction.contains("2-4 场"));
+        assertTrue(shortPlanInstruction.contains("3-6 个场次"));
+        assertTrue(shortBodyInstruction.contains("3-6 场"));
         assertTrue(shortBodyInstruction.contains("sceneGoal"));
         assertTrue(shortBodyInstruction.contains("450 字以内"));
 

@@ -88,7 +88,7 @@ public class ComicDramaOperationService {
                                 .flatMap(project -> repository.validateShotSourceReferences(request.projectId(), episodeId, sceneId)
                                         .flatMap(valid -> valid ? Mono.empty()
                                                 : Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "未找到可拆分的剧本范围")))
-                                        .then(repository.listShotGenerationScenes(request.projectId(), episodeId, sceneId).collectList())
+                                        .then(ComicDramaService.loadEnrichedShotScenes(repository, request.projectId(), episodeId, sceneId))
                                         .zipWith(agentService.ensureSessionIdForOperation(userId, request.projectId()))
                                         .flatMap(tuple -> {
                                             List<ComicDramaRepository.SceneGenerationSource> scenes = tuple.getT1();
@@ -300,7 +300,7 @@ public class ComicDramaOperationService {
                                 ComicDramaDtos.ShotDraft draft = new ComicDramaDtos.ShotDraft(
                                         UUID.randomUUID().toString(), request.projectId(),
                                         scopeType(request), scopeId(request), latestProject.revision(), plan.scriptRevision(),
-                                        plan.summaryInstruction(), request.model(), data,
+                                        plan.scopeDigest(), plan.summaryInstruction(), request.model(), data,
                                         result.chargedCredits(), "pending", OffsetDateTime.now(), null);
                                 return repository.createShotDraft(userId, draft)
                                         .then(Mono.defer(() -> {

@@ -125,10 +125,16 @@ public final class StoryboardDtos {
      * @param resolution String 图片分辨率
      * @param size String 图片尺寸
      * @param sceneViewMode String 场景视图类型（quadView / panoramic / isometric，空值默认 quadView）
+     * @param eraAtmosphere String 可选时代氛围，仅用于提示词渲染，不透传给底层图片渠道参数
      */
-    public record AssetImageSettings(String quality, String resolution, String size, String sceneViewMode) {
+    public record AssetImageSettings(String quality, String resolution, String size,
+                                     String sceneViewMode, String eraAtmosphere) {
         public AssetImageSettings(String quality, String resolution, String size) {
-            this(quality, resolution, size, null);
+            this(quality, resolution, size, null, null);
+        }
+
+        public AssetImageSettings(String quality, String resolution, String size, String sceneViewMode) {
+            this(quality, resolution, size, sceneViewMode, null);
         }
     }
 

@@ -165,7 +165,6 @@
     "textOrAudioTracksContainUnsavedMovesOrTrims": "文字或音频轨道有尚未保存的移动与裁剪修改。",
     "couldNotCheckDeletionImpact": "获取删除影响失败",
     "shotCountDeleted": "镜头 #{value0} 已删除",
-    "confirmDelete": "确认删除",
     "notSet": "未设",
     "noVisualDescription": "暂无画面描述",
     "checkingAffectedMedia": "正在预检受影响媒体...",
@@ -1013,5 +1012,7 @@
     "confirmOverwriteExistingShotsContent": "当前范围内原有的 {value0} 个镜头将被替换为 {value1} 个新镜头，关联的 {value2} 个已生成媒体与提示词记录将一并清理。此操作不可逆，是否继续？",
     "confirmOverwriteAction": "确认覆盖生效",
     "shotDraftReplacedExistingSuccess": "镜头草稿已确认生效，已覆盖替换原有 {value0} 个镜头",
-    "nanaAgent": "Nana助手"
+    "nanaAgent": "Nana助手",
+    "appearanceDescriptionLabel": "版本独立外观描述",
+    "appearanceDescriptionVersionPlaceholder": "填写该变体（换装/战损/年龄等）的独立外观提示词；留空则沿用主资产描述"
 }

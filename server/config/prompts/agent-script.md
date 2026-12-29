@@ -248,3 +248,10 @@
 - 当 `scopeType` 为 `project` 且问题属于项目整体（例如主题、主线、人物群像或分集间节奏）时，`episodeId`、`sceneId`、`blockId` 必须全部填写空字符串 `""`，不得编造分集标识。
 - 当问题定位到分集时，`episodeId` 必须填写输入中的真实分集标识；填写 `sceneId` 或 `blockId` 时，必须同时填写其所属的真实 `episodeId`，且 `blockId` 必须属于所填 `sceneId`。
 - 当 `scopeType` 为 `episode` 时，每个问题的 `episodeId` 必须等于输入的 `scopeId`。
+
+# 视听扩展字段约定（兼容缺省）
+
+- 分集摘要（`episodes[]` / `episode`）可填写 `openingHook`：一句可直接拍成第一镜的前 3 秒视觉或强冲突开场钩子。
+- 正文块（`blocks[]`）除既有字段外，可填写：
+  - `deliveryType`：仅允许 `normal`（开口对白，默认）、`os`（内心独白，下游闭口演微表情）、`vo`（画外音）、`phone`（电话/通话音）、`broadcast`（广播/电视音）。
+  - `emotionCue`：简短语气或微表情提示（如「压低声音、故作平静」），保持 `content` 为纯净可配音台词，严禁把 `（OS）` 或 `（冷笑）` 塞进 `content`。

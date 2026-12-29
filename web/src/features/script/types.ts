@@ -120,12 +120,22 @@ export type EpisodeSummary = {
     mainConflict: string;
     climax: string;
     endingHook: string;
+    openingHook?: string;
     targetDurationSeconds: number;
     completionStatus: "planning" | "draft" | "complete";
     sortOrder: number;
 };
 
-export type ScriptBlock = { id: string; blockType: "action" | "dialogue" | "narration" | "transition"; characterId?: string | null; content: string; origin?: "original" | "adapted" | null; sortOrder: number };
+export type ScriptBlock = {
+    id: string;
+    blockType: "action" | "dialogue" | "narration" | "transition";
+    characterId?: string | null;
+    content: string;
+    origin?: "original" | "adapted" | null;
+    deliveryType?: "normal" | "os" | "vo" | "phone" | "broadcast" | null;
+    emotionCue?: string | null;
+    sortOrder: number;
+};
 export type ScriptScene = {
     id: string;
     locationId?: string | null;
@@ -189,7 +199,7 @@ export type ScriptAiDraft = {
 };
 export type AnalysisIssue = { id: string; category: string; severity: "info" | "warning" | "important"; episodeId?: string; sceneId?: string; blockId?: string; title: string; reason: string; suggestion: string; sortOrder: number };
 export type AnalysisReport = { id: string; projectId: string; scopeType: "project" | "episode"; scopeId?: string; summary: string; model: string; chargedCredits: CreditAmount; tokenUsage?: TokenUsageSummary; sourceRevision: number; createdAt: string; issues: AnalysisIssue[] };
-export type ReadinessItem = { key: string; status: "ready" | "suggested" | "missing"; title: string; description: string; targetSection: string };
+export type ReadinessItem = { key: string; status: "ready" | "suggested" | "warning" | "missing"; title: string; description: string; targetSection: string };
 export type ProductionReadiness = { projectId: string; ready: boolean; items: ReadinessItem[] };
 
 export type ScriptWorkspaceSection = "overview" | "outline" | "characters" | "world" | "episodes" | "source" | "directImport" | "storyBible" | "adaptation" | "versions";

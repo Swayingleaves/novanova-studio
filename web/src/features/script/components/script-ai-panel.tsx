@@ -1230,10 +1230,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             message.warning(blockedReason);
             return;
         }
-        if (saveStatus !== "saved" && saveStatus !== "idle") {
-            message.warning(translate("script.saveScriptChangesBeforeUsingAi"));
-            return;
-        }
         const target = resolveTargetForAction(actionType, overrideTarget);
         if ((actionType === "episodeDraft" || !["storyDirections", "outline", "characters", "world", "episodePlan"].includes(actionType)) && !target.targetId) {
             message.warning(translate("script.selectAnEpisodeSceneOrTextBlockAsTheAi"));
@@ -1482,8 +1478,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
     /** 用户在对话框确认卡片中点击「确认执行」后，正式调用草稿生成并在对话流中展示进度与结果卡片。 */
     const runConfirmedDraftGeneration = async (confirmed: Extract<PendingChatConfirmation, { kind: "generateDraft" }>) => {
-        if (!["saved", "idle"].includes(useScriptStore.getState().saveStatus)) {
-            message.warning(translate("script.theScriptHasNewUnsavedChangesSaveBeforeConfirmingAgain"));
+        const savedOk = await useScriptStore.getState().ensureSaved();
+        if (!savedOk) {
+            message.warning(useScriptStore.getState().saveError || translate("script.theScriptHasNewUnsavedChangesSaveBeforeConfirmingAgain"));
             return;
         }
         const latestProject = useScriptStore.getState().project;
@@ -1749,8 +1746,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
     /** 将已生成草稿应用到正式剧本（供对话卡片「确认应用」与差异弹窗共用）。 */
     const applyDraftPayload = async (draft: ScriptAiDraft, draftData: Record<string, unknown>) => {
-        if (!["saved", "idle"].includes(useScriptStore.getState().saveStatus)) {
-            message.warning(translate("script.saveScriptChangesBeforeApplyingAnAiDraft"));
+        const savedOk = await useScriptStore.getState().ensureSaved();
+        if (!savedOk) {
+            message.warning(useScriptStore.getState().saveError || translate("script.saveScriptChangesBeforeApplyingAnAiDraft"));
             return;
         }
         const latestProject = useScriptStore.getState().project;
@@ -2038,7 +2036,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         }
 
         const stale = isScriptAiDraftStale(draft, project.revision);
-        const unsaved = !["saved", "idle"].includes(saveStatus);
         const isDirectionPicker = draft.actionType === "storyDirections";
         const busyOnOther = Boolean(applyingDraftId) && applyingDraftId !== draft.id;
         return (
@@ -2055,9 +2052,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 warning={
                     stale
                         ? translate("script.thisDraftIsBasedOnAnOlderRevisionAndCannot")
-                        : unsaved
-                            ? translate("script.saveScriptChangesBeforeApplyingAnAiDraft")
-                            : undefined
+                        : undefined
                 }
                 actions={
                     <>
@@ -2083,7 +2078,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                             type="primary"
                             icon={<Check className="size-3.5" />}
                             loading={applyingDraftId === draft.id}
-                            disabled={stale || unsaved || busyOnOther || Boolean(discardingId)}
+                            disabled={stale || busyOnOther || Boolean(discardingId)}
                             onClick={() => {
                                 if (isDirectionPicker) {
                                     setPreview(draft);
@@ -2734,7 +2729,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                         <Button
                             type="primary"
                             icon={<Check className="size-4" />}
-                            disabled={Boolean(preview && isScriptAiDraftStale(preview, project.revision)) || !["saved", "idle"].includes(saveStatus)}
+                            disabled={Boolean(preview && isScriptAiDraftStale(preview, project.revision))}
                             loading={runningDraft}
                             onClick={() => void applyDraft()}
                         >

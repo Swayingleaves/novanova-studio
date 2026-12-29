@@ -1,6 +1,7 @@
 "use client";
 
 import { readinessItemText } from "@/features/script/lib/script-localization";
+import { resolveReadinessNavigation } from "@/features/script/lib/readiness-navigation";
 
 import { translateMessage } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
@@ -14,6 +15,7 @@ import { useComicDramaStore } from "../stores/use-comic-drama-store";
 const getStatusConfig = (translate = translateMessage) => ({
     ready: { label: translate("comicDrama.available"), color: "success", icon: CheckCircle2, className: "text-emerald-500" },
     suggested: { label: translate("comicDrama.suggestedAdditions"), color: "warning", icon: CircleAlert, className: "text-amber-500" },
+    warning: { label: translate("comicDrama.suggestedAdditions"), color: "warning", icon: CircleAlert, className: "text-amber-500" },
     missing: { label: translate("comicDrama.missingItems_0b35b8"), color: "error", icon: XCircle, className: "text-rose-500" },
 });
 
@@ -28,11 +30,17 @@ export function StageReadiness() {
 
     const { readiness, scriptProjectId, scriptProject } = workspace;
     const readyCount = readiness.items.filter((item) => item.status === "ready").length;
-    const attentionCount = readiness.items.filter((item) => item.status === "suggested").length;
+    const attentionCount = readiness.items.filter((item) => item.status === "suggested" || item.status === "warning").length;
     const missingCount = readiness.items.filter((item) => item.status === "missing").length;
 
-    const openScript = () => {
-        router.push(`/script/${encodeURIComponent(scriptProjectId)}`);
+    const openScript = (targetSection?: string) => {
+        const base = `/script/${encodeURIComponent(scriptProjectId)}`;
+        if (!targetSection) {
+            router.push(base);
+            return;
+        }
+        const nav = resolveReadinessNavigation(targetSection);
+        router.push(nav.kind === "section" ? `${base}?section=${encodeURIComponent(nav.section)}` : `${base}?openDrafts=1`);
     };
 
     return (
@@ -44,7 +52,7 @@ export function StageReadiness() {
                         {translate("comicDrama.checkTheSharedScriptMainCharactersScenesAndEpisodeText")}</p>
                 </div>
                 <div className="flex items-center gap-2">
-                    <Button icon={<ExternalLink className="size-4" />} onClick={openScript}>
+                    <Button icon={<ExternalLink className="size-4" />} onClick={() => openScript()}>
                         {translate("comicDrama.openScriptWorkspace")}</Button>
                     <Button
                         type="primary"
@@ -69,7 +77,7 @@ export function StageReadiness() {
                     title={translate("comicDrama.countRequiredProductionItemsMissing", { value0: missingCount })}
                     description={translate("comicDrama.coreContentSuchAsEpisodeTextOrCharactersIsIncomplete")}
                     action={
-                        <Button size="small" type="primary" onClick={openScript}>
+                        <Button size="small" type="primary" onClick={() => openScript()}>
                             {translate("comicDrama.completeContent")}</Button>
                     }
                 />
@@ -122,7 +130,7 @@ export function StageReadiness() {
                                     size="small"
                                     type="link"
                                     icon={<ArrowRight className="size-3.5" />}
-                                    onClick={openScript}
+                                    onClick={() => openScript(item.targetSection)}
                                 >
                                     {translate("comicDrama.editScript")}</Button>
                             </div>

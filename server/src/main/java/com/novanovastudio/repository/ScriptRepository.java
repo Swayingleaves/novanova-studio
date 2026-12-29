@@ -29,7 +29,15 @@ public class ScriptRepository {
     /** 剧本项目数据库记录。 */
     public record ProjectRecord(String id, Long userId, ScriptDtos.ProjectOverview overview, String stage,
                                 int completionRate, long revision, OffsetDateTime productionStartedAt,
-                                OffsetDateTime createdAt, OffsetDateTime updatedAt, String coverUrl) {
+                                OffsetDateTime createdAt, OffsetDateTime updatedAt, String coverUrl,
+                                String templateKey) {
+        /** 兼容不含 templateKey 的既有 10 参数构造调用。 */
+        public ProjectRecord(String id, Long userId, ScriptDtos.ProjectOverview overview, String stage,
+                             int completionRate, long revision, OffsetDateTime productionStartedAt,
+                             OffsetDateTime createdAt, OffsetDateTime updatedAt, String coverUrl) {
+            this(id, userId, overview, stage, completionRate, revision, productionStartedAt, createdAt, updatedAt,
+                    coverUrl, "");
+        }
     }
 
     /** 场次与所属分集数据库记录。 */
@@ -149,10 +157,10 @@ public class ScriptRepository {
         return databaseClient.sql("""
                 INSERT INTO script_projects(id, user_id, title, content_type, genre, logline, synopsis,
                     target_duration_seconds, target_episode_count,
-                    narrative_style, theme, main_plot, main_conflict, ending_direction, cover_url)
+                    narrative_style, theme, main_plot, main_conflict, ending_direction, cover_url, template_key)
                 VALUES (:id, :userId, :title, :contentType, :genre, :logline, :synopsis,
                     :targetDurationSeconds, :targetEpisodeCount, :narrativeStyle,
-                    :theme, :mainPlot, :mainConflict, :endingDirection, :coverUrl)
+                    :theme, :mainPlot, :mainConflict, :endingDirection, :coverUrl, :templateKey)
                 """).bind("id", project.id()).bind("userId", project.userId()).bind("title", overview.title())
                 .bind("contentType", overview.contentType()).bind("genre", text(overview.genre()))
                 .bind("logline", text(overview.logline())).bind("synopsis", text(overview.synopsis()))
@@ -160,6 +168,7 @@ public class ScriptRepository {
                 .bind("narrativeStyle", text(overview.narrativeStyle())).bind("theme", text(overview.theme()))
                 .bind("mainPlot", text(overview.mainPlot())).bind("mainConflict", text(overview.mainConflict()))
                 .bind("endingDirection", text(overview.endingDirection())).bind("coverUrl", text(project.coverUrl()))
+                .bind("templateKey", text(project.templateKey()))
                 .fetch().rowsUpdated().then();
     }
 
@@ -715,6 +724,8 @@ public class ScriptRepository {
                 .bind("sceneId", sceneId).map((row, metadata) -> new ScriptDtos.ScriptBlock(
                         row.get("id", String.class), row.get("block_type", String.class), row.get("character_id", String.class),
                         row.get("content", String.class), value(row, "origin", String.class, "original"),
+                        value(row, "delivery_type", String.class, "normal"),
+                        value(row, "emotion_cue", String.class, ""),
                         value(row, "sort_order", Integer.class, 0))).all();
     }
 
@@ -754,16 +765,18 @@ public class ScriptRepository {
     private Mono<Long> saveEpisodeSummary(String projectId, ScriptDtos.EpisodeSummary episode) {
         return databaseClient.sql("""
                 INSERT INTO script_episodes(id,project_id,episode_number,title,summary,key_events,main_conflict,climax,ending_hook,
-                    target_duration_seconds,completion_status,sort_order)
+                    opening_hook,target_duration_seconds,completion_status,sort_order)
                 VALUES (:id,:projectId,:episodeNumber,:title,:summary,:keyEvents,:mainConflict,:climax,:endingHook,
-                    :targetDurationSeconds,:completionStatus,:sortOrder)
+                    :openingHook,:targetDurationSeconds,:completionStatus,:sortOrder)
                 ON CONFLICT (id) DO UPDATE SET episode_number=EXCLUDED.episode_number,title=EXCLUDED.title,summary=EXCLUDED.summary,
                     key_events=EXCLUDED.key_events,main_conflict=EXCLUDED.main_conflict,climax=EXCLUDED.climax,ending_hook=EXCLUDED.ending_hook,
-                    target_duration_seconds=EXCLUDED.target_duration_seconds,completion_status=EXCLUDED.completion_status,sort_order=EXCLUDED.sort_order
+                    opening_hook=EXCLUDED.opening_hook,target_duration_seconds=EXCLUDED.target_duration_seconds,
+                    completion_status=EXCLUDED.completion_status,sort_order=EXCLUDED.sort_order
                 WHERE script_episodes.project_id=EXCLUDED.project_id
                 """).bind("id", episode.id()).bind("projectId", projectId).bind("episodeNumber", episode.episodeNumber())
                 .bind("title", episode.title()).bind("summary", text(episode.summary())).bind("keyEvents", text(episode.keyEvents()))
                 .bind("mainConflict", text(episode.mainConflict())).bind("climax", text(episode.climax())).bind("endingHook", text(episode.endingHook()))
+                .bind("openingHook", text(episode.openingHook()))
                 .bind("targetDurationSeconds", episode.targetDurationSeconds()).bind("completionStatus", episode.completionStatus())
                 .bind("sortOrder", episode.sortOrder()).fetch().rowsUpdated();
     }
@@ -1101,15 +1114,18 @@ public class ScriptRepository {
      */
     private Mono<Long> saveBlock(String sceneId, ScriptDtos.ScriptBlock block) {
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
-                INSERT INTO script_blocks(id,scene_id,block_type,character_id,content,origin,sort_order)
-                VALUES (:id,:sceneId,:blockType,:characterId,:content,:origin,:sortOrder)
+                INSERT INTO script_blocks(id,scene_id,block_type,character_id,content,origin,delivery_type,emotion_cue,sort_order)
+                VALUES (:id,:sceneId,:blockType,:characterId,:content,:origin,:deliveryType,:emotionCue,:sortOrder)
                 ON CONFLICT (id) DO UPDATE SET block_type=EXCLUDED.block_type,character_id=EXCLUDED.character_id,
-                    content=EXCLUDED.content,origin=EXCLUDED.origin,sort_order=EXCLUDED.sort_order
+                    content=EXCLUDED.content,origin=EXCLUDED.origin,delivery_type=EXCLUDED.delivery_type,
+                    emotion_cue=EXCLUDED.emotion_cue,sort_order=EXCLUDED.sort_order
                 WHERE script_blocks.scene_id=EXCLUDED.scene_id
                 """).bind("id", block.id()).bind("sceneId", sceneId).bind("blockType", block.blockType());
         spec = R2dbcBindings.bindNullable(spec, "characterId", blankToNull(block.characterId()), String.class);
         return spec.bind("content", text(block.content()))
                 .bind("origin", "adapted".equals(block.origin()) ? "adapted" : "original")
+                .bind("deliveryType", ScriptDtos.ScriptBlock.normalizeDeliveryType(block.deliveryType()))
+                .bind("emotionCue", text(block.emotionCue()))
                 .bind("sortOrder", block.sortOrder()).fetch().rowsUpdated();
     }
 
@@ -1240,7 +1256,7 @@ public class ScriptRepository {
                 row.get("stage", String.class), value(row, "completion_rate", Integer.class, 0),
                 value(row, "revision", Long.class, 0L), row.get("production_started_at", OffsetDateTime.class),
                 row.get("created_at", OffsetDateTime.class), row.get("updated_at", OffsetDateTime.class),
-                text(row.get("cover_url", String.class)));
+                text(row.get("cover_url", String.class)), text(row.get("template_key", String.class)));
     }
 
     /**
@@ -1253,6 +1269,7 @@ public class ScriptRepository {
         return new ScriptDtos.EpisodeSummary(row.get("id", String.class), value(row, "episode_number", Integer.class, 1),
                 row.get("title", String.class), row.get("summary", String.class), row.get("key_events", String.class),
                 row.get("main_conflict", String.class), row.get("climax", String.class), row.get("ending_hook", String.class),
+                value(row, "opening_hook", String.class, ""),
                 value(row, "target_duration_seconds", Integer.class, 0), row.get("completion_status", String.class),
                 value(row, "sort_order", Integer.class, 0));
     }

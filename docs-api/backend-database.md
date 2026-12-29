@@ -251,6 +251,8 @@ V39 移除 `script_projects` 的 `selling_points` 和 `target_audience` 字段�
 
 V52 为 `script_blocks` 增加 `origin` 字段（`original` 原著事实 / `adapted` AI 改编创作）。此前提示词要求把「【改编创作】」写在正文 `content` 里，标记会随正文流入分集工作台与后续配音、成片链路，且实测半数以上正文块都被标注而失去区分度；改为结构化字段承载，迁移同时摘除了存量正文里的标记并把来源记为 `adapted`。
 
+企业版 V183 / 社区版 V184 新增剧本质量与漫剧桥接字段：`script_projects.template_key` 保存创建项目采用的剧本模板标识以透传结构段写作指引；`script_episodes.opening_hook` 保存本集前 3 秒视觉或冲突开场钩子；`script_blocks.delivery_type`（`normal|os|vo|phone|broadcast`）与 `script_blocks.emotion_cue` 将对白传递方式、表演情绪提示与纯台词文本解耦。
+
 V53 新增 `episode_bodies_pricing`（`model_config_id` 主键、`credits`、`revision`）：分集正文生成按文本模型配置「每生成一集的积分」。此前单价直接取模型自身的 `credit_cost`，管理员无法针对这一步单独定价。未配置的模型不参与报价。
 
 完成度固定为：故事概览 20%、大纲 20%、人物/世界观/地点 20%、已完成集数占目标集数比例 40%。阶段由正式内容自动推导为 `idea`、`outline`、`writing`、`completed` 或 `production`。
@@ -852,6 +854,8 @@ CREATE INDEX idx_api_logs_status_code ON api_logs (status_code);
 - 共享剧本当前修订号与 `base_script_revision` 一致，避免故事、分集、场次或正文变化后静默确认旧拆镜结果。
 
 最终状态更新仍在写入正式镜头的同一事务内再次通过数据库子查询校验两条修订线；并发变化会使确认更新行数为零并回滚已追加镜头，不会形成部分写入。
+
+企业版 V183 / 社区版 V184 为 `comic_drama_shot_drafts` 新增 `base_scope_digest`（拆分范围内剧本与视觉设定的 SHA-256 前 32 位内容指纹），用于替代全项目 `base_script_revision` / `base_project_revision` 锁，避免编辑其他分集误杀当前草稿；同时在 `comic_drama_assets` 上建立部分唯一索引 `uq_comic_drama_assets_source_entity`（限定 `source_entity_id IS NOT NULL AND asset_type IN ('character', 'scene')`），防止并发初始化重复预建同一角色/场景资产（道具允许多个道具共用来源实体）。
 
 ## 11、V35 分镜多轨时间轴
 

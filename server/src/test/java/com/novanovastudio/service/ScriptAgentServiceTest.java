@@ -280,8 +280,10 @@ class ScriptAgentServiceTest {
 
         assertEquals(526, serialized.getJSONArray("characters").size());
         assertEquals(261, serialized.getJSONArray("locations").size());
-        assertEquals(Set.of("id", "name"), serialized.getJSONArray("characters").getJSONObject(0).keySet());
-        assertEquals(Set.of("id", "name"), serialized.getJSONArray("locations").getJSONObject(0).keySet());
+        // 召回的核心角色（character-0）展开紧凑表演卡，未召回角色（character-50）保持精简 {id, name}，总上下文仍低于 120K。
+        assertTrue(serialized.getJSONArray("characters").getJSONObject(0).keySet().containsAll(Set.of("id", "name")));
+        assertEquals(Set.of("id", "name"), serialized.getJSONArray("characters").getJSONObject(50).keySet());
+        assertEquals(Set.of("id", "name"), serialized.getJSONArray("locations").getJSONObject(50).keySet());
         assertEquals("character-0", serialized.getJSONArray("characters").getJSONObject(0).getString("id"));
         assertEquals("location-0", serialized.getJSONArray("locations").getJSONObject(0).getString("id"));
         assertEquals("fact-character", serialized.getJSONArray("confirmedFacts").getJSONObject(0).getString("id"));
@@ -504,7 +506,7 @@ class ScriptAgentServiceTest {
         };
         String targetId = targetType + "-a";
         // 使用实际调用入口验证转换接线，模型由测试替身返回固定结构，不访问外部服务。
-        when(agentFactory.scriptAgent(null)).thenReturn(agent);
+        when(agentFactory.scriptRefinerAgent(any(), anyString(), anyString())).thenReturn(agent);
         when(agent.call(anyString(), eq(resultType), any(RuntimeContext.class))).thenReturn(Mono.just(message));
         when(message.hasStructuredData()).thenReturn(true);
         when(message.getStructuredData(any())).thenReturn(structured);

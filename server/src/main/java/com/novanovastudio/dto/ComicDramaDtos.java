@@ -100,9 +100,18 @@ public final class ComicDramaDtos {
 
     /** 镜头拆分草稿。 */
     public record ShotDraft(String id, String projectId, String scopeType, String scopeId,
-                            long baseProjectRevision, long baseScriptRevision, String instruction, String model,
+                            long baseProjectRevision, long baseScriptRevision, String baseScopeDigest,
+                            String instruction, String model,
                             JSONObject draftData, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits, String status,
                             OffsetDateTime createdAt, OffsetDateTime confirmedAt) {
+        /** 兼容不包含 baseScopeDigest 的既有 13 参数构造调用。 */
+        public ShotDraft(String id, String projectId, String scopeType, String scopeId,
+                         long baseProjectRevision, long baseScriptRevision, String instruction, String model,
+                         JSONObject draftData, BigDecimal chargedCredits, String status,
+                         OffsetDateTime createdAt, OffsetDateTime confirmedAt) {
+            this(id, projectId, scopeType, scopeId, baseProjectRevision, baseScriptRevision, "",
+                    instruction, model, draftData, chargedCredits, status, createdAt, confirmedAt);
+        }
     }
 
     /** 镜头提示词版本。 */
@@ -216,7 +225,13 @@ public final class ComicDramaDtos {
 
     /** 初始化漫剧项目请求。 */
     public record InitializeProjectRequest(@NotBlank @Size(max = 64) String scriptProjectId,
-                                           @Size(max = 32) String projectType) {
+                                           @Size(max = 32) String projectType,
+                                           @Size(max = 8000) String visualStyle,
+                                           @Pattern(regexp = "^$|9:16|16:9|1:1|3:4|4:3|2:3|3:2|21:9") String aspectRatio) {
+        /** 兼容既有 2 参数构造调用。 */
+        public InitializeProjectRequest(String scriptProjectId, String projectType) {
+            this(scriptProjectId, projectType, null, null);
+        }
     }
 
     /** 更新生产设置请求。 */

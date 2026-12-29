@@ -153,9 +153,79 @@ public class AgentScopeAgentFactory {
      * @return ReActAgent 剧本创作Agent
      */
     public ReActAgent scriptAgent(Model model) {
-        return build("script-agent", promptService.get(PromptTemplateType.AGENT_SCRIPT), model,
+        return scriptAgentWithExtra(model, "script-agent", "");
+    }
+
+    /**
+     * 创建剧本架构师 Agent（概览、大纲、世界观、分集规划、全书策略与取舍）。
+     *
+     * @param model Model 文本模型
+     * @param craftPrompt String 角色工艺提示词
+     * @param skillPrompt String 可选技能提示词
+     * @return ReActAgent 架构师 Agent
+     */
+    public ReActAgent scriptArchitectAgent(Model model, String craftPrompt, String skillPrompt) {
+        return scriptAgentWithExtra(model, "script-architect-agent", mergePromptSections(craftPrompt, skillPrompt));
+    }
+
+    /**
+     * 创建剧本人物设计师 Agent（人物与关系）。
+     *
+     * @param model Model 文本模型
+     * @param craftPrompt String 角色工艺提示词
+     * @param skillPrompt String 可选技能提示词
+     * @return ReActAgent 人物设计师 Agent
+     */
+    public ReActAgent scriptCharacterAgent(Model model, String craftPrompt, String skillPrompt) {
+        return scriptAgentWithExtra(model, "script-character-agent", mergePromptSections(craftPrompt, skillPrompt));
+    }
+
+    /**
+     * 创建剧本主笔编剧 Agent（单集与逐集正文）。
+     *
+     * @param model Model 文本模型
+     * @param craftPrompt String 角色工艺提示词
+     * @param skillPrompt String 可选技能提示词
+     * @return ReActAgent 主笔编剧 Agent
+     */
+    public ReActAgent scriptWriterAgent(Model model, String craftPrompt, String skillPrompt) {
+        return scriptAgentWithExtra(model, "script-writer-agent", mergePromptSections(craftPrompt, skillPrompt));
+    }
+
+    /**
+     * 创建剧本局部精修 Agent（14 项优化动作专属技法）。
+     *
+     * @param model Model 文本模型
+     * @param actionGuide String 当前动作精修技法
+     * @param skillPrompt String 可选技能提示词
+     * @return ReActAgent 精修 Agent
+     */
+    public ReActAgent scriptRefinerAgent(Model model, String actionGuide, String skillPrompt) {
+        return scriptAgentWithExtra(model, "script-refiner-agent", mergePromptSections(actionGuide, skillPrompt));
+    }
+
+    /** 以可配置的 agent-script.md 为底座叠加角色工艺与技能提示词，兼容管理员自定义文件。 */
+    private ReActAgent scriptAgentWithExtra(Model model, String agentName, String extraPrompt) {
+        String base = promptService.get(PromptTemplateType.AGENT_SCRIPT);
+        String combined = (extraPrompt == null || extraPrompt.isBlank()) ? base : base + "\n\n" + extraPrompt.trim();
+        return build(agentName, combined, model,
                 "若当前请求提供 generate_response 工具，必须通过该工具提交剧本结构化结果，并将结果对象放入 response 参数。"
                         + "未提供该工具时，按请求指定的原生结构化输出模式提交。不得调用其他工具、输出解释或额外文本。", false);
+    }
+
+    /** 合并可选提示词段落，跳过空白段。 */
+    private String mergePromptSections(String primary, String secondary) {
+        StringBuilder builder = new StringBuilder();
+        if (primary != null && !primary.isBlank()) {
+            builder.append(primary.trim());
+        }
+        if (secondary != null && !secondary.isBlank()) {
+            if (!builder.isEmpty()) {
+                builder.append("\n\n");
+            }
+            builder.append(secondary.trim());
+        }
+        return builder.toString();
     }
 
     /**
@@ -204,7 +274,7 @@ public class AgentScopeAgentFactory {
                 - locationName：仅 scene 填写地点名称，其余留空；
                 - speaker：仅 dialogue 填写说话人姓名（不包含括号情绪或OS/VO标记），其余留空。
                 分类规则：
-                1. 带角色名的 OS / VO / 画外音 / 电话台词（如「林知夏（OS）：……」）必须标为 dialogue，speaker 填「林知夏」，以便下游配音保留说话人；
+                1. 带角色名的 OS / VO / 画外音 / 电话台词（如「林知夏（OS）：……」）必须标为 dialogue，speaker 填「林知夏」，以便下游配音保留说话人（入库时会自动从括号修饰提取 deliveryType 与 emotionCue）；
                 2. 没有具体说话人的「旁白：……」「画外音：……」标为 narration，speaker 留空；
                 3. 「【本集结束】」「[本集完]」「剧名：…」「集数：…」「本集标题：…」「出场人物：…」等边界/元信息行标为 meta；
                 4. 同一角色连续跨行的对白可合并为一个 dialogue 片段，但不要跨越场次或说话人；

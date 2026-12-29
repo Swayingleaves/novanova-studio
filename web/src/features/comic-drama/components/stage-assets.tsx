@@ -71,7 +71,7 @@ const getVariantTypeLabels = (translate = translateMessage): Record<string, stri
 });
 
 /** 版本表单只维护可编辑字段，其余字段在提交时补齐；外观描述统一取资产描述，不在版本表单里单独编辑。 */
-type AssetVersionFormValues = Pick<ComicDramaAssetVersionInput, "id" | "versionName" | "variantType">;
+type AssetVersionFormValues = Pick<ComicDramaAssetVersionInput, "id" | "versionName" | "variantType" | "appearanceDescription">;
 
 /** 生成一个不会与历史版本冲突的版本标识。 */
 function newVersionId(): string {
@@ -325,12 +325,13 @@ export function StageAssets() {
         setAssetDrawerOpen(true);
     };
 
-    // 为新建版本准备一个全新的版本标识，避免重复保存时覆盖同一版本
-    const resetVersionForm = () => {
+    // 为新建版本准备一个全新的版本标识，并默认预填主资产基准描述
+    const resetVersionForm = (fallbackDescription = "") => {
         versionForm.setFieldsValue({
             id: newVersionId(),
             versionName: "",
             variantType: "costume",
+            appearanceDescription: fallbackDescription,
         });
     };
 
@@ -339,8 +340,19 @@ export function StageAssets() {
         setActiveAssetForVersions(asset);
         setEditingVersion(null);
         versionForm.resetFields();
-        resetVersionForm();
+        resetVersionForm(asset.description ?? "");
         setVersionDrawerOpen(true);
+    };
+
+    // Edit existing version description independently
+    const startEditVersion = (version: ComicDramaAssetVersion) => {
+        setEditingVersion(version);
+        versionForm.setFieldsValue({
+            id: version.id,
+            versionName: version.versionName,
+            variantType: version.variantType,
+            appearanceDescription: version.appearanceDescription || activeAssetForVersions?.description || "",
+        });
     };
 
     // Save version
@@ -348,21 +360,20 @@ export function StageAssets() {
         if (!activeAssetForVersions) return;
         try {
             const values = await versionForm.validateFields();
+            const desc = (values.appearanceDescription ?? "").trim();
             await saveAssetVersion({
                 ...values,
                 assetId: activeAssetForVersions.id,
-                // 版本描述统一取资产描述，表单不再单独维护，避免与页面展示值分叉
-                appearanceDescription: activeAssetForVersions.description ?? "",
-                // 表单未维护的字段必须补全，后端 AssetVersion 的 status 为必填
-                referenceMedia: [],
-                attributes: {},
-                status: "active",
-                revision: 0,
+                appearanceDescription: desc || activeAssetForVersions.description || "",
+                referenceMedia: editingVersion?.referenceMedia ?? [],
+                attributes: editingVersion?.attributes ?? {},
+                status: editingVersion?.status ?? "active",
+                revision: editingVersion ? editingVersion.revision : 0,
             });
             message.success(editingVersion ? translate("comicDrama.assetVersionUpdated") : translate("comicDrama.newVersionAdded"));
             setEditingVersion(null);
             versionForm.resetFields();
-            resetVersionForm();
+            resetVersionForm(activeAssetForVersions.description ?? "");
         } catch (error) {
             if (error instanceof Error) message.error(error.message);
         }
@@ -925,11 +936,31 @@ export function StageAssets() {
                                     label={translate("comicDrama.variantType")}
                                 >
                                     <Select
+                                        className="w-full!"
                                         options={Object.entries(getVariantTypeLabels(translate)).map(([value, label]) => ({ value, label }))}
                                     />
                                 </Form.Item>
-                                <Button type="primary" onClick={handleSaveVersion}>
-                                    {translate("comicDrama.saveVersion")}</Button>
+                                <Form.Item
+                                    name="appearanceDescription"
+                                    label={translate("comicDrama.appearanceDescriptionLabel")}
+                                >
+                                    <Input.TextArea
+                                        rows={3}
+                                        maxLength={12000}
+                                        placeholder={translate("comicDrama.appearanceDescriptionVersionPlaceholder")}
+                                    />
+                                </Form.Item>
+                                <Space>
+                                    <Button type="primary" onClick={handleSaveVersion}>
+                                        {translate("comicDrama.saveVersion")}</Button>
+                                    {editingVersion ? (
+                                        <Button onClick={() => {
+                                            setEditingVersion(null);
+                                            versionForm.resetFields();
+                                            resetVersionForm(activeAssetForVersions.description ?? "");
+                                        }}>{translate("comicDrama.cancel")}</Button>
+                                    ) : null}
+                                </Space>
                             </Form>
                         </div>
 
@@ -977,11 +1008,17 @@ export function StageAssets() {
                                                         </Tag>
                                                     </div>
                                                     <p className="mt-1 line-clamp-2 text-xs text-[var(--studio-muted)]">
-                                                        {activeAssetForVersions.description || translate("comicDrama.noVersionAppearanceDescription")}
+                                                        {version.appearanceDescription || activeAssetForVersions.description || translate("comicDrama.noVersionAppearanceDescription")}
                                                     </p>
                                                 </div>
                                             </div>
                                             <div className="flex shrink-0 items-center gap-2">
+                                                <Button
+                                                    size="small"
+                                                    onClick={() => startEditVersion(version)}
+                                                >
+                                                    编辑
+                                                </Button>
                                                 {versionImageSource ? (
                                                     <Button
                                                         size="small"

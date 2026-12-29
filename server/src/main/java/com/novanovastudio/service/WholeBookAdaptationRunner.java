@@ -543,8 +543,9 @@ public class WholeBookAdaptationRunner {
                 List<WholeBookAdaptationDtos.Slot> arcSlots = arcSlots(workflow.slots(), arcIndex);
                 List<JSONObject> assignments = WholeBookAdaptationPlanner.modelAssignments(
                         arcAssignmentOutputs(all, outputs, arcIndex),
-                        arcSlots);
-                String instruction = "为每一集填写核心事件、主要冲突、高潮与结尾悬念；"
+                        arcSlots,
+                        facts);
+                String instruction = "为每一集填写核心事件、开场前3秒钩子（openingHook）、主要冲突、高潮与结尾悬念；"
                         + "id 必须逐字复制 episodes[].id 的批内序号（如 ep1、ep2），不得使用真实标识或集号；"
                         + "不得增删分集，id 与 episodes 逐条对应。";
                 return scriptAgentService.callWholeBookUnit(job.userId(), unit.key(), job.modelValue(),
@@ -594,16 +595,33 @@ public class WholeBookAdaptationRunner {
                 input, WholeBookAdaptationDtos.Assignment.class, billingContext(job, operationId, unitAccumulator));
     }
 
-    /** 按全书单元的顺序（sequence）提取指定阶段的事件取舍输出，保证并发完成后输入顺序仍确定。 */
+    /** 按全书单元的顺序（sequence）提取指定阶段的事件取舍输出，并展开外层 {@code events} 数组。 */
     static List<JSONObject> arcAssignmentOutputs(List<WholeBookAdaptationRepository.Unit> all,
                                                   Map<String, JSONObject> outputs,
                                                   int arcIndex) {
         String prefix = "assignment:" + arcIndex + ":";
-        return all.stream()
-                .filter(candidate -> candidate.key().startsWith(prefix))
-                .map(candidate -> outputs.get(candidate.key()))
-                .filter(Objects::nonNull)
-                .toList();
+        List<JSONObject> flattened = new ArrayList<>();
+        for (WholeBookAdaptationRepository.Unit candidate : all) {
+            if (!candidate.key().startsWith(prefix)) {
+                continue;
+            }
+            JSONObject output = outputs.get(candidate.key());
+            if (output == null) {
+                continue;
+            }
+            com.alibaba.fastjson2.JSONArray events = output.getJSONArray("events");
+            if (events != null) {
+                for (int i = 0; i < events.size(); i++) {
+                    JSONObject item = events.getJSONObject(i);
+                    if (item != null) {
+                        flattened.add(item);
+                    }
+                }
+            } else {
+                flattened.add(output);
+            }
+        }
+        return flattened;
     }
 
     /** 按全书策略的来源顺序汇总素材摘要，供概览与大纲一次归纳全书。 */

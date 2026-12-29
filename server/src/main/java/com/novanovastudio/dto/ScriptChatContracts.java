@@ -101,14 +101,23 @@ public final class ScriptChatContracts {
             String age,
             String occupation,
             String personality,
+            String valuesDescription,
             String goal,
             String desire,
             String fear,
             String motivation,
             String appearanceDescription,
+            String habits,
             String speechStyle,
             String backgroundStory,
             String characterArc) {
+        /** 兼容不包含 valuesDescription 和 habits 的既有构造调用。 */
+        public CharacterPatch(String name, String roleType, String identity, String age, String occupation,
+                              String personality, String goal, String desire, String fear, String motivation,
+                              String appearanceDescription, String speechStyle, String backgroundStory, String characterArc) {
+            this(name, roleType, identity, age, occupation, personality, "", goal, desire, fear, motivation,
+                    appearanceDescription, "", speechStyle, backgroundStory, characterArc);
+        }
     }
 
     /** 世界观基础设定补丁。 */
