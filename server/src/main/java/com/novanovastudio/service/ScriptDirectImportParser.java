@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.novanovastudio.dto.ScriptDtos;
 import com.novanovastudio.dto.ScriptDirectImportDtos.AiTagSegment;
 import com.novanovastudio.dto.ScriptDirectImportDtos.BlockDraft;
 import com.novanovastudio.dto.ScriptDirectImportDtos.CharacterDraft;
@@ -1042,10 +1043,15 @@ public class ScriptDirectImportParser {
                 String token = part.trim();
                 if (token.matches("^[0-9]{1,3}岁$")) {
                     character.age = token;
-                } else if (StringUtils.hasText(token) && !token.equals("男") && !token.equals("女")) {
-                    character.identity = appendPipe(character.identity, token);
-                } else if (token.equals("男") || token.equals("女")) {
-                    character.identity = appendPipe(character.identity, token);
+                } else if (StringUtils.hasText(token)) {
+                    String parsedGender = ScriptDtos.Character.normalizeGender(token);
+                    if (StringUtils.hasText(parsedGender)) {
+                        if (!StringUtils.hasText(character.gender)) {
+                            character.gender = parsedGender;
+                        }
+                    } else {
+                        character.identity = appendPipe(character.identity, token);
+                    }
                 }
             }
         }
@@ -1344,6 +1350,7 @@ public class ScriptDirectImportParser {
     private static final class MutableCharacter {
         private final String id;
         private final String name;
+        private String gender = "";
         private String identity = "";
         private String age = "";
         private String occupation = "";
@@ -1360,6 +1367,7 @@ public class ScriptDirectImportParser {
 
         private static MutableCharacter from(CharacterDraft draft) {
             MutableCharacter item = new MutableCharacter(draft.id(), draft.name());
+            item.gender = ScriptDtos.Character.normalizeGender(draft.gender());
             item.identity = draft.identity() == null ? "" : draft.identity();
             item.age = draft.age() == null ? "" : draft.age();
             item.occupation = draft.occupation() == null ? "" : draft.occupation();
@@ -1372,7 +1380,7 @@ public class ScriptDirectImportParser {
         }
 
         private CharacterDraft toDraft() {
-            return new CharacterDraft(id, name, identity, age, occupation, roleType,
+            return new CharacterDraft(id, name, gender, identity, age, occupation, roleType,
                     personality, appearanceDescription, backgroundStory, speechStyle);
         }
     }

@@ -721,10 +721,10 @@ export function UnifiedStudioStage({
         });
         if (versionIds.length === 0) {
             message.info(filterType === "character"
-                ? "没有找到可生成的人物资产版本"
+                ? "没有找到可生成的人物资产"
                 : filterType === "scene"
-                    ? "没有找到可生成的场景资产版本"
-                    : "没有找到可生成的资产版本");
+                    ? "没有找到可生成的场景资产"
+                    : "没有找到可生成的资产");
             return null;
         }
         return { versionIds, types: versionIds.map((id) => typeByVersionId.get(id)!) };
@@ -737,7 +737,7 @@ export function UnifiedStudioStage({
             const resolved = await resolveAssetBatchTargets(shots, onlyMissing, filterType);
             if (resolved) setAssetBatch(resolved);
         } catch (error) {
-            message.error(error instanceof Error ? error.message : "加载资产版本失败");
+            message.error(error instanceof Error ? error.message : "加载资产失败");
         } finally {
             setLoadingAssetBatchId(null);
         }
@@ -1002,6 +1002,11 @@ export function UnifiedStudioStage({
     // 响应外部「合成成片 / 一键导出 / 5.成片」跳转请求
     useEffect(() => {
         if (!episodeExportRequest) return;
+        if (!videoExportEnabled) {
+            clearEpisodeExportRequest();
+            message.warning("当前系统未开启视频导出功能，请在「管理后台 → 系统配置」开启后再导出");
+            return;
+        }
         setViewMode("preview");
         setPreviewSubMode("merged");
         setPreviewPlaying(false);
@@ -1009,7 +1014,7 @@ export function UnifiedStudioStage({
             setMergedAutoStartNonce((n) => n + 1);
         }
         clearEpisodeExportRequest();
-    }, [episodeExportRequest, clearEpisodeExportRequest]);
+    }, [episodeExportRequest, videoExportEnabled, clearEpisodeExportRequest, message]);
 
     const openMergedPreview = (autoStart = false) => {
         setViewMode("preview");
@@ -1168,7 +1173,7 @@ export function UnifiedStudioStage({
                 try {
                     resolved = await resolveAssetBatchTargets(targetShots, true);
                 } catch (error) {
-                    message.error(error instanceof Error ? error.message : "加载资产版本失败");
+                    message.error(error instanceof Error ? error.message : "加载资产失败");
                     return false;
                 }
                 if (!resolved) return true;
@@ -1220,7 +1225,7 @@ export function UnifiedStudioStage({
                                 return {
                                     mediaId: item.id,
                                     targetId: item.targetId,
-                                    name: meta ? `${meta.assetName}-${meta.versionName}` : `资产图 #${idx + 1}`,
+                                    name: meta ? meta.assetName : `资产图 #${idx + 1}`,
                                 };
                             }),
                         },
@@ -1562,10 +1567,29 @@ export function UnifiedStudioStage({
         return (
             <div className="space-y-2">
                 {INLINE_ASSET_GROUPS.map((group) => {
-                    const groupIds = assetVersionIds.filter((versionId) => {
+                    const rawGroupIds = assetVersionIds.filter((versionId) => {
                         const meta = assetVersionMetaMap.get(versionId);
                         return meta ? meta.assetType === group.type : group.type === "character";
                     });
+                    // 存量多版本若同一资产绑了多个旧版本，按 assetId 去重并优先保留有图项，避免界面出现重复胶囊
+                    const dedupedByAsset = new Map<string, string>();
+                    const groupIds: string[] = [];
+                    for (const versionId of rawGroupIds) {
+                        const meta = assetVersionMetaMap.get(versionId);
+                        if (!meta) {
+                            groupIds.push(versionId);
+                            continue;
+                        }
+                        const existingId = dedupedByAsset.get(meta.assetId);
+                        if (!existingId) {
+                            dedupedByAsset.set(meta.assetId, versionId);
+                            groupIds.push(versionId);
+                        } else if (!assetImageByVersionId.has(existingId) && assetImageByVersionId.has(versionId)) {
+                            dedupedByAsset.set(meta.assetId, versionId);
+                            const idx = groupIds.indexOf(existingId);
+                            if (idx >= 0) groupIds[idx] = versionId;
+                        }
+                    }
                     if (!showAllGroups && groupIds.length === 0) return null;
                     const missingIds = groupIds.filter((id) => !assetImageByVersionId.has(id) && !generatingAssetVersionIds.has(id));
                     const loadingKey = `${shot.id}:${group.type}`;
@@ -2588,7 +2612,7 @@ export function UnifiedStudioStage({
                 versionIds={assetBatch?.versionIds || []}
                 assetTypes={assetBatch?.types || []}
                 versionNameMap={Object.fromEntries(
-                    Array.from(assetVersionMetaMap.entries()).map(([id, meta]) => [id, `${meta.assetName}-${meta.versionName}`]),
+                    Array.from(assetVersionMetaMap.entries()).map(([id, meta]) => [id, meta.assetName]),
                 )}
                 focusOnSubmit
                 onClose={() => setAssetBatch(null)}

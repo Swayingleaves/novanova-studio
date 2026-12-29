@@ -15,7 +15,7 @@
 输入：`sections`，每项包含唯一 `sectionKey`、`chapterTitle`、`text`。返回 `QuickExtraction`：
 
 - `sections` 与输入逐项对应，每项原样返回 `sectionKey`；`extraction` 内包含 `characters`、`locations`、`relationships`、`events` 四类结构。
-- `characters` / `locations`：`name`、`summary`（一句话身份或特征）、`mentions`（每个称呼至少一条 `{alias, quote}`，`alias` 必须出现在 `quote` 中）。
+- `characters` / `locations`：`name`、`summary`（一句话身份或特征；人物若原文明确提及性别或非人类性别特征，如年轻女性、中年男性、机械体无性别、偏女性化灵体，须在 `summary` 中显式写出，原文未交代时不臆测）、`mentions`（每个称呼至少一条 `{alias, quote}`，`alias` 必须出现在 `quote` 中）。
 - `relationships`：`source`、`target`（均为人物名称）、`relationType`（如父子、师徒、恋人、敌对）、`summary`、`quotes`。
 - `events`：`title`（10 字以内的动宾短语）、`summary`、`participants`（人物名称）、`location`（地点名称，可为空）、`storyTime`（故事内时间，没有则为空）、`storyTimeCertain`（原文明确给出时间时为 true）、`quotes`；只收录推动情节的关键动作或转折。
 - 不要遗漏任何输入片段；每片优先提取主角、关键地点、重要关系与推动情节的事件。

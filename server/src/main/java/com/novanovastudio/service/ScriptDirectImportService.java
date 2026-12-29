@@ -541,6 +541,7 @@ public class ScriptDirectImportService {
                 chars.add(c);
             } else {
                 chars.add(new CharacterDraft(c.id(), c.name(),
+                        preferFilled(c.gender(), e.gender()),
                         preferFilled(c.identity(), e.identity()),
                         preferFilled(c.age(), e.age()),
                         preferFilled(c.occupation(), e.occupation()),
@@ -611,6 +612,7 @@ public class ScriptDirectImportService {
                 }
                 String id = StringUtils.hasText(c.id()) ? c.id().trim() : UUID.randomUUID().toString();
                 charById.put(id, new CharacterDraft(id, truncate(c.name().trim(), 120),
+                        ScriptDtos.Character.normalizeGender(c.gender()),
                         safe(c.identity()), safe(c.age()), safe(c.occupation()), safe(c.roleType()),
                         safe(c.personality()), safe(c.appearanceDescription()), safe(c.backgroundStory()),
                         safe(c.speechStyle())));
@@ -723,6 +725,7 @@ public class ScriptDirectImportService {
             validCharIds.add(c.id());
             characters.add(new ScriptDtos.Character(
                     c.id(), truncate(c.name().trim(), 120),
+                    ScriptDtos.Character.normalizeGender(c.gender()),
                     truncate(safe(c.identity()), 4000), truncate(safe(c.age()), 40),
                     truncate(safe(c.occupation()), 120), truncate(safe(c.roleType()), 80),
                     truncate(safe(c.personality()), 8000), "", "", "", "", "",

@@ -7,8 +7,8 @@ import { translateMessage } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useState } from "react";
-import { App, Button, Card, Checkbox, Drawer, Empty, Form, Image, Input, Modal, Radio, Select, Skeleton, Space, Tabs, Tag, Tooltip } from "antd";
-import { Bot, Check, Copy, Download, ExternalLink, ImagePlus, Layers, Loader2, Plus, RefreshCw, Sparkles, Trash2, User, Video, X } from "lucide-react";
+import { App, Button, Card, Checkbox, Empty, Image, Input, Modal, Radio, Select, Skeleton, Space, Tabs, Tag, Tooltip } from "antd";
+import { Bot, Check, Copy, Download, ExternalLink, ImagePlus, Loader2, Plus, RefreshCw, Sparkles, Trash2, User, Video, X } from "lucide-react";
 import { saveAs } from "file-saver";
 
 import { ModelPicker } from "@/features/settings/components/model-picker";
@@ -37,6 +37,7 @@ import {
     sanitizeFileNameSegment,
     type DownloadableAssetImage,
 } from "../lib/asset-image-download";
+import { resolvePrimaryAssetVersion } from "../lib/asset-primary-version";
 import {
     loadAssetImageLastUsedSettings,
     readAssetImageLastUsedSettingsCache,
@@ -51,7 +52,6 @@ import type {
     ComicDramaAssetInput,
     ComicDramaAssetType,
     ComicDramaAssetVersion,
-    ComicDramaAssetVersionInput,
     ComicDramaMediaResult,
 } from "../types";
 
@@ -60,23 +60,6 @@ const getAssetTypeConfig = (translate = translateMessage): Record<ComicDramaAsse
     scene: { label: translate("comicDrama.scene"), color: "green" },
     prop: { label: translate("comicDrama.prop"), color: "purple" },
 });
-
-/** 资产版本变体类型文案。 */
-const getVariantTypeLabels = (translate = translateMessage): Record<string, string> => ({
-    default: translate("comicDrama.defaultBaseline"),
-    costume: translate("comicDrama.costumeChange"),
-    age: translate("comicDrama.agePeriod"),
-    weather: translate("comicDrama.lightingWeather"),
-    status: translate("comicDrama.damageTransformation"),
-});
-
-/** 版本表单只维护可编辑字段，其余字段在提交时补齐；外观描述统一取资产描述，不在版本表单里单独编辑。 */
-type AssetVersionFormValues = Pick<ComicDramaAssetVersionInput, "id" | "versionName" | "variantType" | "appearanceDescription">;
-
-/** 生成一个不会与历史版本冲突的版本标识。 */
-function newVersionId(): string {
-    return `ver_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-}
 
 /** 资产缩略图骨架屏：SkeletonNode 的 style 落在内层、styles.root 落在外层，两层都要给尺寸才能铺满父容器。 */
 function ThumbSkeleton() {
@@ -90,13 +73,10 @@ function resolveVersionImageUrl(version: ComicDramaAssetVersion, media: ComicDra
     return resolveAssetVersionImageSource(version, media)?.url || "";
 }
 
-/** 读取某个资产名下最新一张已完成生成或上传的图片地址。 */
+/** 读取某个资产主载体的图片地址（兼容存量多版本）。 */
 function resolveAssetImageUrl(versions: ComicDramaAssetVersion[], media: ComicDramaMediaResult[]): string {
-    for (const version of versions) {
-        const url = resolveVersionImageUrl(version, media);
-        if (url) return url;
-    }
-    return "";
+    const primary = resolvePrimaryAssetVersion(versions, media);
+    return primary ? resolveVersionImageUrl(primary, media) : "";
 }
 
 /** 资产图任务是否还在排队或生成中。 */
@@ -125,7 +105,7 @@ type ReferenceAssetImage = {
     url: string;
 };
 
-/** 按资产当前顺序收集各版本最新一张已完成图片。 */
+/** 按资产当前顺序收集每个资产的主展示图（每项资产仅一条，纯资产名）。 */
 function listReferenceAssetImages(
     assets: ComicDramaAsset[],
     versionsByAsset: Record<string, ComicDramaAssetVersion[]>,
@@ -133,21 +113,21 @@ function listReferenceAssetImages(
 ): ReferenceAssetImage[] {
     const images: ReferenceAssetImage[] = [];
     for (const asset of assets) {
-        for (const version of versionsByAsset[asset.id] || []) {
-            const url = resolveVersionImageUrl(version, media);
-            if (!url) continue;
-            images.push({
-                versionId: version.id,
-                name: `${asset.name} · ${version.versionName}`,
-                assetType: asset.assetType,
-                url,
-            });
-        }
+        const primary = resolvePrimaryAssetVersion(versionsByAsset[asset.id] || [], media);
+        if (!primary) continue;
+        const url = resolveVersionImageUrl(primary, media);
+        if (!url) continue;
+        images.push({
+            versionId: primary.id,
+            name: asset.name,
+            assetType: asset.assetType,
+            url,
+        });
     }
     return images;
 }
 
-/** 视觉资产与多版本管理阶段视图。 */
+/** 视觉资产库阶段视图（单一资产载体）。 */
 export function StageAssets() {
     const translate = useTranslation();
     const { message, modal } = App.useApp();
@@ -156,7 +136,6 @@ export function StageAssets() {
     const pendingImpactTargets = usePendingImpactTargets();
     const workspace = useComicDramaStore((state) => state.workspace);
     const saveAsset = useComicDramaStore((state) => state.saveAsset);
-    const saveAssetVersion = useComicDramaStore((state) => state.saveAssetVersion);
     const createGenerationTask = useComicDramaStore((state) => state.createGenerationTask);
     const recordMediaTrackerCard = useComicDramaStore((state) => state.recordMediaTrackerCard);
 
@@ -169,12 +148,6 @@ export function StageAssets() {
     const [createAssetType, setCreateAssetType] = useState<ComicDramaAssetType>("character");
     const [versionsReloadNonce, setVersionsReloadNonce] = useState(0);
     const [deleteTargets, setDeleteTargets] = useState<ComicDramaAsset[]>([]);
-
-    // Version management drawer
-    const [versionDrawerOpen, setVersionDrawerOpen] = useState(false);
-    const [activeAssetForVersions, setActiveAssetForVersions] = useState<ComicDramaAsset | null>(null);
-    const [editingVersion, setEditingVersion] = useState<ComicDramaAssetVersion | null>(null);
-    const [versionForm] = Form.useForm<AssetVersionFormValues>();
 
     // AI asset image generation modal
     const [genModalOpen, setGenModalOpen] = useState(false);
@@ -325,60 +298,6 @@ export function StageAssets() {
         setAssetDrawerOpen(true);
     };
 
-    // 为新建版本准备一个全新的版本标识，并默认预填主资产基准描述
-    const resetVersionForm = (fallbackDescription = "") => {
-        versionForm.setFieldsValue({
-            id: newVersionId(),
-            versionName: "",
-            variantType: "costume",
-            appearanceDescription: fallbackDescription,
-        });
-    };
-
-    // Open version management for asset
-    const openVersions = (asset: ComicDramaAsset) => {
-        setActiveAssetForVersions(asset);
-        setEditingVersion(null);
-        versionForm.resetFields();
-        resetVersionForm(asset.description ?? "");
-        setVersionDrawerOpen(true);
-    };
-
-    // Edit existing version description independently
-    const startEditVersion = (version: ComicDramaAssetVersion) => {
-        setEditingVersion(version);
-        versionForm.setFieldsValue({
-            id: version.id,
-            versionName: version.versionName,
-            variantType: version.variantType,
-            appearanceDescription: version.appearanceDescription || activeAssetForVersions?.description || "",
-        });
-    };
-
-    // Save version
-    const handleSaveVersion = async () => {
-        if (!activeAssetForVersions) return;
-        try {
-            const values = await versionForm.validateFields();
-            const desc = (values.appearanceDescription ?? "").trim();
-            await saveAssetVersion({
-                ...values,
-                assetId: activeAssetForVersions.id,
-                appearanceDescription: desc || activeAssetForVersions.description || "",
-                referenceMedia: editingVersion?.referenceMedia ?? [],
-                attributes: editingVersion?.attributes ?? {},
-                status: editingVersion?.status ?? "active",
-                revision: editingVersion ? editingVersion.revision : 0,
-            });
-            message.success(editingVersion ? translate("comicDrama.assetVersionUpdated") : translate("comicDrama.newVersionAdded"));
-            setEditingVersion(null);
-            versionForm.resetFields();
-            resetVersionForm(activeAssetForVersions.description ?? "");
-        } catch (error) {
-            if (error instanceof Error) message.error(error.message);
-        }
-    };
-
     useEffect(() => {
         void loadAssetImageLastUsedSettings().catch(() => undefined);
     }, []);
@@ -455,7 +374,7 @@ export function StageAssets() {
                     items: result.mediaResults.map((item) => ({
                         mediaId: item.id,
                         targetId: item.targetId,
-                        name: targetAsset ? `${targetAsset.name}-${targetVersion.versionName}` : targetVersion.versionName,
+                        name: targetAsset ? targetAsset.name : "视觉资产",
                     })),
                 },
                 { focus: false },
@@ -469,17 +388,34 @@ export function StageAssets() {
         }
     };
 
-    const activeVersions = activeAssetForVersions ? versionsByAsset[activeAssetForVersions.id] || [] : [];
-
-    // 从资产卡片直接为该资产最新版本生成资产图
-    const handleCardImageGen = (asset: ComicDramaAsset) => {
-        const latestVersion = versionsByAsset[asset.id]?.[0];
-        if (!latestVersion) {
-            message.warning(translate("comicDrama.thisAssetHasNoVersionsSaveOneFirst"));
-            openVersions(asset);
+    // 从资产卡片直接为该资产主载体生成资产图；老数据若无载体则静默初始化
+    const handleCardImageGen = async (asset: ComicDramaAsset) => {
+        let primary = resolvePrimaryAssetVersion(versionsByAsset[asset.id] || [], mediaList);
+        if (!primary) {
+            try {
+                await saveAsset({
+                    id: asset.id,
+                    assetType: asset.assetType,
+                    sourceEntityId: asset.sourceEntityId ?? null,
+                    name: asset.name,
+                    description: asset.description || "",
+                    voicePreference: asset.voicePreference || {},
+                    usageStatus: asset.usageStatus || "active",
+                    revision: asset.revision,
+                });
+                const refreshed = await listComicDramaAssetVersions(workspace.projectId, asset.id);
+                setVersionsByAsset((prev) => ({ ...prev, [asset.id]: refreshed }));
+                primary = resolvePrimaryAssetVersion(refreshed, mediaList);
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "初始化视觉资产失败");
+                return;
+            }
+        }
+        if (!primary) {
+            message.error("初始化视觉资产失败，请稍后重试");
             return;
         }
-        openAssetImageGen(asset, latestVersion);
+        openAssetImageGen(asset, primary);
     };
 
     // 同步底层生成任务状态，让缩略图及时反映最新结果
@@ -500,14 +436,14 @@ export function StageAssets() {
     const filteredDownloadableImages = collectDownloadableAssetImages(filteredAssets, versionsByAsset, mediaList);
     const batchDownloadTargets = selectedAssetIds.length > 0 ? selectedDownloadableImages : filteredDownloadableImages;
 
-    /** 下载单个资产版本的图片（优先使用存储键走后端代理并遵循全局水印设置）。 */
+    /** 下载单个资产的主图片（优先使用存储键走后端代理并遵循全局水印设置）。 */
     const handleDownloadAssetImage = async (entry: DownloadableAssetImage) => {
         if (downloadingVersionIds.includes(entry.version.id)) return;
         setDownloadingVersionIds((current) => [...current, entry.version.id]);
         try {
             const fileName = buildAssetImageFileName(
                 entry.asset.name,
-                entry.version.versionName,
+                undefined,
                 entry.source.mimeType,
                 entry.source.url,
             );
@@ -559,7 +495,7 @@ export function StageAssets() {
                     );
                     const fileName = buildAssetImageFileName(
                         entry.asset.name,
-                        entry.version.versionName,
+                        undefined,
                         data.type || entry.source.mimeType,
                         entry.source.url,
                     );
@@ -590,16 +526,15 @@ export function StageAssets() {
             setBatchDownloading(false);
         }
     };
-    // 批量生成统一以各资产的最新版本为目标；没有版本的资产会被跳过
-    const latestVersions = selectedAssets
-        .map((asset) => versionsByAsset[asset.id]?.[0])
+    // 批量生成统一以各资产的主载体为目标（兼容存量多版本）
+    const primaryVersions = selectedAssets
+        .map((asset) => resolvePrimaryAssetVersion(versionsByAsset[asset.id] || [], mediaList))
         .filter((version): version is ComicDramaAssetVersion => Boolean(version));
     // 正在生成中的资产不能再提交，否则会重复建任务与重复扣费
-    const batchTargetVersionIds = latestVersions
+    const batchTargetVersionIds = primaryVersions
         .filter((version) => !versionHasRunningImage(version.id, mediaList))
         .map((version) => version.id);
-    const busyAssetCount = latestVersions.length - batchTargetVersionIds.length;
-    const skippedAssetCount = selectedAssets.length - latestVersions.length;
+    const busyAssetCount = primaryVersions.length - batchTargetVersionIds.length;
 
     const toggleAssetSelection = (assetId: string, checked: boolean) => {
         setSelectedAssetIds((current) => (checked ? [...current, assetId] : current.filter((id) => id !== assetId)));
@@ -854,38 +789,31 @@ export function StageAssets() {
                                     )}
                                 </div>
 
-                                <div className="mt-4 flex flex-col gap-2 border-t border-[var(--studio-line)] pt-3">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <Button
-                                            size="small"
-                                            icon={<Layers className="size-3.5" />}
-                                            onClick={() => openVersions(asset)}
-                                        >{translate("comicDrama.versionsCount_f46fd3", { value0: versions.length > 0 ? `(${versions.length})` : "" })}</Button>
-                                        <div className="flex items-center gap-1.5">
-                                            <Button size="small" onClick={() => openEditAsset(asset)}>
-                                                {translate("comicDrama.edit")}</Button>
-                                            <Tooltip title="删除资产">
-                                                <Button
-                                                    size="small"
-                                                    danger
-                                                    type="text"
-                                                    icon={<Trash2 className="size-3.5" />}
-                                                    aria-label={`删除 ${asset.name}`}
-                                                    onClick={() => setDeleteTargets([asset])}
-                                                />
-                                            </Tooltip>
-                                        </div>
-                                    </div>
+                                <div className="mt-4 flex items-center gap-2 border-t border-[var(--studio-line)] pt-3">
                                     <Button
                                         size="small"
                                         type="primary"
                                         ghost
-                                        className="w-full!"
+                                        className="flex-1"
                                         icon={<Sparkles className="size-3.5" />}
                                         loading={imageGenerating}
-                                        onClick={() => handleCardImageGen(asset)}
+                                        onClick={() => void handleCardImageGen(asset)}
                                     >
-                                        {translate("comicDrama.generateAssetImage")}</Button>
+                                        {translate("comicDrama.generateAssetImage")}
+                                    </Button>
+                                    <Button size="small" onClick={() => openEditAsset(asset)}>
+                                        {translate("comicDrama.edit")}
+                                    </Button>
+                                    <Tooltip title={translate("comicDrama.deleteAsset")}>
+                                        <Button
+                                            size="small"
+                                            danger
+                                            type="text"
+                                            icon={<Trash2 className="size-3.5" />}
+                                            aria-label={translate("comicDrama.deleteAssetAria", { value0: asset.name })}
+                                            onClick={() => setDeleteTargets([asset])}
+                                        />
+                                    </Tooltip>
                                 </div>
                             </div>
                         );
@@ -902,155 +830,6 @@ export function StageAssets() {
                 onSaved={() => setVersionsReloadNonce((value) => value + 1)}
             />
 
-            {/* Version Management Drawer */}
-            <Drawer
-                title={
-                    activeAssetForVersions
-                        ? translate("comicDrama.manageVersionsCount", { value0: activeAssetForVersions.name })
-                        : translate("comicDrama.visualAssetVersions")
-                }
-                open={versionDrawerOpen}
-                onClose={() => setVersionDrawerOpen(false)}
-                size="large"
-            >
-                {activeAssetForVersions && (
-                    <div className="flex flex-col gap-6">
-                        <div className="rounded-xl border border-[var(--studio-line)] bg-[var(--studio-panel-solid)] p-4">
-                            <h4 className="text-sm font-semibold text-[var(--studio-ink)]">
-                                {translate("comicDrama.addAppearanceStateVersion")}</h4>
-                            <p className="mt-1 text-xs text-[var(--studio-muted)]">
-                                {translate("comicDrama.addVersionsSuchAsEverydayClothesOrBattleDamageFor")}</p>
-                            <Form form={versionForm} layout="vertical" className="mt-4">
-                                <Form.Item name="id" hidden>
-                                    <Input />
-                                </Form.Item>
-                                <Form.Item
-                                    name="versionName"
-                                    label={translate("comicDrama.versionName")}
-                                    rules={[{ required: true, message: translate("comicDrama.enterAVersionName") }]}
-                                >
-                                    <Input placeholder={translate("comicDrama.forExampleFirstAppearanceRainDamagedOutfit")} />
-                                </Form.Item>
-                                <Form.Item
-                                    name="variantType"
-                                    label={translate("comicDrama.variantType")}
-                                >
-                                    <Select
-                                        className="w-full!"
-                                        options={Object.entries(getVariantTypeLabels(translate)).map(([value, label]) => ({ value, label }))}
-                                    />
-                                </Form.Item>
-                                <Form.Item
-                                    name="appearanceDescription"
-                                    label={translate("comicDrama.appearanceDescriptionLabel")}
-                                >
-                                    <Input.TextArea
-                                        rows={3}
-                                        maxLength={12000}
-                                        placeholder={translate("comicDrama.appearanceDescriptionVersionPlaceholder")}
-                                    />
-                                </Form.Item>
-                                <Space>
-                                    <Button type="primary" onClick={handleSaveVersion}>
-                                        {translate("comicDrama.saveVersion")}</Button>
-                                    {editingVersion ? (
-                                        <Button onClick={() => {
-                                            setEditingVersion(null);
-                                            versionForm.resetFields();
-                                            resetVersionForm(activeAssetForVersions.description ?? "");
-                                        }}>{translate("comicDrama.cancel")}</Button>
-                                    ) : null}
-                                </Space>
-                            </Form>
-                        </div>
-
-                        {/* Existing Version List */}
-                        <div className="flex flex-col gap-3">
-                            <h4 className="text-sm font-semibold text-[var(--studio-ink)]">{translate("comicDrama.existingVersionsCount_7853c4", { value0: activeVersions.length })}</h4>
-                            {activeVersions.length === 0 ? (
-                                <Empty
-                                    image={Empty.PRESENTED_IMAGE_SIMPLE}
-                                    description={translate("comicDrama.thisAssetHasNoVersionsSaveOneAboveFirst")}
-                                />
-                            ) : (
-                                activeVersions.map((version) => {
-                                    const versionImageSource = resolveAssetVersionImageSource(version, mediaList);
-                                    const versionImageUrl = versionImageSource?.url || "";
-                                    const versionGenerating = versionHasRunningImage(version.id, mediaList);
-                                    const versionDownloading = downloadingVersionIds.includes(version.id);
-
-                                    return (
-                                        <div
-                                            key={version.id}
-                                            className="flex items-start justify-between gap-3 rounded-lg border border-[var(--studio-line)] p-3"
-                                        >
-                                            <div className="flex min-w-0 gap-3">
-                                                {versionImageUrl ? (
-                                                    <Image
-                                                        src={versionImageUrl}
-                                                        alt={version.versionName}
-                                                        className="size-16 rounded-md object-cover"
-                                                        classNames={{ root: "shrink-0" }}
-                                                        placeholder={<ThumbSkeleton />}
-                                                    />
-                                                ) : (
-                                                    <div className="flex size-16 shrink-0 items-center justify-center rounded-md border border-dashed border-[var(--studio-line)] text-[var(--studio-faint)]">
-                                                        <ImagePlus className="size-5" />
-                                                    </div>
-                                                )}
-                                                <div className="min-w-0">
-                                                    <div className="flex items-center gap-2">
-                                                        <span className="font-medium text-[var(--studio-ink)]">
-                                                            {version.versionName}
-                                                        </span>
-                                                        <Tag>
-                                                            {getVariantTypeLabels(translate)[version.variantType] || version.variantType}
-                                                        </Tag>
-                                                    </div>
-                                                    <p className="mt-1 line-clamp-2 text-xs text-[var(--studio-muted)]">
-                                                        {version.appearanceDescription || activeAssetForVersions.description || translate("comicDrama.noVersionAppearanceDescription")}
-                                                    </p>
-                                                </div>
-                                            </div>
-                                            <div className="flex shrink-0 items-center gap-2">
-                                                <Button
-                                                    size="small"
-                                                    onClick={() => startEditVersion(version)}
-                                                >
-                                                    编辑
-                                                </Button>
-                                                {versionImageSource ? (
-                                                    <Button
-                                                        size="small"
-                                                        icon={<Download className="size-3.5" />}
-                                                        loading={versionDownloading}
-                                                        onClick={() => void handleDownloadAssetImage({
-                                                            asset: activeAssetForVersions,
-                                                            version,
-                                                            source: versionImageSource,
-                                                        })}
-                                                    >
-                                                        下载
-                                                    </Button>
-                                                ) : null}
-                                                <Button
-                                                    size="small"
-                                                    type="primary"
-                                                    icon={<Sparkles className="size-3.5" />}
-                                                    loading={versionGenerating}
-                                                    onClick={() => openAssetImageGen(activeAssetForVersions, version)}
-                                                >
-                                                    {translate("comicDrama.generateAssetImageWithAi")}</Button>
-                                            </div>
-                                        </div>
-                                    );
-                                })
-                            )}
-                        </div>
-                    </div>
-                )}
-            </Drawer>
-
             {/* AI Image Generation Modal */}
             <Modal
                 title={translate("comicDrama.aiAssetImageGeneration")}
@@ -1061,15 +840,16 @@ export function StageAssets() {
                 }}
                 footer={null}
                 width={600}
+                mask={{ closable: true }}
             >
                 {targetAsset && targetVersion && (
                     <div className="flex flex-col gap-4 py-2">
                         <div className="rounded-lg bg-[var(--studio-panel-solid)] p-3 text-xs text-[var(--studio-muted)]">
-                            {translate("comicDrama.assets")}<span className="font-semibold text-[var(--studio-ink)]">{targetAsset.name}</span> {translate("comicDrama.version")}<span className="font-semibold text-[var(--studio-ink)]">{targetVersion.versionName}</span>
+                            {translate("comicDrama.assets")}<span className="font-semibold text-[var(--studio-ink)]">{targetAsset.name}</span>
                         </div>
 
                         <div>
-                            <label className="text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.generationModel")}</label>
+                            <label className="block text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.generationModel")}</label>
                             <div className="mt-1">
                                 <ModelPicker
                                     config={config}
@@ -1094,7 +874,7 @@ export function StageAssets() {
                             <div>
                                 <label className="block text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.imageQuality")}</label>
                                 <Select
-                                    className="mt-1 w-full"
+                                    className="mt-1 w-full!"
                                     value={genQuality}
                                     onChange={(val) => {
                                         setGenQuality(val);
@@ -1110,7 +890,7 @@ export function StageAssets() {
                             <div>
                                 <label className="block text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.resolution")}</label>
                                 <Select
-                                    className="mt-1 w-full"
+                                    className="mt-1 w-full!"
                                     value={genResolution}
                                     onChange={(val) => {
                                         setGenResolution(val);
@@ -1122,7 +902,7 @@ export function StageAssets() {
                             <div>
                                 <label className="block text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.aspectRatio")}</label>
                                 <Select
-                                    className="mt-1 w-full"
+                                    className="mt-1 w-full!"
                                     value={genSize}
                                     onChange={(val) => {
                                         setGenSize(val);
@@ -1193,7 +973,7 @@ export function StageAssets() {
                         <div className="mt-2 flex items-center justify-between border-t border-[var(--studio-line)] pt-3">
                             <div className="text-xs text-[var(--studio-muted)]">
                                 {estimatedCredits !== null ? (
-                                    <span>{translate("comicDrama.estimatedCost_4225d2")}<strong className="text-amber-500">{estimatedCredits}</strong> {translate("comicDrama.credits")}</span>
+                                    <span>{translate("comicDrama.estimatedCost_4225d2")}<strong className="text-[var(--studio-warning)]">{estimatedCredits}</strong> {translate("comicDrama.credits")}</span>
                                 ) : null}
                             </div>
                             <Space>
@@ -1219,6 +999,7 @@ export function StageAssets() {
                 open={referencePickerOpen}
                 onCancel={() => setReferencePickerOpen(false)}
                 width={720}
+                mask={{ closable: true }}
                 footer={(
                     <div className="flex items-center justify-between">
                         <span className="text-xs text-[var(--studio-muted)]">{translate("comicDrama.selectedReferenceCount", { value0: referencePickerIds.length })}</span>
@@ -1256,13 +1037,13 @@ export function StageAssets() {
                                     <button
                                         key={image.versionId}
                                         type="button"
-                                        className={`overflow-hidden rounded-lg border bg-[var(--studio-panel-solid)] text-left ${selected ? "border-[var(--studio-ink)]" : "border-[var(--studio-line)]"}`}
+                                        className={`overflow-hidden rounded-lg border bg-[var(--studio-panel-solid)] text-left ${selected ? "border-[var(--studio-action)] ring-2 ring-[var(--studio-action)]/40" : "border-[var(--studio-line)]"}`}
                                         onClick={() => toggleReferencePicker(image.versionId)}
                                     >
                                         <span className="relative block aspect-square">
                                             <img src={image.url} alt="" className="size-full object-cover" />
                                             {selected ? (
-                                                <span className="absolute right-1.5 top-1.5 flex size-5 items-center justify-center rounded-full bg-[var(--studio-ink)] text-[var(--studio-panel-solid)]">
+                                                <span className="absolute right-1.5 top-1.5 flex size-5 items-center justify-center rounded-full bg-[var(--studio-action)] text-[var(--studio-action-foreground)]">
                                                     <Check className="size-3" />
                                                 </span>
                                             ) : null}
@@ -1285,14 +1066,13 @@ export function StageAssets() {
                 assetTypes={quickBatchType ? batchTargetVersionIds.map(() => quickBatchType) : selectedAssets.map((asset) => asset.assetType)}
                 versionNameMap={Object.fromEntries(
                     assets.flatMap((asset) =>
-                        (versionsByAsset[asset.id] || []).map((version) => [version.id, `${asset.name}-${version.versionName}`]),
+                        (versionsByAsset[asset.id] || []).map((version) => [version.id, asset.name]),
                     ),
                 )}
                 focusOnSubmit={false}
                 notice={(
                     <>
-                        {skippedAssetCount > 0 ? <span className="text-amber-500">{translate("comicDrama.batchAssetsSkipped", { value0: skippedAssetCount })}</span> : null}
-                        {busyAssetCount > 0 ? <span className="text-amber-500">{translate("comicDrama.batchAssetsGeneratingSkipped", { value0: busyAssetCount })}</span> : null}
+                        {busyAssetCount > 0 ? <span className="text-[var(--studio-warning)]">{translate("comicDrama.batchAssetsGeneratingSkipped", { value0: busyAssetCount })}</span> : null}
                     </>
                 )}
                 onClose={() => { setBatchModalOpen(false); setQuickBatchType(null); }}
@@ -1306,10 +1086,6 @@ export function StageAssets() {
                 onDeleted={(deletedIds) => {
                     const deletedSet = new Set(deletedIds);
                     setSelectedAssetIds((prev) => prev.filter((id) => !deletedSet.has(id)));
-                    if (activeAssetForVersions && deletedSet.has(activeAssetForVersions.id)) {
-                        setVersionDrawerOpen(false);
-                        setActiveAssetForVersions(null);
-                    }
                     setVersionsReloadNonce((value) => value + 1);
                 }}
             />

@@ -462,7 +462,9 @@ public class ScriptRepository {
         return databaseClient.sql("""
                 SELECT * FROM script_characters WHERE project_id=:projectId ORDER BY sort_order, id
                 """).bind("projectId", projectId).map((row, metadata) -> new ScriptDtos.Character(
-                row.get("id", String.class), row.get("name", String.class), row.get("identity", String.class),
+                row.get("id", String.class), row.get("name", String.class),
+                text(row.get("gender", String.class)),
+                row.get("identity", String.class),
                 row.get("age", String.class), row.get("occupation", String.class), row.get("role_type", String.class),
                 row.get("personality", String.class), row.get("values_description", String.class), row.get("goal", String.class),
                 row.get("desire", String.class), row.get("fear", String.class), row.get("motivation", String.class),
@@ -988,13 +990,13 @@ public class ScriptRepository {
      */
     private Mono<Long> insertCharacter(String projectId, ScriptDtos.Character character) {
         return databaseClient.sql("""
-                INSERT INTO script_characters(id,project_id,name,identity,age,occupation,role_type,personality,values_description,
+                INSERT INTO script_characters(id,project_id,name,gender,identity,age,occupation,role_type,personality,values_description,
                     goal,desire,fear,motivation,appearance_description,habits,speech_style,background_story,character_arc,
                     sort_order)
-                VALUES (:id,:projectId,:name,:identity,:age,:occupation,:roleType,:personality,:valuesDescription,
+                VALUES (:id,:projectId,:name,:gender,:identity,:age,:occupation,:roleType,:personality,:valuesDescription,
                     :goal,:desire,:fear,:motivation,:appearanceDescription,:habits,:speechStyle,:backgroundStory,:characterArc,
                     :sortOrder)
-                ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name,identity=EXCLUDED.identity,age=EXCLUDED.age,
+                ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name,gender=EXCLUDED.gender,identity=EXCLUDED.identity,age=EXCLUDED.age,
                     occupation=EXCLUDED.occupation,role_type=EXCLUDED.role_type,personality=EXCLUDED.personality,
                     values_description=EXCLUDED.values_description,goal=EXCLUDED.goal,desire=EXCLUDED.desire,fear=EXCLUDED.fear,
                     motivation=EXCLUDED.motivation,appearance_description=EXCLUDED.appearance_description,habits=EXCLUDED.habits,
@@ -1002,6 +1004,7 @@ public class ScriptRepository {
                     sort_order=EXCLUDED.sort_order
                 WHERE script_characters.project_id=EXCLUDED.project_id
                 """).bind("id", character.id()).bind("projectId", projectId).bind("name", character.name())
+                .bind("gender", ScriptDtos.Character.normalizeGender(character.gender()))
                 .bind("identity", text(character.identity())).bind("age", text(character.age())).bind("occupation", text(character.occupation()))
                 .bind("roleType", text(character.roleType())).bind("personality", text(character.personality()))
                 .bind("valuesDescription", text(character.valuesDescription())).bind("goal", text(character.goal()))

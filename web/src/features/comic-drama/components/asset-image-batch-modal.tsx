@@ -36,7 +36,7 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, versionName
     /** 要生成的资产版本，调用方已剔除生成中的版本。 */
     versionIds: string[];
     assetTypes: ComicDramaAssetType[];
-    /** 目标版本ID -> 可读资产名称（如「陈钥-初始版本」），用于对话框实时追踪卡片。 */
+    /** 目标载体ID -> 可读资产名称（如「陈钥」），用于对话框实时追踪卡片。 */
     versionNameMap?: Record<string, string>;
     /** 提交后是否自动展开并聚焦右侧 Nana助手，默认 true；抽屉内发起时可传 false。 */
     focusOnSubmit?: boolean;
@@ -196,7 +196,7 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, versionName
     const resolutionOptions = availableImageResolutions(config.modelCosts, model);
 
     return (
-        <Modal title={modalTitle} open={open} onCancel={onClose} footer={null} width={600}>
+        <Modal title={modalTitle} open={open} onCancel={onClose} footer={null} width={600} mask={{ closable: true }}>
             <div className="flex flex-col gap-4 py-2">
                 <div className="rounded-lg bg-[var(--studio-panel-solid)] p-3 text-xs leading-5 text-[var(--studio-muted)]">
                     {translate("comicDrama.batchAssetTargets", { value0: versionIds.length })}
@@ -227,7 +227,7 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, versionName
                     <div>
                         <label className="block text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.imageQuality")}</label>
                         <Select
-                            className="mt-1 w-full"
+                            className="mt-1 w-full!"
                             value={quality}
                             onChange={(val) => {
                                 setQuality(val);
@@ -243,7 +243,7 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, versionName
                     <div>
                         <label className="block text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.resolution")}</label>
                         <Select
-                            className="mt-1 w-full"
+                            className="mt-1 w-full!"
                             value={resolution}
                             onChange={(val) => {
                                 setResolution(val);
@@ -255,7 +255,7 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, versionName
                     <div>
                         <label className="block text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.aspectRatio")}</label>
                         <Select
-                            className="mt-1 w-full"
+                            className="mt-1 w-full!"
                             value={size}
                             onChange={(val) => {
                                 setSize(val);
@@ -275,7 +275,7 @@ export function AssetImageBatchModal({ open, versionIds, assetTypes, versionName
                 <div className="mt-2 flex items-center justify-between border-t border-[var(--studio-line)] pt-3">
                     <div className="text-xs text-[var(--studio-muted)]">
                         {estimating ? "…" : credits !== null ? (
-                            <span>{translate("comicDrama.estimatedCost_4225d2")}<strong className="text-amber-500">{credits}</strong> {translate("comicDrama.credits")}</span>
+                            <span>{translate("comicDrama.estimatedCost_4225d2")}<strong className="text-[var(--studio-warning)]">{credits}</strong> {translate("comicDrama.credits")}</span>
                         ) : null}
                     </div>
                     <Space>

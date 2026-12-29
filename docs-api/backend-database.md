@@ -253,6 +253,8 @@ V52 为 `script_blocks` 增加 `origin` 字段（`original` 原著事实 / `adap
 
 企业版 V183 / 社区版 V184 新增剧本质量与漫剧桥接字段：`script_projects.template_key` 保存创建项目采用的剧本模板标识以透传结构段写作指引；`script_episodes.opening_hook` 保存本集前 3 秒视觉或冲突开场钩子；`script_blocks.delivery_type`（`normal|os|vo|phone|broadcast`）与 `script_blocks.emotion_cue` 将对白传递方式、表演情绪提示与纯台词文本解耦。
 
+企业版 V184 / 社区版 V185 为 `script_characters` 新增 `gender` 字段（`VARCHAR(40) NOT NULL DEFAULT ''`），保存人物性别/视觉性别特征（`male` 男、`female` 女、`masculine` 偏男性特征、`feminine` 偏女性特征、`androgynous` 中性、`none` 无性别、空串未指定），用于贯通剧本 AI 生成、分集写作上下文、漫剧角色资产承接、声线默认值与资产图生图强约束。
+
 V53 新增 `episode_bodies_pricing`（`model_config_id` 主键、`credits`、`revision`）：分集正文生成按文本模型配置「每生成一集的积分」。此前单价直接取模型自身的 `credit_cost`，管理员无法针对这一步单独定价。未配置的模型不参与报价。
 
 完成度固定为：故事概览 20%、大纲 20%、人物/世界观/地点 20%、已完成集数占目标集数比例 40%。阶段由正式内容自动推导为 `idea`、`outline`、`writing`、`completed` 或 `production`。

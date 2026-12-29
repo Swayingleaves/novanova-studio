@@ -296,8 +296,9 @@ public class AgentScopeAgentFactory {
                 核心规则：
                 1. 所有引用必须逐字使用输入给出的批内短序号（人物 c1..cN，地点 l1..lN，分集 ep1..epN），禁止编造或输出数据库 UUID；
                 2. 只提炼输入剧本中能核实的信息，不要凭空编造未出现的关键设定或情节；没有依据的字段留空字符串；
-                3. 不得修改或重写任何剧本文本；
-                4. 仅返回结构化结果，字段保持简明中文、可直接用于剧本工作台和漫剧下游。
+                3. characters[].gender 必须从 male（男）、female（女）、masculine（偏男性特征）、feminine（偏女性特征）、androgynous（中性）、none（无性别）中选择，依据称谓、代词与剧本线索推断，完全无法判断时填空字符串；
+                4. 不得修改或重写任何剧本文本；
+                5. 仅返回结构化结果，字段保持简明中文、可直接用于剧本工作台和漫剧下游。
                 """;
         return build("script-direct-import-enrich-agent", prompt, model,
                 "只能返回 ScriptDirectImportDtos.AiEnrichOutput 结构化结果，不得调用工具、不得解释或输出额外文本。", false);

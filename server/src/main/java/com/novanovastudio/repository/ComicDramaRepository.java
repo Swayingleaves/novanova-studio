@@ -81,7 +81,11 @@ public class ComicDramaRepository {
     }
 
     /** 场次关联人物的视觉摘要记录。 */
-    public record SceneCharacterBrief(String sceneId, String characterId, String name, String appearanceDescription) {
+    public record SceneCharacterBrief(String sceneId, String characterId, String name, String gender, String appearanceDescription) {
+        /** 兼容不包含 gender 的既有 4 参数构造调用。 */
+        public SceneCharacterBrief(String sceneId, String characterId, String name, String appearanceDescription) {
+            this(sceneId, characterId, name, "", appearanceDescription);
+        }
     }
 
     /**
@@ -448,7 +452,7 @@ public class ComicDramaRepository {
         }
         return databaseClient.sql("""
                 SELECT v.id AS version_id,
-                       a.name || '-' || v.version_name AS name,
+                       a.name AS name,
                        m.result_data
                 FROM comic_drama_asset_versions v
                 JOIN comic_drama_assets a ON a.id = v.asset_id
@@ -480,6 +484,70 @@ public class ComicDramaRepository {
                 WHERE a.script_project_id=:projectId AND v.id=:versionId
                 """).bind("projectId", projectId).bind("versionId", versionId)
                 .map((row, metadata) -> mapAssetVersion(row)).one();
+    }
+
+    /**
+     * 更新指定主载体的外观描述（单资产模式下编辑主资产描述即同步主载体生图描述）。
+     */
+    public Mono<Long> syncPrimaryAssetVersionDescription(String projectId, String assetId, String versionId,
+                                                         String newDescription) {
+        return databaseClient.sql("""
+                UPDATE comic_drama_asset_versions v
+                SET appearance_description=:newDescription, updated_at=CURRENT_TIMESTAMP
+                FROM comic_drama_assets a
+                WHERE v.asset_id=a.id
+                  AND a.script_project_id=:projectId
+                  AND v.asset_id=:assetId
+                  AND v.id=:versionId
+                """)
+                .bind("projectId", projectId)
+                .bind("assetId", assetId)
+                .bind("versionId", versionId)
+                .bind("newDescription", text(newDescription))
+                .fetch().rowsUpdated();
+    }
+
+    /**
+     * 查询关联剧本角色的最新性别枚举（用于存量无性别角色资产生图前兜底注入）。
+     */
+    public Mono<String> findScriptCharacterGender(String projectId, String sourceEntityId, String assetName) {
+        if (StringUtils.hasText(sourceEntityId)) {
+            return databaseClient.sql("""
+                    SELECT c.gender
+                    FROM script_characters c
+                    WHERE c.project_id=:projectId AND c.id=:sourceEntityId
+                    LIMIT 1
+                    """)
+                    .bind("projectId", projectId)
+                    .bind("sourceEntityId", sourceEntityId.trim())
+                    .map((row, metadata) -> com.novanovastudio.dto.ScriptDtos.Character.normalizeGender(
+                            row.get("gender", String.class)))
+                    .one()
+                    .filter(StringUtils::hasText)
+                    .switchIfEmpty(findScriptCharacterGenderByUniqueName(projectId, assetName));
+        }
+        return findScriptCharacterGenderByUniqueName(projectId, assetName);
+    }
+
+    private Mono<String> findScriptCharacterGenderByUniqueName(String projectId, String assetName) {
+        if (!StringUtils.hasText(assetName)) {
+            return Mono.empty();
+        }
+        return databaseClient.sql("""
+                SELECT c.gender
+                FROM script_characters c
+                WHERE c.project_id=:projectId AND LOWER(BTRIM(c.name))=LOWER(BTRIM(:assetName))
+                ORDER BY c.sort_order, c.id
+                LIMIT 2
+                """)
+                .bind("projectId", projectId)
+                .bind("assetName", assetName.trim())
+                .map((row, metadata) -> com.novanovastudio.dto.ScriptDtos.Character.normalizeGender(
+                        row.get("gender", String.class)))
+                .all()
+                .collectList()
+                .flatMap(list -> list.size() == 1 && StringUtils.hasText(list.getFirst())
+                        ? Mono.just(list.getFirst()) : Mono.empty());
     }
 
     /**
@@ -722,7 +790,7 @@ public class ComicDramaRepository {
         }
         String[] idArray = sceneIds.toArray(String[]::new);
         return databaseClient.sql("""
-                SELECT sc.scene_id, ch.id AS character_id, ch.name, ch.appearance_description
+                SELECT sc.scene_id, ch.id AS character_id, ch.name, ch.gender, ch.appearance_description
                 FROM script_scene_characters sc
                 JOIN script_characters ch ON ch.id=sc.character_id AND ch.project_id=:projectId
                 WHERE sc.scene_id = ANY(:sceneIds)
@@ -734,6 +802,7 @@ public class ComicDramaRepository {
                         row.get("scene_id", String.class),
                         row.get("character_id", String.class),
                         text(row.get("name", String.class)),
+                        text(row.get("gender", String.class)),
                         text(row.get("appearance_description", String.class))))
                 .all();
     }
@@ -743,13 +812,13 @@ public class ComicDramaRepository {
         return databaseClient.sql("""
                 SELECT v.id, a.asset_type, a.name, v.version_name,
                        COALESCE(NULLIF(BTRIM(v.appearance_description), ''), a.description) AS appearance_description,
-                       a.voice_preference, ch.age AS character_age, ch.speech_style AS character_speech_style
+                       a.voice_preference, ch.gender AS character_gender, ch.age AS character_age, ch.speech_style AS character_speech_style
                 FROM comic_drama_shot_asset_versions sav
                 JOIN comic_drama_asset_versions v ON v.id=sav.asset_version_id
                 JOIN comic_drama_assets a ON a.id=v.asset_id
                 JOIN comic_drama_shots sh ON sh.id=sav.shot_id
                 LEFT JOIN LATERAL (
-                    SELECT c.age, c.speech_style
+                    SELECT c.gender, c.age, c.speech_style
                     FROM script_characters c
                     WHERE a.asset_type='character'
                       AND c.project_id=a.script_project_id
@@ -766,6 +835,7 @@ public class ComicDramaRepository {
                             row.get("name", String.class), row.get("version_name", String.class));
                     String voiceProfile = resolveCharacterVoiceProfile(assetType,
                             object(row, "voice_preference"),
+                            row.get("character_gender", String.class),
                             row.get("character_age", String.class),
                             row.get("character_speech_style", String.class));
                     return new StoryboardDtos.StoryboardAsset(
@@ -777,21 +847,29 @@ public class ComicDramaRepository {
                 }).all();
     }
 
-    /** 解析角色资产声线提示：优先读取资产自定义声线，其次回退剧本人物年龄与说话风格。 */
+    /** 解析角色资产声线提示：优先读取资产自定义声线，其次回退剧本人物性别、年龄与说话风格。 */
     private String resolveCharacterVoiceProfile(String assetType, JSONObject voicePreference,
-                                                String characterAge, String speechStyle) {
+                                                String characterGender, String characterAge, String speechStyle) {
         if (!"character".equals(assetType)) {
             return null;
         }
+        String genderVoice = com.novanovastudio.dto.ScriptDtos.Character.genderVoiceLabel(characterGender);
         if (voicePreference != null) {
             for (String key : List.of("voiceDescription", "timbre", "tone", "description")) {
                 String value = voicePreference.getString(key);
                 if (StringUtils.hasText(value)) {
-                    return value.trim();
+                    String trimmed = value.trim();
+                    if (StringUtils.hasText(genderVoice) && !trimmed.contains(genderVoice) && !trimmed.contains("性别")) {
+                        return genderVoice + "；" + trimmed;
+                    }
+                    return trimmed;
                 }
             }
         }
         List<String> fallback = new ArrayList<>();
+        if (StringUtils.hasText(genderVoice)) {
+            fallback.add(genderVoice);
+        }
         if (StringUtils.hasText(characterAge)) {
             fallback.add("年龄：" + characterAge.trim());
         }
@@ -1437,13 +1515,13 @@ public class ComicDramaRepository {
         return databaseClient.sql("""
                 SELECT sh.id AS shot_id, v.id, a.asset_type, a.name, v.version_name,
                        COALESCE(NULLIF(BTRIM(v.appearance_description), ''), a.description) AS appearance_description,
-                       a.voice_preference, ch.age AS character_age, ch.speech_style AS character_speech_style
+                       a.voice_preference, ch.gender AS character_gender, ch.age AS character_age, ch.speech_style AS character_speech_style
                 FROM comic_drama_shot_asset_versions sav
                 JOIN comic_drama_asset_versions v ON v.id=sav.asset_version_id
                 JOIN comic_drama_assets a ON a.id=v.asset_id
                 JOIN comic_drama_shots sh ON sh.id=sav.shot_id
                 LEFT JOIN LATERAL (
-                    SELECT c.age, c.speech_style
+                    SELECT c.gender, c.age, c.speech_style
                     FROM script_characters c
                     WHERE a.asset_type='character'
                       AND c.project_id=a.script_project_id
@@ -1462,6 +1540,7 @@ public class ComicDramaRepository {
                             row.get("name", String.class), row.get("version_name", String.class));
                     String voiceProfile = resolveCharacterVoiceProfile(assetType,
                             object(row, "voice_preference"),
+                            row.get("character_gender", String.class),
                             row.get("character_age", String.class),
                             row.get("character_speech_style", String.class));
                     return Map.entry(shotId, new StoryboardDtos.StoryboardAsset(

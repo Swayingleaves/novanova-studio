@@ -41,6 +41,8 @@ import {
     saveDirectImportPreview,
 } from "@/services/api/script";
 import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
+import { useTranslation } from "@/features/locale/use-translation";
+import { getCharacterGenderGroups, getCharacterGenderLabel, normalizeCharacterGender } from "../lib/character-gender";
 import { useScriptStore } from "../stores/use-script-store";
 import type {
     DirectImportBlockDraft,
@@ -109,6 +111,7 @@ export function ScriptDirectImportPanel({
     onOpenComicDrama: () => void;
 }) {
     const { message, modal } = App.useApp();
+    const translate = useTranslation();
     const project = useScriptStore((state) => state.project);
     const assistantModel = useScriptStore((state) => state.assistantModel);
     const reloadProject = useScriptStore((state) => state.reloadProject);
@@ -449,9 +452,17 @@ export function ScriptDirectImportPanel({
         const target = preview.characters.find((c) => c.id === targetId);
         if (!target) return;
         const dropIds = new Set(selectedCharIds.filter((id) => id !== targetId));
+        const inheritedGender = normalizeCharacterGender(target.gender)
+            || preview.characters
+                .filter((c) => dropIds.has(c.id))
+                .map((c) => normalizeCharacterGender(c.gender))
+                .find(Boolean)
+            || "";
         updatePreview((current) => ({
             ...current,
-            characters: current.characters.filter((c) => !dropIds.has(c.id)),
+            characters: current.characters
+                .filter((c) => !dropIds.has(c.id))
+                .map((c) => (c.id === targetId && !normalizeCharacterGender(c.gender) && inheritedGender ? { ...c, gender: inheritedGender } : c)),
             episodes: current.episodes.map((ep) => ({
                 ...ep,
                 scenes: ep.scenes.map((sc) => {
@@ -580,6 +591,43 @@ export function ScriptDirectImportPanel({
             width: 90,
             render: (_: unknown, record: DirectImportCharacterDraft) => (
                 <span className="text-xs text-[var(--studio-muted)]">{countCharacterUses(preview, record.id)}</span>
+            ),
+        },
+        {
+            title: "性别 / 性别特征",
+            key: "gender",
+            width: 156,
+            render: (_: unknown, record: DirectImportCharacterDraft) => (
+                <Select
+                    size="small"
+                    className="w-full!"
+                    placeholder="未设性别"
+                    status={!normalizeCharacterGender(record.gender) ? "warning" : undefined}
+                    value={normalizeCharacterGender(record.gender) || undefined}
+                    popupMatchSelectWidth={260}
+                    options={getCharacterGenderGroups(translate).map((g) => ({
+                        label: g.label,
+                        options: g.options.map((opt) => ({ value: opt.value, label: opt.shortLabel, shortLabel: opt.shortLabel, hint: opt.hint })),
+                    }))}
+                    optionRender={(option) => {
+                        const data = option.data as { shortLabel?: string; hint?: string; label?: string };
+                        return (
+                            <div className="py-0.5">
+                                <div className="text-xs text-[var(--studio-ink)]">{data.shortLabel ?? data.label}</div>
+                                {data.hint ? <div className="text-[11px] text-[var(--studio-muted)]">{data.hint}</div> : null}
+                            </div>
+                        );
+                    }}
+                    labelRender={(props) => getCharacterGenderLabel(String(props.value ?? ""), translate) || String(props.label ?? "")}
+                    onChange={(val) =>
+                        updatePreview((cur) => ({
+                            ...cur,
+                            characters: cur.characters.map((c) =>
+                                c.id === record.id ? { ...c, gender: val } : c,
+                            ),
+                        }))
+                    }
+                />
             ),
         },
         {

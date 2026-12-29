@@ -105,7 +105,7 @@ function isStoppedMedia(media: ComicDramaMediaResult): boolean {
     return media.status === "failed" && media.failureReason === "任务已取消";
 }
 
-/** 生成目标的可读名称：镜头用镜号，资产图用「资产名-版本名」，其余用类型名。 */
+/** 生成目标的可读名称：镜头用镜号，资产图用「资产名」，其余用类型名。 */
 function mediaTargetLabel(media: ComicDramaMediaResult, shots: ComicDramaShot[], versionLabels: Record<string, string>, translate = translateMessage): string {
     if (media.targetType === "shot") {
         const shot = shots.find((item) => item.id === media.targetId);
@@ -178,7 +178,7 @@ export function StageMedia() {
     // 有任务在跑时自动轮询媒体状态
     const { autoRefreshing, runningCount: runningMediaCount, lastSyncedAt, syncNow } = useMediaAutoRefresh(mediaList);
 
-    // 资产图记录要显示「资产名-版本名」，按资产拉一次版本列表供标签解析
+    // 资产图记录要显示「资产名」，按资产拉一次主载体供标签解析
     useEffect(() => {
         if (!projectId) return;
         let cancelled = false;
@@ -196,7 +196,7 @@ export function StageMedia() {
         const labels: Record<string, string> = {};
         for (const asset of assets) {
             for (const version of versionsByAsset[asset.id] || []) {
-                labels[version.id] = `${asset.name}-${version.versionName}`;
+                labels[version.id] = asset.name;
             }
         }
         return labels;

@@ -66,6 +66,7 @@ export type StoryEvent = {
 export type ScriptCharacter = {
     id: string;
     name: string;
+    gender?: string;
     identity: string;
     age: string;
     occupation: string;
@@ -360,6 +361,7 @@ export type ScriptSourceUploadResult = { projectId: string; documentId: string; 
 export type DirectImportCharacterDraft = {
     id: string;
     name: string;
+    gender?: string;
     identity: string;
     age: string;
     occupation: string;

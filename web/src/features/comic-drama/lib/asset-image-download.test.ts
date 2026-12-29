@@ -132,7 +132,6 @@ test("resolveAssetPrimaryImage 与 collectDownloadableAssetImages 跳过无图�
     const collected = collectDownloadableAssetImages([a1, a2], versionsByAsset, media);
     assert.deepEqual(collected.map((item) => [item.asset.id, item.version.id, item.source.storageKey || item.source.url]), [
         ["a1", "v2", "https://cdn.example.com/chen.png"],
-        ["a1", "v3", "gen/rain.png"],
     ]);
 });
 
@@ -145,7 +144,7 @@ test("sanitizeFileNameSegment、inferImageExtension 与 buildAssetImageFileName 
     assert.equal(inferImageExtension(undefined, "https://x.com/path/img.jpeg?token=123#hash"), "jpg");
     assert.equal(inferImageExtension(undefined, "https://x.com/no-ext"), "png");
 
-    assert.equal(buildAssetImageFileName("陈键", "常服", "image/webp"), "陈键-常服.webp");
+    assert.equal(buildAssetImageFileName("陈键", "常服", "image/webp"), "陈键.webp");
     assert.equal(buildAssetImageFileName("陈键", "陈键", "image/png"), "陈键.png");
     assert.equal(buildAssetImageFileName("名单", " ", undefined, "https://x.com/list.jpg?v=1"), "名单.jpg");
 });

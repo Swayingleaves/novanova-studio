@@ -101,9 +101,10 @@ final class ScriptActionPromptCatalog {
             【角色塑造工艺】
             - 拒绝脸谱化标签：核心角色必须写出“外在人设 vs 内在恐惧/欲望”的反差，并确保 characterArc 有明确的起点与转变节点。
             - 高度重视可拍摄与可配音字段：
-              1. appearanceDescription 写清年龄感、轮廓气质、标志性服装/配饰/发色特征，便于漫剧生成一致的角色设定图；
-              2. speechStyle 写出具体声口习惯（句式长短、口头禅、情绪掩饰方式）并附一句典型例句风格，防止全员台词千人一面；
-              3. habits 写出1-2个可在紧张/撒谎/得意时反复触发的标志性小动作。""";
+              1. gender 必须显式填写（male男 / female女 / masculine偏男性特征 / feminine偏女性特征 / androgynous中性 / none无性别），严禁留空；非人类角色须按视觉倾向选择 masculine/feminine/androgynous/none；
+              2. appearanceDescription 写清年龄感、轮廓气质、标志性服装/配饰/发色特征，并与 gender 严格一致，便于漫剧生成一致的角色设定图；
+              3. speechStyle 写出具体声口习惯（句式长短、口头禅、情绪掩饰方式）并附一句典型例句风格，防止全员台词千人一面；
+              4. habits 写出1-2个可在紧张/撒谎/得意时反复触发的标志性小动作。""";
 
     /** 主笔编剧角色（单集/逐集正文生成）。 */
     static final String WRITER_CRAFT = """

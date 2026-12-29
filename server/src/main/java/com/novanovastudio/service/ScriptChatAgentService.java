@@ -465,6 +465,7 @@ public class ScriptChatAgentService {
             }
             JSONObject obj = new JSONObject();
             obj.put("name", name);
+            obj.put("gender", ScriptDtos.Character.normalizeGender(ch.gender()));
             obj.put("roleType", clipRaw(ch.roleType(), 80));
             obj.put("identity", clipRaw(ch.identity(), 4000));
             obj.put("age", clipRaw(ch.age(), 40));

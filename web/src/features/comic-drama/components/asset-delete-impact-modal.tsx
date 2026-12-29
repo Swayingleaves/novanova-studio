@@ -78,7 +78,7 @@ export function AssetDeleteImpactModal({ assets, open, onClose, onDeleted }: Ass
     return (
         <Modal
             title={
-                <div className="flex items-center gap-2 text-rose-500">
+                <div className="flex items-center gap-2 text-[var(--studio-danger)]">
                     <AlertTriangle className="size-5" />
                     <span>{isBatch ? `删除 ${assets.length} 项视觉资产` : `删除视觉资产「${assets[0].name}」`}</span>
                 </div>
@@ -115,7 +115,7 @@ export function AssetDeleteImpactModal({ assets, open, onClose, onDeleted }: Ass
 
                 {loading ? (
                     <div className="flex items-center justify-center py-5">
-                        <Spin description="正在检查关联版本、镜头与生成任务…" />
+                        <Spin description="正在检查关联镜头与生成任务…" />
                     </div>
                 ) : impact ? (
                     <div className="flex flex-col gap-2.5">
@@ -153,7 +153,7 @@ export function AssetDeleteImpactModal({ assets, open, onClose, onDeleted }: Ass
                         )}
 
                         <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-page)] px-3 py-2 text-xs text-[var(--studio-muted)]">
-                            将一并清理：{impact.versionCount} 个资产版本、{impact.affectedMediaCount} 条资产生成图记录，以及相关画布绑定与旧影响记录。
+                            将一并清理：{impact.affectedMediaCount} 条资产生成图记录，以及相关画布绑定与旧影响记录。
                         </div>
 
                         {impact.hasScriptSource ? (

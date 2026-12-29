@@ -77,6 +77,8 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
     const episodeExports = useComicDramaStore((state) => state.episodeExports);
     const setEpisodeExport = useComicDramaStore((state) => state.setEpisodeExport);
     const requestEpisodeExportView = useComicDramaStore((state) => state.requestEpisodeExportView);
+    const episodeExportStatus = useComicDramaStore((state) => state.episodeExportStatus);
+    const videoExportEnabled = useVideoExportSettingsStore((state) => state.enabled);
 
     const [oneClickOpen, setOneClickOpen] = useState(false);
     const [pipeline, setPipeline] = useState<ComicDramaEpisodePipeline | null>(null);
@@ -322,12 +324,37 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
         && episodeStats.promptReadyCount === episodeStats.shotCount
         && episodeStats.videoReadyCount === episodeStats.shotCount;
 
+    const currentExportKey = effectiveEpisodeId || "all";
+    const isCurrentEpisodeExporting = Boolean(
+        episodeExportStatus
+        && episodeExportStatus.episodeId === currentExportKey
+        && (episodeExportStatus.phase === "synthesizing" || episodeExportStatus.phase === "uploading"),
+    );
+    const exportPercent = Math.max(0, Math.min(100, Math.round(episodeExportStatus?.percent ?? 0)));
+
+    const openEpisodeExport = (autoStart: boolean) => {
+        if (!videoExportEnabled) {
+            message.warning("当前系统未开启视频导出功能，请前往「管理后台 → 系统配置」开启视频导出开关");
+            return;
+        }
+        if (isCurrentEpisodeExporting) {
+            requestEpisodeExportView(effectiveEpisodeId, false);
+            message.info(
+                episodeExportStatus?.phase === "uploading"
+                    ? `当前分集成片正在上传保存（${exportPercent}%），请稍候…`
+                    : `当前分集正在本地合成中（${exportPercent}%），请稍候…`,
+            );
+            return;
+        }
+        requestEpisodeExportView(effectiveEpisodeId, autoStart);
+    };
+
     const pipelineSteps = [
         { key: "split", idx: 1, label: "拆镜头", value: `${episodeStats.shotCount}`, done: episodeStats.shotCount > 0, onClick: () => setOneClickOpen(true) },
         { key: "assets", idx: 2, label: "资产图", value: `${episodeStats.readyUsedAssets}/${episodeStats.usedAssetCount}`, done: episodeStats.shotCount > 0 && episodeStats.readyUsedAssets === episodeStats.usedAssetCount, onClick: () => setActiveDrawer("assets") },
         { key: "prompts", idx: 3, label: "提示词", value: `${episodeStats.promptReadyCount}/${episodeStats.shotCount}`, done: episodeStats.shotCount > 0 && episodeStats.promptReadyCount === episodeStats.shotCount, onClick: () => setShotFilterRequest("missingPrompt") },
         { key: "videos", idx: 4, label: "视频", value: `${episodeStats.videoReadyCount}/${episodeStats.shotCount}`, done: episodeStats.shotCount > 0 && episodeStats.videoReadyCount === episodeStats.shotCount, onClick: () => setShotFilterRequest("missingVideo") },
-        { key: "export", idx: 5, label: "成片", value: episodeStats.exported ? "已存" : "待合", done: episodeStats.exported, onClick: () => requestEpisodeExportView(effectiveEpisodeId, !episodeStats.exported) },
+        { key: "export", idx: 5, label: "成片", value: episodeStats.exported ? "已存" : "待合", done: episodeStats.exported, onClick: () => openEpisodeExport(!episodeStats.exported) },
     ];
 
     const moreMenuItems = [
@@ -439,11 +466,11 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                     <Button
                         size="small"
                         type="primary"
-                        loading={pipeline?.status === "running"}
+                        loading={pipeline?.status === "running" || isCurrentEpisodeExporting}
                         icon={allEpisodeReady ? <Film className="size-3.5" /> : <Sparkles className="size-3.5" />}
                         onClick={() => {
-                            if (allEpisodeReady) {
-                                requestEpisodeExportView(effectiveEpisodeId, true);
+                            if (allEpisodeReady || isCurrentEpisodeExporting) {
+                                openEpisodeExport(true);
                             } else {
                                 setOneClickOpen(true);
                             }
@@ -451,11 +478,13 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                     >
                         {pipeline?.status === "running"
                             ? "出集中…"
-                            : episodeStats.shotCount === 0
-                                ? "一键出集"
-                                : allEpisodeReady
-                                    ? "一键导出"
-                                    : "一键补齐本集"}
+                            : isCurrentEpisodeExporting
+                                ? (episodeExportStatus?.phase === "uploading" ? `上传中 ${exportPercent}%` : `合成中 ${exportPercent}%`)
+                                : episodeStats.shotCount === 0
+                                    ? "一键出集"
+                                    : allEpisodeReady
+                                        ? "一键导出"
+                                        : "一键补齐本集"}
                     </Button>
                 </div>
             </header>
@@ -519,7 +548,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                             </div>
                             <div className="flex items-center gap-2">
                                 {episodeStats.videoReadyCount > 0 ? (
-                                    <Button size="small" type="primary" icon={<Film className="size-3.5" />} onClick={() => requestEpisodeExportView(effectiveEpisodeId, true)}>
+                                    <Button size="small" type="primary" icon={<Film className="size-3.5" />} onClick={() => openEpisodeExport(true)}>
                                         前往合成成片
                                     </Button>
                                 ) : null}

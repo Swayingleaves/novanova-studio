@@ -75,6 +75,7 @@ export function EpisodeMergedVideoPanel({
     const pendingTimelineVoices = useComicDramaStore((state) => state.pendingTimelineVoices);
     const episodeExports = useComicDramaStore((state) => state.episodeExports);
     const setEpisodeExport = useComicDramaStore((state) => state.setEpisodeExport);
+    const setEpisodeExportStatus = useComicDramaStore((state) => state.setEpisodeExportStatus);
 
     const exportKey = episodeId || "all";
     const savedExport = episodeExports[exportKey] ?? null;
@@ -122,6 +123,33 @@ export function EpisodeMergedVideoPanel({
         setSynthesizing(false);
         setSynthesisProgress({ percent: 0, message: "" });
     }, [exportKey, revokeLocalUrl]);
+
+    // 将合成/上传实时进度同步到 store，供顶栏「一键导出」按钮展示 loading 与百分比
+    useEffect(() => {
+        if (synthesizing) {
+            setEpisodeExportStatus({
+                episodeId: exportKey,
+                phase: "synthesizing",
+                percent: Math.max(0, Math.min(100, Math.round(synthesisProgress.percent))),
+                message: synthesisProgress.message || "正在浏览器本地合成…",
+            });
+        } else if (uploading) {
+            setEpisodeExportStatus({
+                episodeId: exportKey,
+                phase: "uploading",
+                percent: Math.max(0, Math.min(100, Math.round(uploadProgress.percent))),
+                message: uploadProgress.message || "正在上传保存…",
+            });
+        } else {
+            setEpisodeExportStatus(null);
+        }
+    }, [exportKey, synthesizing, synthesisProgress.percent, synthesisProgress.message, uploading, uploadProgress.percent, uploadProgress.message, setEpisodeExportStatus]);
+
+    useEffect(() => {
+        return () => {
+            setEpisodeExportStatus(null);
+        };
+    }, [setEpisodeExportStatus]);
 
     const plan = useMemo(() => {
         if (!workspace) return null;
@@ -227,10 +255,18 @@ export function EpisodeMergedVideoPanel({
 
     useEffect(() => {
         if (autoStartNonce <= 0 || autoStartNonce === lastHandledAutoStartRef.current) return;
-        if (!plan || synthesizing || localResult) return;
+        if (!plan) return;
         lastHandledAutoStartRef.current = autoStartNonce;
+        if (synthesizing) {
+            message.info("当前分集正在本地合成中，请稍候…");
+            return;
+        }
+        if (localResult) {
+            message.info("当前分集已完成本地合成，可直接在下方预览、下载或上传保存");
+            return;
+        }
         triggerSynthesize();
-    }, [autoStartNonce, plan, synthesizing, localResult, triggerSynthesize]);
+    }, [autoStartNonce, plan, synthesizing, localResult, triggerSynthesize, message]);
 
     const handleUploadToServer = async () => {
         if (!workspace || !localResult || uploading) return;

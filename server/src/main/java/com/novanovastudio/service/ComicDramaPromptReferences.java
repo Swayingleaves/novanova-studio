@@ -79,23 +79,18 @@ public final class ComicDramaPromptReferences {
     }
 
     /**
-     * 格式化资产展示名称：默认版本名省略后缀，有意义版本名保留括号标注。
+     * 格式化资产展示名称：单资产模式下仅返回纯净资产主名称（主名称为空时回退清洗后的版本名）。
      *
      * @param assetName 资产主名称
      * @param versionName 资产版本名称
      * @return 清洗后的资产名称
      */
     public static String formatAssetDisplayName(String assetName, String versionName) {
-        String base = assetName == null ? "" : assetName.trim();
-        String version = versionName == null ? "" : versionName.trim();
-        if (base.isEmpty()) {
-            return cleanDisplayName(version);
-        }
-        if (version.isEmpty() || version.equals(base)
-                || DEFAULT_VERSION_NAMES.contains(version.toLowerCase(Locale.ROOT))) {
+        String base = cleanDisplayName(assetName);
+        if (!base.isEmpty()) {
             return base;
         }
-        return base + "（" + version + "）";
+        return cleanDisplayName(versionName);
     }
 
     /**

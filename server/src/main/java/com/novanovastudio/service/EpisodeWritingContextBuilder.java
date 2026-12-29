@@ -457,6 +457,7 @@ final class EpisodeWritingContextBuilder {
         JSONObject card = new JSONObject();
         card.put("id", c.id());
         card.put("name", safe(c.name()));
+        putIfNotBlank(card, "gender", ScriptDtos.Character.genderVisualLabel(c.gender()), 40);
         putIfNotBlank(card, "roleType", c.roleType(), 40);
         putIfNotBlank(card, "identity", c.identity(), 80);
         putIfNotBlank(card, "age", c.age(), 24);

@@ -1634,7 +1634,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     if (!name) continue;
                     const existingIndex = merged.findIndex((c) => c.name.trim() === name);
                     const base: ScriptCharacter = existingIndex >= 0 ? merged[existingIndex] : {
-                        id: nanoid(), name, identity: "", age: "", occupation: "", roleType: "", personality: "",
+                        id: nanoid(), name, gender: "", identity: "", age: "", occupation: "", roleType: "", personality: "",
                         valuesDescription: "", goal: "", desire: "", fear: "", motivation: "",
                         appearanceDescription: "", habits: "", speechStyle: "", backgroundStory: "",
                         characterArc: "", sortOrder: merged.length,
@@ -1642,6 +1642,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     const updated: ScriptCharacter = {
                         ...base,
                         name,
+                        gender: String(raw.gender || base.gender || ""),
                         roleType: String(raw.roleType || base.roleType),
                         identity: String(raw.identity || base.identity),
                         age: String(raw.age || base.age),

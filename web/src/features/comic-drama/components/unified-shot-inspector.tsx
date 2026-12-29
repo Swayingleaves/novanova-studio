@@ -482,7 +482,7 @@ export function UnifiedShotInspector({
                                                         type="button"
                                                         onClick={() => focusAssetVersion(versionId)}
                                                         className="flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] p-1 pr-2 text-xs! text-[var(--studio-ink)]! hover:border-[var(--studio-action)]"
-                                                        title={meta ? `${meta.assetName} · ${meta.versionName}（点击在资产库查看）` : "点击在资产库中查看"}
+                                                        title={meta ? `${meta.assetName}（点击在资产库查看）` : "点击在资产库中查看"}
                                                     >
                                                         {imgUrl ? (
                                                             <img src={imgUrl} alt={displayName} className="size-7 rounded object-cover" />

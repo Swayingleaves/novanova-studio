@@ -29,6 +29,7 @@
 | `OutlineSection.sectionType` | `act`、`mainPlot`、`subplot`、`characterArc` |
 | `StoryEvent.eventType` | `plot`、`conflict`、`suspense`、`twist`、`climax`、`ending` |
 | `CharacterRelation.relationshipDirection` | `directed`、`bidirectional` |
+| `Character.gender` | `male`（男）、`female`（女）、`masculine`（偏男性特征）、`feminine`（偏女性特征）、`androgynous`（中性）、`none`（无性别） |
 | `WorldItem.itemType` | `rule`、`organization`、`faction`、`hierarchy`、`restriction`、`history` |
 | `EpisodeSummary.completionStatus` | `planning`、`draft`、`complete` |
 | `Scene.interiorExterior` | `interior`、`exterior`、`mixed` |
@@ -131,7 +132,7 @@
 
 ## 人物草稿严格格式
 
-当 `targetType` 为 `characters` 时，`characters` 和 `relations` 必须是对象数组。人物关系对象的 `relationshipDirection` 是机器枚举值，**只能精确填写** `directed` 或 `bidirectional`，不得填写“单向”“双向”“单箭头”“双箭头”、中文翻译或任何其他值。
+当 `targetType` 为 `characters` 时，`characters` 和 `relations` 必须是对象数组。每个人物**必须填写** `gender`（严禁留空），只能精确填写 `male`（男）、`female`（女）、`masculine`（偏男性特征，适合男性向非人类/灵兽/机关人）、`feminine`（偏女性特征，适合女性向非人类/AI）、`androgynous`（中性）或 `none`（无性别非人类实体）。人物关系对象的 `relationshipDirection` 是机器枚举值，**只能精确填写** `directed` 或 `bidirectional`，不得填写“单向”“双向”“单箭头”“双箭头”、中文翻译或任何其他值。
 
 - `directed`：仅表示从 `sourceCharacterId` 指向 `targetCharacterId` 的单向关系。
 - `bidirectional`：表示两个人物之间的双向关系。
@@ -144,6 +145,7 @@
       {
         "id": "character-protagonist",
         "name": "林知夏",
+        "gender": "female",
         "identity": "返乡创业者",
         "age": "28岁",
         "occupation": "民宿主理人",
@@ -164,6 +166,7 @@
       {
         "id": "character-antagonist",
         "name": "周启明",
+        "gender": "male",
         "identity": "连锁酒店投资人",
         "age": "35岁",
         "occupation": "投资公司负责人",

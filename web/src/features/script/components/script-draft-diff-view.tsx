@@ -1,10 +1,11 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Alert, Button, Checkbox, Input, Tag } from "antd";
+import { Alert, Button, Checkbox, Input, Select, Tag } from "antd";
 import { ChevronDown, ChevronRight, Pencil } from "lucide-react";
 
 import { useTranslation } from "@/features/locale/use-translation";
+import { getCharacterGenderGroups, getCharacterGenderLabel } from "../lib/character-gender";
 import type { ScriptCharacter, ScriptLocation } from "../types";
 
 /** 隐藏的技术字段：不向编剧展示底层标识、排序号或状态码。 */
@@ -53,6 +54,7 @@ const FIELD_LABELS: Record<string, string> = {
     eventType: "事件类型",
     description: "说明",
     roleType: "角色定位",
+    gender: "性别 / 性别特征",
     identity: "身份",
     age: "年龄",
     occupation: "职业",
@@ -130,6 +132,12 @@ const ENUM_VALUE_LABELS: Record<string, string> = {
     twist: "反转",
     climax: "高潮",
     ending: "结局",
+    male: "男",
+    female: "女",
+    masculine: "偏男性特征",
+    feminine: "偏女性特征",
+    androgynous: "中性",
+    none: "无性别",
     comicDrama: "漫剧",
     liveActionShort: "真人短剧",
     animation: "动画",
@@ -146,7 +154,7 @@ function formatScalar(key: string, value: unknown): string {
     if (value === null || value === undefined || value === "") return "";
     const str = String(value).trim();
     if (!str) return "";
-    if (["interiorExterior", "sectionType", "itemType", "eventType", "contentType", "blockType"].includes(key)) {
+    if (["interiorExterior", "sectionType", "itemType", "eventType", "contentType", "blockType", "gender"].includes(key)) {
         return ENUM_VALUE_LABELS[str] || str;
     }
     return str;
@@ -401,12 +409,26 @@ export function ScriptDraftDiffView({
                                             </div>
                                             {isEditing ? (
                                                 <div className="space-y-2">
-                                                    <Input.TextArea
-                                                        autoSize={{ minRows: 2, maxRows: 8 }}
-                                                        value={editingValue}
-                                                        onChange={(e) => setEditingValue(e.target.value)}
-                                                        className="text-xs"
-                                                    />
+                                                    {row.key === "gender" ? (
+                                                        <Select
+                                                            size="small"
+                                                            className="w-full!"
+                                                            value={editingValue || undefined}
+                                                            options={getCharacterGenderGroups(translate).map((g) => ({
+                                                                label: g.label,
+                                                                options: g.options.map((opt) => ({ value: opt.value, label: opt.shortLabel })),
+                                                            }))}
+                                                            labelRender={(props) => getCharacterGenderLabel(String(props.value ?? ""), translate) || String(props.label ?? "")}
+                                                            onChange={(val) => setEditingValue(val)}
+                                                        />
+                                                    ) : (
+                                                        <Input.TextArea
+                                                            autoSize={{ minRows: 2, maxRows: 8 }}
+                                                            value={editingValue}
+                                                            onChange={(e) => setEditingValue(e.target.value)}
+                                                            className="text-xs"
+                                                        />
+                                                    )}
                                                     <div className="flex justify-end gap-1.5">
                                                         <Button size="small" onClick={() => setEditingPathKey(null)}>取消</Button>
                                                         <Button size="small" type="primary" onClick={() => commitEdit(path)}>保存微调</Button>

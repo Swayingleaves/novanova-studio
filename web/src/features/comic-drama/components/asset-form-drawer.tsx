@@ -12,6 +12,7 @@ import {
     buildLibraryAssetDescription,
     COMIC_DRAMA_ASSET_TYPE_LABELS,
 } from "../lib/link-library-asset";
+import { resolvePrimaryAssetVersion } from "../lib/asset-primary-version";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type {
     ComicDramaAsset,
@@ -37,17 +38,13 @@ type AssetFormDrawerProps = {
     open: boolean;
     editingAsset?: ComicDramaAsset | null;
     defaultAssetType?: ComicDramaAssetType;
-    /** 传入时，新建资产后会自动创建默认版本并关联到该镜头。 */
+    /** 传入时，新建资产后会自动关联到该镜头。 */
     targetShot?: ComicDramaShot | null;
     onClose: () => void;
     onSaved?: () => void;
 };
 
 const ASSET_TYPE_LABELS = COMIC_DRAMA_ASSET_TYPE_LABELS;
-
-function newVersionId(): string {
-    return `ver_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-}
 
 function readFirstReferenceMedia(version?: ComicDramaAssetVersion | null): UploadedAssetImage | null {
     if (!version || !Array.isArray(version.referenceMedia)) return null;
@@ -120,9 +117,9 @@ export function AssetFormDrawer({
                 listComicDramaAssetVersions(workspace.projectId, editingAsset.id)
                     .then((versions) => {
                         if (cancelled) return;
-                        const first = versions[0] || null;
-                        setInitialVersion(first);
-                        setUploadedImage(readFirstReferenceMedia(first));
+                        const primary = resolvePrimaryAssetVersion(versions, workspace.media || []);
+                        setInitialVersion(primary);
+                        setUploadedImage(readFirstReferenceMedia(primary));
                     })
                     .catch(() => undefined);
                 return () => { cancelled = true; };
@@ -238,44 +235,44 @@ export function AssetFormDrawer({
                 : [];
 
             let linkedVersion: ComicDramaAssetVersion | null = null;
+            const projectId = workspace?.projectId;
             if (!editingAsset) {
-                if (uploadedImage || targetShot) {
-                    linkedVersion = await saveAssetVersion({
-                        id: newVersionId(),
-                        assetId: savedAsset.id,
-                        versionName: "默认外观",
-                        variantType: "default",
-                        appearanceDescription: savedAsset.description ?? "",
-                        referenceMedia: nextReferenceMedia,
-                        attributes: {},
-                        status: "active",
-                        revision: 0,
-                    });
+                if ((uploadedImage || targetShot) && projectId) {
+                    const versions = await listComicDramaAssetVersions(projectId, savedAsset.id);
+                    const primary = resolvePrimaryAssetVersion(versions, workspace?.media || []);
+                    if (primary) {
+                        linkedVersion = uploadedImage
+                            ? await saveAssetVersion({
+                                id: primary.id,
+                                assetId: savedAsset.id,
+                                versionName: primary.versionName || "默认外观",
+                                variantType: primary.variantType || "default",
+                                appearanceDescription: savedAsset.description ?? "",
+                                referenceMedia: nextReferenceMedia,
+                                attributes: primary.attributes || {},
+                                status: primary.status || "active",
+                                revision: primary.revision,
+                            })
+                            : primary;
+                    }
                 }
-            } else if (imageTouched) {
-                if (initialVersion) {
+            } else if (imageTouched && projectId) {
+                let primary = initialVersion;
+                if (!primary) {
+                    const versions = await listComicDramaAssetVersions(projectId, savedAsset.id);
+                    primary = resolvePrimaryAssetVersion(versions, workspace?.media || []);
+                }
+                if (primary) {
                     await saveAssetVersion({
-                        id: initialVersion.id,
+                        id: primary.id,
                         assetId: savedAsset.id,
-                        versionName: initialVersion.versionName,
-                        variantType: initialVersion.variantType,
+                        versionName: primary.versionName || "默认外观",
+                        variantType: primary.variantType || "default",
                         appearanceDescription: savedAsset.description ?? "",
                         referenceMedia: nextReferenceMedia,
-                        attributes: initialVersion.attributes || {},
-                        status: initialVersion.status || "active",
-                        revision: initialVersion.revision,
-                    });
-                } else if (uploadedImage) {
-                    await saveAssetVersion({
-                        id: newVersionId(),
-                        assetId: savedAsset.id,
-                        versionName: "默认外观",
-                        variantType: "default",
-                        appearanceDescription: savedAsset.description ?? "",
-                        referenceMedia: nextReferenceMedia,
-                        attributes: {},
-                        status: "active",
-                        revision: 0,
+                        attributes: primary.attributes || {},
+                        status: primary.status || "active",
+                        revision: primary.revision,
                     });
                 }
             }
@@ -400,7 +397,7 @@ export function AssetFormDrawer({
                                     {uploadedImage.name || "已上传参考图片"}
                                 </div>
                                 <div className="text-[11px] text-[var(--studio-muted)]">
-                                    保存后将自动作为该资产的默认参考图，用于镜头关联展示与视频生成参考。
+                                    保存后将自动作为该资产的参考图，用于镜头关联展示与视频生成参考。
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2">
                                     <Button

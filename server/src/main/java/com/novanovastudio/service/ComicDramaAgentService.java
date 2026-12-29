@@ -646,9 +646,7 @@ public class ComicDramaAgentService {
                     ComicDramaDtos.Asset asset = version == null ? null : assetById.get(version.assetId());
                     String type = asset == null || !StringUtils.hasText(asset.assetType()) ? "asset" : asset.assetType();
                     String baseName = asset == null || !StringUtils.hasText(asset.name()) ? "未命名资产" : asset.name().trim();
-                    String displayName = version != null && StringUtils.hasText(version.versionName())
-                            ? baseName + "-" + version.versionName().trim() : baseName;
-                    return new AssetVersionInfo(id, type, displayName, status);
+                    return new AssetVersionInfo(id, type, baseName, status);
                 });
             }
             missingByShot.put(shot.id(), shotMissing);

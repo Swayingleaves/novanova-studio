@@ -1,5 +1,6 @@
 import type { InsertAssetPayload } from "@/features/assets/components/asset-picker-modal";
 import { listComicDramaAssetVersions } from "@/services/api/comic-drama";
+import { resolvePrimaryAssetVersion } from "./asset-primary-version";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type {
     ComicDramaAsset,
@@ -130,18 +131,33 @@ export async function linkLibraryAssetToShot(params: {
         asset = existingAsset;
         status = "reused";
         const versions = await listComicDramaAssetVersions(workspace.projectId, existingAsset.id);
-        version = versions.find((item) => item.status !== "archived") || null;
+        version = resolvePrimaryAssetVersion(versions, workspace.media);
         if (!version) {
+            await store.saveAsset({
+                id: existingAsset.id,
+                assetType: existingAsset.assetType,
+                sourceEntityId: existingAsset.sourceEntityId ?? null,
+                name: existingAsset.name,
+                description: existingAsset.description || description,
+                voicePreference: existingAsset.voicePreference || { libraryAssetKey },
+                usageStatus: existingAsset.usageStatus || "active",
+                revision: existingAsset.revision,
+            });
+            const refreshed = await listComicDramaAssetVersions(workspace.projectId, existingAsset.id);
+            version = resolvePrimaryAssetVersion(refreshed, workspace.media);
+            if (!version) {
+                throw new Error("未能初始化视觉资产主载体，请稍后重试");
+            }
             version = await store.saveAssetVersion({
-                id: `ver_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                id: version.id,
                 assetId: existingAsset.id,
-                versionName: "默认外观",
-                variantType: "default",
+                versionName: version.versionName || "默认外观",
+                variantType: version.variantType || "default",
                 appearanceDescription: description || existingAsset.description || "",
                 referenceMedia,
-                attributes: { libraryAssetKey },
-                status: "active",
-                revision: 0,
+                attributes: { ...(version.attributes || {}), libraryAssetKey },
+                status: version.status || "active",
+                revision: version.revision,
             });
         }
     } else {
@@ -155,16 +171,21 @@ export async function linkLibraryAssetToShot(params: {
             usageStatus: "active",
             revision: 0,
         });
+        const refreshed = await listComicDramaAssetVersions(workspace.projectId, asset.id);
+        const primary = resolvePrimaryAssetVersion(refreshed, workspace.media);
+        if (!primary) {
+            throw new Error("未能初始化视觉资产主载体，请稍后重试");
+        }
         version = await store.saveAssetVersion({
-            id: `ver_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            id: primary.id,
             assetId: asset.id,
-            versionName: "默认外观",
-            variantType: "default",
+            versionName: primary.versionName || "默认外观",
+            variantType: primary.variantType || "default",
             appearanceDescription: description,
             referenceMedia,
-            attributes: { libraryAssetKey },
-            status: "active",
-            revision: 0,
+            attributes: { ...(primary.attributes || {}), libraryAssetKey },
+            status: primary.status || "active",
+            revision: primary.revision,
         });
     }
 

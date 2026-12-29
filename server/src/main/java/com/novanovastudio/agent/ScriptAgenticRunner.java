@@ -500,6 +500,7 @@ public class ScriptAgenticRunner {
         Map<String, Object> charParams = schema(Map.of(
                 "characters", arrayProp("人物列表（默认按人物名更新或追加；replaceAll=true 时按此列表全量替换，可传空数组清空）", schema(Map.ofEntries(
                         Map.entry("name", prop("string", "人物姓名")),
+                        Map.entry("gender", prop("string", "性别/视觉性别特征，必须选：male(男)/female(女)/masculine(偏男性特征)/feminine(偏女性特征)/androgynous(中性)/none(无性别)")),
                         Map.entry("roleType", prop("string", "定位，如 主角 / 反派 / 关键配角")),
                         Map.entry("identity", prop("string", "身份定位")),
                         Map.entry("age", prop("string", "年龄")),
@@ -745,6 +746,7 @@ public class ScriptAgenticRunner {
                 ScriptDtos.Character next = new ScriptDtos.Character(
                         id,
                         name,
+                        ScriptDtos.Character.normalizeGender(pickText(str(m.get("gender")), base == null ? "" : base.gender(), 40)),
                         pickText(str(m.get("identity")), base == null ? "" : base.identity(), 4000),
                         pickText(str(m.get("age")), base == null ? "" : base.age(), 40),
                         pickText(str(m.get("occupation")), base == null ? "" : base.occupation(), 120),
@@ -1280,7 +1282,7 @@ public class ScriptAgenticRunner {
         int idx = 0;
         for (ScriptDtos.Character c : chars) {
             ordered.add(new ScriptDtos.Character(
-                    c.id(), c.name(), c.identity(), c.age(), c.occupation(), c.roleType(),
+                    c.id(), c.name(), c.gender(), c.identity(), c.age(), c.occupation(), c.roleType(),
                     c.personality(), c.valuesDescription(), c.goal(), c.desire(), c.fear(), c.motivation(),
                     c.appearanceDescription(), c.habits(), c.speechStyle(), c.backgroundStory(),
                     c.characterArc(), idx++));
@@ -1584,6 +1586,7 @@ public class ScriptAgenticRunner {
                 ScriptDtos.Character ch = project.characters().get(i);
                 JSONObject item = new JSONObject();
                 item.put("name", safe(ch.name()));
+                item.put("gender", safe(ch.gender()));
                 item.put("roleType", safe(ch.roleType()));
                 item.put("identity", clip(ch.identity(), 160));
                 item.put("personality", clip(ch.personality(), 160));

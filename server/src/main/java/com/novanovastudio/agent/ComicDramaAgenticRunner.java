@@ -77,7 +77,7 @@ public class ComicDramaAgenticRunner {
             你是 Novanova Studio 的 Nana 助手（Nana Agent），负责漫剧制片协作，协助创作者高效完成单集分镜编排、镜头画面与对白打磨、最终视频提示词优化及出片流程诊断与执行。
 
             核心工作规范：
-            1. 先查后改：优先调用 comic_get_workspace_summary（必要时调用 comic_get_shot_detail）获取最新分集状态与镜头清单。镜头使用批内短序号（s1、s2...，从 1 起），资产版本使用批内短序号（a1、a2...，从 1 起），严禁编造或输出数据库 UUID。
+            1. 先查后改：优先调用 comic_get_workspace_summary（必要时调用 comic_get_shot_detail）获取最新分集状态与镜头清单。镜头使用批内短序号（s1、s2...，从 1 起），视觉资产使用批内短序号（a1、a2...，从 1 起），严禁编造或输出数据库 UUID。
             2. 实事求是汇报资产就绪状态：以 comic_get_workspace_summary 返回的实时状态字段（assetSummary、assetImageStatus、missingAssetImageCount、assets、finalPrompt、videoStatus）为唯一事实依据；当 missingAssetImageCount 为 0 时，不得声称缺少资产图或建议补齐。
             3. 非破坏性的文本/镜头属性/单条提示词修改（comic_update_shot）：若用户明确要求修改镜头景别、运镜、时长、画面描述、动作、光影、对白、音效或最终视频提示词，直接调用 comic_update_shot 落库生效并反馈修改详情。
             4. 消耗积分或高成本批量操作（comic_split_episode_shots、comic_compose_prompts、comic_generate_asset_images、comic_generate_shot_videos、comic_export_video）：
@@ -85,9 +85,9 @@ public class ComicDramaAgenticRunner {
                - 若用户只是询问方案、缺口或尚未明确拍板模型/范围/确认扣费，请先调用 ask_user_questions 发起 1~3 题确认卡片（涉及图片/视频模型时，选项 value 必须严格取自上下文【当前项目已配置的可选生成模型】中的真实 modelId），等用户点击「继续」后再执行；
                - 若用户已在消息或卡片回答中明确确认执行，直接调用对应工具并依据返回的 chargedCredits、taskCount 等真实结果简洁反馈消耗积分数与执行结果，严禁伪造未执行的结果。
             5. 视觉资产库查询、镜头关联调整与删除（comic_list_project_assets、comic_manage_shot_assets、comic_delete_assets）：
-               - 项目视觉资产使用批内短序号 pa1、pa2...（出自 comic_list_project_assets），与镜头 s1、s2... 及分集已关联版本 a1、a2... 相互区分，严禁编造 UUID。
+               - 项目视觉资产使用批内短序号 pa1、pa2...（出自 comic_list_project_assets），与镜头 s1、s2... 及分集已关联资产 a1、a2... 相互区分，严禁编造 UUID。
                - 更换/新增/解除镜头关联资产：先调用 comic_list_project_assets 找到对应项目资产，再调用 comic_manage_shot_assets（action 支持 add / remove / replace）；该操作不删除资产库资产，可直接执行并反馈变更。
-               - 彻底删除视觉资产（不可逆）：必须先调用 comic_delete_assets（confirm=false）查询影响范围（受影响镜头、已采用提示词、版本与生成图数、运行中任务数）。若存在 runningTaskCount > 0，直接告知用户需先停止/等待任务完成；否则先调用 ask_user_questions 向用户展示影响范围并请其明确确认，得到确认后才可调用 comic_delete_assets（confirm=true）执行物理删除。
+               - 彻底删除视觉资产（不可逆）：必须先调用 comic_delete_assets（confirm=false）查询影响范围（受影响镜头、已采用提示词、生成图数、运行中任务数）。若存在 runningTaskCount > 0，直接告知用户需先停止/等待任务完成；否则先调用 ask_user_questions 向用户展示影响范围并请其明确确认，得到确认后才可调用 comic_delete_assets（confirm=true）执行物理删除。
             """;
 
     private final AgentScopeModelFactory modelFactory;
@@ -459,10 +459,10 @@ public class ComicDramaAgenticRunner {
                 composeParams, (callId, args) -> executeComposePrompts(userId, sessionId, callId, projectId, defaultEpisodeId, textModel, args)
                         .onErrorResume(err -> Mono.just(errResult(callId, "comic_compose_prompts", err.getMessage())))));
 
-        // 5. 为缺失资产版本生成资产参考图
+        // 5. 为缺失资产图生成资产参考图
         Map<String, Object> genAssetsParams = schema(Map.of(
-                "shotRefs", arrayProp("目标镜头短序号（为空时检查当前分集所有镜头中真正缺少资产图的版本）", prop("string", "镜头短序号")),
-                "assetRefs", arrayProp("可选，精准指定要生成的资产版本短序号（如 [\"a1\"]，出自 comic_get_workspace_summary / comic_get_shot_detail 的 assets[].assetRef）", prop("string", "资产短序号")),
+                "shotRefs", arrayProp("目标镜头短序号（为空时检查当前分集所有镜头中真正缺少资产图的资产）", prop("string", "镜头短序号")),
+                "assetRefs", arrayProp("可选，精准指定要生成的视觉资产短序号（如 [\"a1\"]，出自 comic_get_workspace_summary / comic_get_shot_detail 的 assets[].assetRef）", prop("string", "资产短序号")),
                 "assetTypes", arrayProp("可选，按资产类型筛选：character（人物）/ scene（场景）/ prop（道具）", prop("string", "资产类型")),
                 "assetNames", arrayProp("可选，按资产名称精准筛选（匹配资产名或「资产名-版本名」）", prop("string", "资产名称")),
                 "model", prop("string", "可选的图片模型 ID（须出自已启用图片模型目录）"),
@@ -508,7 +508,7 @@ public class ComicDramaAgenticRunner {
                 "assetType", prop("string", "可选，按类型筛选：character（人物）/ scene（场景）/ prop（道具）"),
                 "keyword", prop("string", "可选，按资产名称或描述关键词筛选")), List.of());
         toolkit.registerAgentTool(agentTool("comic_list_project_assets",
-                "查询当前漫剧项目视觉资产库中的全部未归档资产（返回短序号 pa1、pa2...、版本信息、图片就绪状态和已关联镜头）。",
+                "查询当前漫剧项目视觉资产库中的全部未归档资产（返回短序号 pa1、pa2...、图片就绪状态和已关联镜头）。",
                 listAssetsParams, (callId, args) -> executeListProjectAssets(callId, projectId, defaultEpisodeId, args)
                         .onErrorResume(err -> Mono.just(errResult(callId, "comic_list_project_assets", err.getMessage())))));
 
@@ -519,8 +519,7 @@ public class ComicDramaAgenticRunner {
                 "targetAssetRefs", arrayProp("要关联或替换成的项目资产短序号数组（如 [\"pa1\"]）", prop("string", "项目资产短序号")),
                 "targetAssetNames", arrayProp("可选，要关联或替换成的项目资产精确名称数组", prop("string", "项目资产名称")),
                 "removeAssetRefs", arrayProp("要解除关联或被替换掉的项目资产短序号数组（如 [\"pa2\"]）", prop("string", "项目资产短序号")),
-                "removeAssetNames", arrayProp("可选，要解除关联或被替换掉的项目资产精确名称数组", prop("string", "项目资产名称")),
-                "versionName", prop("string", "可选，指定关联的资产版本名称（留空默认选取首个未归档版本）")),
+                "removeAssetNames", arrayProp("可选，要解除关联或被替换掉的项目资产精确名称数组", prop("string", "项目资产名称"))),
                 List.of("shotRef", "action"));
         toolkit.registerAgentTool(agentTool("comic_manage_shot_assets",
                 "对指定镜头的关联资产执行新增、解除关联或替换操作（不删除项目资产库中的资产，立即生效）。",
@@ -534,7 +533,7 @@ public class ComicDramaAgenticRunner {
                 "confirm", Map.of("type", "boolean", "description", "是否已向用户展示影响并获明确确认；首次调用必须传 false 做预检，用户确认后再传 true 执行删除")),
                 List.of("confirm"));
         toolkit.registerAgentTool(agentTool("comic_delete_assets",
-                "删除当前漫剧项目视觉资产库中的资产。confirm=false 时仅返回影响预检结果（受影响镜头、版本、生成图、运行中任务数）；confirm=true 时执行物理删除并清理关联（存在运行中生图任务时拦截）。",
+                "删除当前漫剧项目视觉资产库中的资产。confirm=false 时仅返回影响预检结果（受影响镜头、生成图、运行中任务数）；confirm=true 时执行物理删除并清理关联（存在运行中生图任务时拦截）。",
                 deleteAssetsParams, (callId, args) -> executeDeleteAssets(userId, sessionId, callId, projectId, defaultEpisodeId, args)
                         .onErrorResume(err -> Mono.just(errResult(callId, "comic_delete_assets", err.getMessage())))));
 
@@ -650,18 +649,19 @@ public class ComicDramaAgenticRunner {
                                 List<ComicDramaDtos.AssetVersion> activeVersions = versions.stream()
                                         .filter(v -> !"archived".equals(v.status())).toList();
                                 Set<String> activeVersionIds = new HashSet<>();
-                                List<Map<String, Object>> versionItems = new ArrayList<>();
+                                boolean anyReady = false;
+                                boolean anyGenerating = false;
                                 for (ComicDramaDtos.AssetVersion v : activeVersions) {
                                     activeVersionIds.add(v.id());
                                     boolean hasRefImg = v.referenceMedia() != null
                                             && v.referenceMedia().stream().anyMatch(this::hasImageLocation);
-                                    String imgStatus = (readyVersionIds.contains(v.id()) || hasRefImg) ? "ready"
-                                            : runningVersionIds.contains(v.id()) ? "generating" : "missing";
-                                    versionItems.add(Map.of(
-                                            "versionName", v.versionName(),
-                                            "imageStatus", imgStatus,
-                                            "status", v.status()));
+                                    if (readyVersionIds.contains(v.id()) || hasRefImg) {
+                                        anyReady = true;
+                                    } else if (runningVersionIds.contains(v.id())) {
+                                        anyGenerating = true;
+                                    }
                                 }
+                                String assetImageStatus = anyReady ? "ready" : anyGenerating ? "generating" : "missing";
                                 List<String> linkedShots = shotMapping.refToShot().entrySet().stream()
                                         .filter(e -> e.getValue().assetVersionIds() != null
                                                 && e.getValue().assetVersionIds().stream().anyMatch(activeVersionIds::contains))
@@ -674,8 +674,7 @@ public class ComicDramaAgenticRunner {
                                 item.put("name", asset.name());
                                 item.put("description", desc);
                                 item.put("hasScriptSource", StringUtils.hasText(asset.sourceEntityId()));
-                                item.put("versionCount", activeVersions.size());
-                                item.put("versions", versionItems);
+                                item.put("imageStatus", assetImageStatus);
                                 item.put("linkedShotRefs", linkedShots);
                                 return item;
                             }))
@@ -705,7 +704,6 @@ public class ComicDramaAgenticRunner {
         List<String> targetNames = toStringList(args.get("targetAssetNames"));
         List<String> removeRefs = toStringList(args.get("removeAssetRefs"));
         List<String> removeNames = toStringList(args.get("removeAssetNames"));
-        String preferredVersionName = str(args.get("versionName"));
 
         return comicDramaService.getWorkspace(projectId).flatMap(ws -> {
             ShotRefMapping shotMapping = buildShotMapping(ws, defaultEpisodeId);
@@ -735,15 +733,7 @@ public class ComicDramaAgenticRunner {
                             .flatMap(versions -> {
                                 List<ComicDramaDtos.AssetVersion> active = versions.stream()
                                         .filter(v -> !"archived".equals(v.status())).toList();
-                                ComicDramaDtos.AssetVersion chosen = null;
-                                if (StringUtils.hasText(preferredVersionName)) {
-                                    chosen = active.stream()
-                                            .filter(v -> preferredVersionName.equals(v.versionName()))
-                                            .findFirst().orElse(null);
-                                }
-                                if (chosen == null && !active.isEmpty()) {
-                                    chosen = active.get(0);
-                                }
+                                ComicDramaDtos.AssetVersion chosen = active.isEmpty() ? null : active.get(0);
                                 if (chosen != null) {
                                     return Mono.just(chosen.id());
                                 }
@@ -837,7 +827,6 @@ public class ComicDramaAgenticRunner {
                     preview.put("needsConfirmation", true);
                     preview.put("assetRefs", targets.stream().map(a -> assetMapping.idToRef().get(a.id())).toList());
                     preview.put("assetNames", targetNames);
-                    preview.put("versionCount", impact.versionCount());
                     preview.put("affectedMediaCount", impact.affectedMediaCount());
                     preview.put("affectedShotCount", impact.affectedShots().size());
                     preview.put("affectedShotRefs", affectedShotRefs);
@@ -1372,9 +1361,7 @@ public class ComicDramaAgenticRunner {
                     ComicDramaDtos.Asset asset = version == null ? null : assetById.get(version.assetId());
                     String type = asset == null || !StringUtils.hasText(asset.assetType()) ? "asset" : asset.assetType();
                     String baseName = asset == null || !StringUtils.hasText(asset.name()) ? "未命名资产" : asset.name().trim();
-                    String displayName = version != null && StringUtils.hasText(version.versionName())
-                            ? baseName + "-" + version.versionName().trim() : baseName;
-                    return new AssetVersionInfo(id, assetRef, type, baseName, displayName, status);
+                    return new AssetVersionInfo(id, assetRef, type, baseName, baseName, status);
                 });
             }
             missingByShot.put(shot.id(), shotMissing);
