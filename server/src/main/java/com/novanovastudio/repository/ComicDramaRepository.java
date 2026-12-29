@@ -521,7 +521,7 @@ public class ComicDramaRepository {
     public Mono<Long> insertBaseAssetFromScript(String projectId, ComicDramaDtos.Asset asset) {
         return databaseClient.sql("""
                 INSERT INTO comic_drama_assets(id, script_project_id, asset_type, source_entity_id, name,
-                    description, voice_preference, status)
+                    description, voice_preference, usage_status)
                 VALUES (:id, :projectId, :type, :sourceEntityId, :name, :description, CAST(:voice AS jsonb), 'active')
                 ON CONFLICT (script_project_id, asset_type, source_entity_id)
                     WHERE source_entity_id IS NOT NULL AND asset_type IN ('character', 'scene')

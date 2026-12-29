@@ -340,7 +340,19 @@ export default function ScriptWorkspacePage() {
         }
         setEntering(true);
         try {
-            await enterComicDrama(projectId, latestProject.revision);
+            const entered = await enterComicDrama(projectId, latestProject.revision);
+            useScriptStore.setState((state) => state.project && state.project.id === projectId
+                ? {
+                    project: {
+                        ...state.project,
+                        revision: entered.revision,
+                        stage: entered.stage,
+                        completionRate: entered.completionRate,
+                        updatedAt: entered.updatedAt,
+                        productionStarted: true,
+                    },
+                }
+                : state);
             const ws = await initializeComicDramaProject({
                 scriptProjectId: projectId,
                 projectType: latestProject.overview.contentType,
