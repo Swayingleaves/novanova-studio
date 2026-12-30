@@ -1427,7 +1427,12 @@ export function UnifiedStudioStage({
     const renderShotStatusTag = (shot: ComicDramaShot, media?: ComicDramaMediaResult) => {
         const pendingUpdate = pendingImpactTargets.has(`shot:${shot.id}`);
         if (media?.status === "processing" || media?.status === "queued") {
-            return <Tag color="processing" className="!m-0">渲染中</Tag>;
+            return (
+                <Tag className="m-0! inline-flex! items-center! gap-1! border-[var(--studio-primary-line)]! bg-[var(--studio-primary-soft)]! text-[var(--studio-action)]!">
+                    <Loader2 className="size-3 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                    <span>{media.status === "queued" ? "排队中" : "渲染中"}</span>
+                </Tag>
+            );
         }
         if (media?.status === "failed") {
             return <Tag color="error" className="!m-0">视频失败</Tag>;
@@ -1496,18 +1501,18 @@ export function UnifiedStudioStage({
             const statusText = stopping ? "正在停止…" : isQueued ? "排队等待中" : "视频渲染中";
             return (
                 <div
-                    className={`relative flex ${boxCls} flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border border-[color-mix(in_srgb,var(--studio-info)_35%,var(--studio-line))] bg-[var(--studio-surface-raised)] p-2 text-center`}
+                    className={`relative flex ${boxCls} flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border border-[color-mix(in_srgb,var(--studio-action)_36%,var(--studio-line))] bg-[var(--studio-surface-raised)] p-2 text-center`}
                     role="status"
                     aria-live="polite"
                     aria-label={statusText}
                 >
                     <div className="studio-skeleton studio-skeleton-media pointer-events-none absolute inset-0 opacity-55" aria-hidden="true" />
                     <div
-                        className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_90%_at_50%_0%,color-mix(in_srgb,var(--studio-info)_16%,transparent)_0%,transparent_72%)]"
+                        className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_90%_at_50%_0%,color-mix(in_srgb,var(--studio-action)_12%,transparent)_0%,transparent_72%)]"
                         aria-hidden="true"
                     />
                     <div className="relative z-10 flex items-center gap-1.5">
-                        <Loader2 className="size-3.5 shrink-0 animate-spin text-[var(--studio-info)]" aria-hidden="true" />
+                        <Loader2 className="size-3.5 shrink-0 animate-spin text-[var(--studio-action)] motion-reduce:animate-none" aria-hidden="true" />
                         <span className="text-xs font-medium text-[var(--studio-ink)]">{statusText}</span>
                     </div>
                     {media.taskId ? (
@@ -1518,7 +1523,7 @@ export function UnifiedStudioStage({
                                 e.stopPropagation();
                                 void handleStopMedia(media);
                             }}
-                            className="relative z-10 inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--studio-line-strong)] bg-[color-mix(in_srgb,var(--studio-surface)_86%,transparent)] px-2.5 py-1 text-[11px]! font-medium leading-none text-[var(--studio-muted)]! transition-colors hover:border-[color-mix(in_srgb,var(--studio-danger)_55%,var(--studio-line))] hover:bg-[color-mix(in_srgb,var(--studio-danger)_12%,var(--studio-surface))] hover:text-[var(--studio-danger)]! disabled:cursor-not-allowed disabled:opacity-55"
+                            className="relative z-10 inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--studio-line-strong)] bg-[color-mix(in_srgb,var(--studio-surface)_86%,transparent)] px-2.5 py-1 text-[11px]! font-medium leading-none text-[var(--studio-text)]! transition-colors hover:border-[color-mix(in_srgb,var(--studio-danger)_55%,var(--studio-line))] hover:bg-[color-mix(in_srgb,var(--studio-danger)_12%,var(--studio-surface))] hover:text-[var(--studio-danger)]! disabled:cursor-not-allowed disabled:opacity-55"
                         >
                             {stopping ? (
                                 <Loader2 className="size-2.5 shrink-0 animate-spin" aria-hidden="true" />
@@ -1529,7 +1534,7 @@ export function UnifiedStudioStage({
                         </button>
                     ) : null}
                     <div
-                        className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] animate-pulse bg-[color-mix(in_srgb,var(--studio-info)_55%,transparent)] motion-reduce:animate-none"
+                        className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] animate-pulse bg-[color-mix(in_srgb,var(--studio-action)_65%,transparent)] motion-reduce:animate-none"
                         aria-hidden="true"
                     />
                 </div>
@@ -1997,9 +2002,9 @@ export function UnifiedStudioStage({
                                                 <img src={activePreviewUrl} alt="" className="h-full max-h-[60dvh] w-full object-contain" />
                                             ) : activePreviewMedia?.status === "queued" || activePreviewMedia?.status === "processing" ? (
                                                 <div className="flex flex-col items-center gap-2 p-6 text-center">
-                                                    <Loader2 className="size-8 animate-spin text-[var(--studio-info)]" />
+                                                    <Loader2 className="size-8 animate-spin text-[var(--studio-action)] motion-reduce:animate-none" />
                                                     <div className="text-sm font-medium text-white">
-                                                        镜头 #{activeShot?.shotNumber} 视频渲染中
+                                                        镜头 #{activeShot?.shotNumber} {activePreviewMedia.status === "queued" ? "排队等待中" : "视频渲染中"}
                                                     </div>
                                                     {activePreviewMedia.taskId ? (
                                                         <Button
@@ -2618,7 +2623,7 @@ export function UnifiedStudioStage({
                                                 : isFailed
                                                     ? "bg-[color-mix(in_srgb,var(--studio-danger)_18%,var(--studio-surface))]"
                                                     : isRunning
-                                                        ? "bg-[color-mix(in_srgb,var(--studio-info)_18%,var(--studio-surface))]"
+                                                        ? "bg-[var(--studio-primary-soft)]"
                                                         : "bg-[var(--studio-surface-raised)]"
                                         }`}
                                     >

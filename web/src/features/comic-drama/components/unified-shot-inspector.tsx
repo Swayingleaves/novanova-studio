@@ -280,7 +280,7 @@ export function UnifiedShotInspector({
                     </div>
                 </div>
 
-                <div className="relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg border border-[var(--studio-line)] bg-black">
+                <div className={`relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-lg border bg-black ${!isVideo && !mediaUrl && (media?.status === "processing" || media?.status === "queued") ? "border-[color-mix(in_srgb,var(--studio-action)_36%,var(--studio-line))]" : "border-[var(--studio-line)]"}`}>
                     {isVideo ? (
                         <video src={mediaUrl} controls playsInline className="h-full w-full object-contain" />
                     ) : mediaUrl ? (
@@ -299,12 +299,12 @@ export function UnifiedShotInspector({
                                 >
                                     <div className="studio-skeleton studio-skeleton-media pointer-events-none absolute inset-0 opacity-55" aria-hidden="true" />
                                     <div
-                                        className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_90%_at_50%_0%,color-mix(in_srgb,var(--studio-info)_16%,transparent)_0%,transparent_72%)]"
+                                        className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_90%_at_50%_0%,color-mix(in_srgb,var(--studio-action)_12%,transparent)_0%,transparent_72%)]"
                                         aria-hidden="true"
                                     />
                                     <div className="relative z-10 flex flex-col items-center gap-1">
                                         <div className="flex items-center gap-1.5">
-                                            <Loader2 className="size-4 shrink-0 animate-spin text-[var(--studio-info)]" aria-hidden="true" />
+                                            <Loader2 className="size-4 shrink-0 animate-spin text-[var(--studio-action)] motion-reduce:animate-none" aria-hidden="true" />
                                             <span className="text-xs font-medium text-[var(--studio-ink)]">{statusText}</span>
                                         </div>
                                         <span className="text-[11px] text-[var(--studio-muted)]">
@@ -316,7 +316,7 @@ export function UnifiedShotInspector({
                                             type="button"
                                             disabled={Boolean(stoppingMediaId && !stopping)}
                                             onClick={() => onStopVideo(media)}
-                                            className="relative z-10 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--studio-line-strong)] bg-[color-mix(in_srgb,var(--studio-surface)_86%,transparent)] px-3 py-1 text-[11px]! font-medium leading-none text-[var(--studio-muted)]! transition-colors hover:border-[color-mix(in_srgb,var(--studio-danger)_55%,var(--studio-line))] hover:bg-[color-mix(in_srgb,var(--studio-danger)_12%,var(--studio-surface))] hover:text-[var(--studio-danger)]! disabled:cursor-not-allowed disabled:opacity-55"
+                                            className="relative z-10 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--studio-line-strong)] bg-[color-mix(in_srgb,var(--studio-surface)_86%,transparent)] px-3 py-1 text-[11px]! font-medium leading-none text-[var(--studio-text)]! transition-colors hover:border-[color-mix(in_srgb,var(--studio-danger)_55%,var(--studio-line))] hover:bg-[color-mix(in_srgb,var(--studio-danger)_12%,var(--studio-surface))] hover:text-[var(--studio-danger)]! disabled:cursor-not-allowed disabled:opacity-55"
                                         >
                                             {stopping ? (
                                                 <Loader2 className="size-2.5 shrink-0 animate-spin" aria-hidden="true" />
@@ -327,7 +327,7 @@ export function UnifiedShotInspector({
                                         </button>
                                     ) : null}
                                     <div
-                                        className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] animate-pulse bg-[color-mix(in_srgb,var(--studio-info)_55%,transparent)] motion-reduce:animate-none"
+                                        className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] animate-pulse bg-[color-mix(in_srgb,var(--studio-action)_65%,transparent)] motion-reduce:animate-none"
                                         aria-hidden="true"
                                     />
                                 </div>
