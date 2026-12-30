@@ -15,18 +15,16 @@ import {
 } from "lucide-react";
 
 import { downloadComicDramaExportVideo } from "@/services/api/server-media";
-import {
-    downloadBlobAsMp4,
-    synthesizeEpisodeVideoInBrowser,
-    uploadSynthesizedEpisodeVideo,
-    type StoryboardExportProgress,
-    type SynthesizedEpisodeVideo,
-} from "../lib/browser-storyboard-export";
+import { downloadBlobAsMp4 } from "../lib/browser-storyboard-export";
 import {
     buildEpisodeSynthesisPlan,
     type EpisodeExportResolution,
 } from "../lib/episode-video-synthesis-plan";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
+import {
+    buildEpisodeSynthesisTaskKey,
+    useEpisodeSynthesisStore,
+} from "../stores/use-episode-synthesis-store";
 
 type EpisodeMergedVideoPanelProps = {
     episodeId: string;
@@ -74,82 +72,31 @@ export function EpisodeMergedVideoPanel({
     const pendingTimelineTexts = useComicDramaStore((state) => state.pendingTimelineTexts);
     const pendingTimelineVoices = useComicDramaStore((state) => state.pendingTimelineVoices);
     const episodeExports = useComicDramaStore((state) => state.episodeExports);
-    const setEpisodeExport = useComicDramaStore((state) => state.setEpisodeExport);
-    const setEpisodeExportStatus = useComicDramaStore((state) => state.setEpisodeExportStatus);
 
+    const projectId = workspace?.projectId || "";
     const exportKey = episodeId || "all";
+    const taskKey = buildEpisodeSynthesisTaskKey(projectId, exportKey);
     const savedExport = episodeExports[exportKey] ?? null;
 
-    const [resolution, setResolution] = useState<EpisodeExportResolution>("720p");
-    const [synthesizing, setSynthesizing] = useState(false);
-    const [synthesisProgress, setSynthesisProgress] = useState<StoryboardExportProgress>({ percent: 0, message: "" });
-    const [synthesisError, setSynthesisError] = useState("");
-    const [localResult, setLocalResult] = useState<SynthesizedEpisodeVideo | null>(null);
-    const [uploading, setUploading] = useState(false);
-    const [uploadProgress, setUploadProgress] = useState<StoryboardExportProgress>({ percent: 0, message: "" });
+    const task = useEpisodeSynthesisStore((state) => (projectId ? state.tasks[taskKey] : undefined));
+    const setTaskResolution = useEpisodeSynthesisStore((state) => state.setResolution);
+    const touchTask = useEpisodeSynthesisStore((state) => state.touchTask);
+    const clearTaskError = useEpisodeSynthesisStore((state) => state.clearError);
+    const discardTaskLocalResult = useEpisodeSynthesisStore((state) => state.discardLocalResult);
+    const startSynthesis = useEpisodeSynthesisStore((state) => state.startSynthesis);
+    const cancelSynthesis = useEpisodeSynthesisStore((state) => state.cancelSynthesis);
+    const uploadLocalResult = useEpisodeSynthesisStore((state) => state.uploadLocalResult);
+
+    const resolution: EpisodeExportResolution = task?.resolution ?? "720p";
+    const synthesizing = task?.phase === "synthesizing";
+    const uploading = task?.phase === "uploading";
+    const synthesisProgress = task?.synthesisProgress ?? { percent: 0, message: "" };
+    const synthesisError = task?.synthesisError ?? "";
+    const localResult = task?.localResult ?? null;
+    const uploadProgress = task?.uploadProgress ?? { percent: 0, message: "" };
+
     const [downloadingSaved, setDownloadingSaved] = useState(false);
-
-    const abortRef = useRef<AbortController | null>(null);
-    const localBlobUrlRef = useRef<string | null>(null);
     const lastHandledAutoStartRef = useRef<number>(0);
-
-    const revokeLocalUrl = useCallback((url?: string | null) => {
-        if (url) {
-            URL.revokeObjectURL(url);
-        }
-        if (!url || localBlobUrlRef.current === url) {
-            localBlobUrlRef.current = null;
-        }
-    }, []);
-
-    // 切换分集或组件卸载时中止合成并释放本地 Blob URL，防止内存泄漏与串集
-    useEffect(() => {
-        return () => {
-            abortRef.current?.abort();
-            abortRef.current = null;
-            if (localBlobUrlRef.current) {
-                URL.revokeObjectURL(localBlobUrlRef.current);
-                localBlobUrlRef.current = null;
-            }
-        };
-    }, [exportKey]);
-
-    useEffect(() => {
-        setLocalResult((prev) => {
-            if (prev?.blobUrl) revokeLocalUrl(prev.blobUrl);
-            return null;
-        });
-        setSynthesisError("");
-        setSynthesizing(false);
-        setSynthesisProgress({ percent: 0, message: "" });
-    }, [exportKey, revokeLocalUrl]);
-
-    // 将合成/上传实时进度同步到 store，供顶栏「一键导出」按钮展示 loading 与百分比
-    useEffect(() => {
-        if (synthesizing) {
-            setEpisodeExportStatus({
-                episodeId: exportKey,
-                phase: "synthesizing",
-                percent: Math.max(0, Math.min(100, Math.round(synthesisProgress.percent))),
-                message: synthesisProgress.message || "正在浏览器本地合成…",
-            });
-        } else if (uploading) {
-            setEpisodeExportStatus({
-                episodeId: exportKey,
-                phase: "uploading",
-                percent: Math.max(0, Math.min(100, Math.round(uploadProgress.percent))),
-                message: uploadProgress.message || "正在上传保存…",
-            });
-        } else {
-            setEpisodeExportStatus(null);
-        }
-    }, [exportKey, synthesizing, synthesisProgress.percent, synthesisProgress.message, uploading, uploadProgress.percent, uploadProgress.message, setEpisodeExportStatus]);
-
-    useEffect(() => {
-        return () => {
-            setEpisodeExportStatus(null);
-        };
-    }, [setEpisodeExportStatus]);
 
     const plan = useMemo(() => {
         if (!workspace) return null;
@@ -180,46 +127,23 @@ export function EpisodeMergedVideoPanel({
         return `${projectTitle}-${epLabel}.mp4`;
     }, [workspace, episodeId]);
 
-    const runSynthesis = useCallback(async (targetResolution: EpisodeExportResolution) => {
-        if (!plan || plan.includedShots.length === 0 || synthesizing) return;
-        abortRef.current?.abort();
-        const controller = new AbortController();
-        abortRef.current = controller;
+    const hasLocalResult = Boolean(localResult?.blobUrl);
+    useEffect(() => {
+        if (!projectId || !hasLocalResult) return;
+        touchTask(projectId, exportKey);
+    }, [projectId, exportKey, hasLocalResult, touchTask]);
 
-        setSynthesizing(true);
-        setSynthesisError("");
-        setSynthesisProgress({ percent: 2, message: "正在初始化浏览器视频编码器…" });
-        try {
-            const result = await synthesizeEpisodeVideoInBrowser(plan.snapshot, {
-                resolution: targetResolution,
-                onProgress: (p) => setSynthesisProgress(p),
-                signal: controller.signal,
-            });
-            if (controller.signal.aborted) {
-                URL.revokeObjectURL(result.blobUrl);
-                return;
-            }
-            setLocalResult((prev) => {
-                if (prev?.blobUrl) revokeLocalUrl(prev.blobUrl);
-                return result;
-            });
-            localBlobUrlRef.current = result.blobUrl;
-            message.success("已在浏览器本地合成完成，可立即预览、下载或上传保存");
-        } catch (error) {
-            if (error instanceof DOMException && error.name === "AbortError") {
-                message.info("已取消本地成片合成");
-            } else {
-                const msg = error instanceof Error ? error.message : "浏览器端成片合成失败";
-                setSynthesisError(msg);
-                message.error(msg);
-            }
-        } finally {
-            if (abortRef.current === controller) {
-                abortRef.current = null;
-                setSynthesizing(false);
-            }
-        }
-    }, [plan, synthesizing, revokeLocalUrl, message]);
+    const runSynthesis = useCallback((targetResolution: EpisodeExportResolution) => {
+        if (!projectId || !plan || plan.includedShots.length === 0 || synthesizing || uploading) return;
+        void startSynthesis({
+            projectId,
+            episodeId: exportKey,
+            snapshot: plan.snapshot,
+            resolution: targetResolution,
+            onSuccess: () => message.success("已在浏览器本地合成完成，可立即预览、下载或上传保存"),
+            onError: (msg) => message.error(msg),
+        });
+    }, [projectId, exportKey, plan, synthesizing, uploading, startSynthesis, message]);
 
     const triggerSynthesize = useCallback(() => {
         if (!plan) return;
@@ -261,48 +185,31 @@ export function EpisodeMergedVideoPanel({
             message.info("当前分集正在本地合成中，请稍候…");
             return;
         }
+        if (uploading) {
+            message.info("当前分集成片正在上传保存中，请稍候…");
+            return;
+        }
         if (localResult) {
             message.info("当前分集已完成本地合成，可直接在下方预览、下载或上传保存");
             return;
         }
         triggerSynthesize();
-    }, [autoStartNonce, plan, synthesizing, localResult, triggerSynthesize, message]);
+    }, [autoStartNonce, plan, synthesizing, uploading, localResult, triggerSynthesize, message]);
 
-    const handleUploadToServer = async () => {
-        if (!workspace || !localResult || uploading) return;
-        setUploading(true);
-        setUploadProgress({ percent: 5, message: "正在准备上传…" });
-        try {
-            if (onBeforeUpload) {
-                const ok = await onBeforeUpload();
-                if (!ok) {
-                    setUploading(false);
-                    return;
-                }
-            }
-            const saved = await uploadSynthesizedEpisodeVideo({
-                projectId: workspace.projectId,
-                episodeId: episodeId === "all" ? null : episodeId,
-                synthesized: localResult,
-                onProgress: (p) => setUploadProgress(p),
-            });
-            setEpisodeExport(episodeId, saved);
-            const oldUrl = localResult.blobUrl;
-            setLocalResult(null);
-            revokeLocalUrl(oldUrl);
-            message.success("成片已上传并保存到服务端，刷新或切换分集后可直接回显");
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : "上传保存成片失败");
-        } finally {
-            setUploading(false);
-        }
+    const handleUploadToServer = () => {
+        if (!projectId || !localResult || uploading || synthesizing) return;
+        void uploadLocalResult({
+            projectId,
+            episodeId: exportKey,
+            onBeforeUpload,
+            onSuccess: () => message.success("成片已上传并保存到服务端，刷新或切换分集后可直接回显"),
+            onError: (msg) => message.error(msg),
+        });
     };
 
     const handleDiscardLocal = () => {
-        if (!localResult) return;
-        const oldUrl = localResult.blobUrl;
-        setLocalResult(null);
-        revokeLocalUrl(oldUrl);
+        if (!projectId || !localResult) return;
+        discardTaskLocalResult(projectId, exportKey);
     };
 
     const handleDownloadSaved = async () => {
@@ -367,23 +274,27 @@ export function EpisodeMergedVideoPanel({
                 <div className="flex flex-wrap items-center gap-2">
                     <Segmented<EpisodeExportResolution>
                         size="small"
+                        className="ring-1 ring-[var(--studio-line)]"
                         value={resolution}
                         disabled={synthesizing || uploading}
-                        onChange={setResolution}
+                        onChange={(val) => setTaskResolution(projectId, exportKey, val)}
                         options={[
                             { label: "720p", value: "720p" },
                             { label: "1080p", value: "1080p" },
                         ]}
                     />
                     {synthesizing ? (
-                        <Button
-                            size="small"
-                            danger
-                            icon={<Square className="size-3" />}
-                            onClick={() => abortRef.current?.abort()}
+                        <button
+                            type="button"
+                            onClick={() => {
+                                cancelSynthesis(projectId, exportKey);
+                                message.info("已取消本地成片合成");
+                            }}
+                            className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md border border-[color-mix(in_srgb,var(--studio-danger)_38%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-danger)_10%,var(--studio-surface-raised))] px-2.5 text-xs! font-medium text-[var(--studio-danger)]! transition-colors hover:border-[color-mix(in_srgb,var(--studio-danger)_65%,var(--studio-line))] hover:bg-[color-mix(in_srgb,var(--studio-danger)_18%,var(--studio-surface-raised))]"
                         >
-                            取消合成
-                        </Button>
+                            <Square className="size-2.5 fill-current" aria-hidden="true" />
+                            <span>取消合成</span>
+                        </button>
                     ) : (
                         <Tooltip title={plan.includedShots.length === 0 ? "请先生成至少一个镜头视频" : "在浏览器端本地合成 MP4 并立即预览"}>
                             <Button
@@ -421,7 +332,7 @@ export function EpisodeMergedVideoPanel({
                     showIcon
                     title="浏览器本地合成失败"
                     description={synthesisError}
-                    closable={{ onClose: () => setSynthesisError("") }}
+                    closable={{ onClose: () => clearTaskError(projectId, exportKey) }}
                 />
             ) : null}
 

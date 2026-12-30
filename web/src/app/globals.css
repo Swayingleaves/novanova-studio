@@ -1999,6 +1999,17 @@ html[data-theme="purple"] {
     background: var(--studio-primary-soft);
 }
 
+/* Ant Design 禁用态 Segmented 默认用浅灰禁用色盖住选中项文字，且 :hover/:focus 优先级高达 (0,4,0)；这里提升特异性并覆写交互态，保证暗色主题下文字始终清晰可读。 */
+.ant-segmented .ant-segmented-item.ant-segmented-item-selected.ant-segmented-item-disabled,
+.ant-segmented .ant-segmented-item.ant-segmented-item-selected.ant-segmented-item-disabled:hover,
+.ant-segmented .ant-segmented-item.ant-segmented-item-selected.ant-segmented-item-disabled:focus,
+.ant-segmented.ant-segmented-disabled .ant-segmented-item.ant-segmented-item-selected,
+.ant-segmented.ant-segmented-disabled .ant-segmented-item.ant-segmented-item-selected:hover,
+.ant-segmented.ant-segmented-disabled .ant-segmented-item.ant-segmented-item-selected:focus {
+    color: var(--studio-action-foreground);
+    background: color-mix(in srgb, var(--studio-action) 65%, var(--studio-surface-raised));
+}
+
 .creation-composer-submit.ant-btn,
 .creation-composer-submit-trigger {
     align-items: center;

@@ -175,8 +175,6 @@ type ComicDramaState = {
     episodeExports: Record<string, VideoCompositionTask | null>;
     /** 跨组件唤起「成片预览 → 本集成片」的请求信号。 */
     episodeExportRequest: { episodeId: string; autoStart: boolean; nonce: number } | null;
-    /** 当前分集浏览器端成片合成或上传的实时状态，用于顶栏按钮展示 loading 与进度。 */
-    episodeExportStatus: { episodeId: string; phase: "idle" | "synthesizing" | "uploading"; percent: number; message: string } | null;
 
     loadWorkspace: (projectId: string) => Promise<void>;
     reloadWorkspace: () => Promise<void>;
@@ -232,8 +230,6 @@ type ComicDramaState = {
     requestEpisodeExportView: (episodeId: string, autoStart?: boolean) => void;
     /** 清空跳转成片预览请求信号。 */
     clearEpisodeExportRequest: () => void;
-    /** 更新当前分集导出状态供顶栏按钮回显 loading 与进度。 */
-    setEpisodeExportStatus: (status: ComicDramaState["episodeExportStatus"]) => void;
 
     updateSettings: (settings: ComicDramaSettings) => Promise<ComicDramaMutationResult>;
     updateCover: (coverUrl: string) => Promise<void>;
@@ -356,7 +352,6 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
     timelineSaveError: "",
     episodeExports: {},
     episodeExportRequest: null,
-    episodeExportStatus: null,
 
     loadWorkspace: async (projectId: string) => {
         const switchingProject = get().workspace?.projectId !== projectId;
@@ -383,7 +378,6 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
                 activeOperationSessionId: "",
                 episodeExports: {},
                 episodeExportRequest: null,
-                episodeExportStatus: null,
             } : {}),
             loading: true,
             refreshing: false,
@@ -655,8 +649,6 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
     }),
 
     clearEpisodeExportRequest: () => set({ episodeExportRequest: null }),
-
-    setEpisodeExportStatus: (episodeExportStatus) => set({ episodeExportStatus }),
 
     updateCover: async (coverUrl) => {
         const workspace = get().workspace;
@@ -1040,7 +1032,6 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
             timelineSaveError: "",
             episodeExports: {},
             episodeExportRequest: null,
-            episodeExportStatus: null,
         });
     },
 }));

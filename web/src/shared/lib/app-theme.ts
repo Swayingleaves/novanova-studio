@@ -174,6 +174,9 @@ export function getAntThemeConfig(resolvedTheme: ResolvedTheme): ThemeConfig {
                 buttonSolidCheckedActiveBg: brand.active,
             },
             Segmented: {
+                trackBg: p.fillSecondary,
+                itemColor: p.textSecondary,
+                itemHoverColor: p.text,
                 itemSelectedBg: brand.primary,
                 itemSelectedColor: brand.foreground,
             },
