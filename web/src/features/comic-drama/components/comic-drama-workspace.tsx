@@ -347,7 +347,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
         { key: "assets", idx: 2, label: "资产图", value: `${episodeStats.readyUsedAssets}/${episodeStats.usedAssetCount}`, done: episodeStats.shotCount > 0 && episodeStats.readyUsedAssets === episodeStats.usedAssetCount, onClick: () => setActiveDrawer("assets") },
         { key: "prompts", idx: 3, label: "提示词", value: `${episodeStats.promptReadyCount}/${episodeStats.shotCount}`, done: episodeStats.shotCount > 0 && episodeStats.promptReadyCount === episodeStats.shotCount, onClick: () => setShotFilterRequest("missingPrompt") },
         { key: "videos", idx: 4, label: "视频", value: `${episodeStats.videoReadyCount}/${episodeStats.shotCount}`, done: episodeStats.shotCount > 0 && episodeStats.videoReadyCount === episodeStats.shotCount, onClick: () => setShotFilterRequest("missingVideo") },
-        { key: "export", idx: 5, label: "成片", value: episodeStats.exported ? "已存" : "待合", done: episodeStats.exported, onClick: () => openEpisodeExport(!episodeStats.exported) },
+        { key: "export", idx: 5, label: "成片", value: episodeStats.exported ? "已存" : "待合", done: episodeStats.exported, onClick: () => openEpisodeExport(false) },
     ];
 
     const moreMenuItems = [
@@ -541,7 +541,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                             </div>
                             <div className="flex items-center gap-2">
                                 {episodeStats.videoReadyCount > 0 ? (
-                                    <Button size="small" type="primary" icon={<Film className="size-3.5" />} onClick={() => openEpisodeExport(true)}>
+                                    <Button size="small" type="primary" icon={<Film className="size-3.5" />} onClick={() => openEpisodeExport(false)}>
                                         前往合成成片
                                     </Button>
                                 ) : null}

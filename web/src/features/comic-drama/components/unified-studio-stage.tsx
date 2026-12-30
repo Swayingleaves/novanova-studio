@@ -1032,6 +1032,8 @@ export function UnifiedStudioStage({
         setPreviewPlaying(false);
         if (episodeExportRequest.autoStart) {
             setMergedAutoStartNonce((n) => n + 1);
+        } else {
+            setMergedAutoStartNonce(0);
         }
         clearEpisodeExportRequest();
     }, [episodeExportRequest, clearEpisodeExportRequest]);
@@ -1042,8 +1044,17 @@ export function UnifiedStudioStage({
         setPreviewPlaying(false);
         if (autoStart) {
             setMergedAutoStartNonce((n) => n + 1);
+        } else {
+            setMergedAutoStartNonce(0);
         }
     };
+
+    // 离开本集成片子视图时重置自动合成信号，避免重新挂载时残留触发
+    useEffect(() => {
+        if (viewMode !== "preview" || previewSubMode !== "merged") {
+            setMergedAutoStartNonce(0);
+        }
+    }, [viewMode, previewSubMode]);
 
     const handleExportCurrentEpisode = async (): Promise<boolean> => {
         openMergedPreview(true);
@@ -1865,13 +1876,13 @@ export function UnifiedStudioStage({
                                         </Button>
                                     ) : null}
                                     {episodeShots.length > 0 ? (
-                                        <Tooltip title={episodeShots.length - stats.missingVideo === 0 ? "请先生成至少一个镜头视频" : "在浏览器端本地合成 MP4 并预览"}>
+                                        <Tooltip title={episodeShots.length - stats.missingVideo === 0 ? "请先生成至少一个镜头视频" : "前往本集成片页，确认清晰度后在浏览器端本地合成 MP4"}>
                                             <Button
                                                 size="small"
                                                 type="primary"
                                                 icon={<Film className="size-3.5" />}
                                                 disabled={episodeShots.length - stats.missingVideo === 0}
-                                                onClick={() => openMergedPreview(true)}
+                                                onClick={() => openMergedPreview(false)}
                                             >
                                                 合成成片
                                             </Button>
@@ -2116,7 +2127,7 @@ export function UnifiedStudioStage({
                                                     type="primary"
                                                     icon={<Film className="size-3.5" />}
                                                     disabled={episodeShots.length - stats.missingVideo === 0}
-                                                    onClick={() => openMergedPreview(true)}
+                                                    onClick={() => openMergedPreview(false)}
                                                 >
                                                     合成整集 MP4
                                                 </Button>
@@ -2626,7 +2637,7 @@ export function UnifiedStudioStage({
                             size="small"
                             icon={<Download className="size-3.5" />}
                             disabled={episodeShots.length - stats.missingVideo === 0}
-                            onClick={() => void handleExportCurrentEpisode()}
+                            onClick={() => openMergedPreview(false)}
                         >
                             合成成片
                         </Button>
