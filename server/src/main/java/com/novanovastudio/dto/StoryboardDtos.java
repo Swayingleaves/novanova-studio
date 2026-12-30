@@ -167,15 +167,26 @@ public final class StoryboardDtos {
             @NotNull(message = "business.linkedAssetsAreRequired") @Size(max = 300, message = "business.atMost300LinkedAssets")
             List<@NotBlank(message = "business.linkedAssetIDIsRequired") @Size(max = 128, message = "business.invalidLinkedAssetIDLength") String> assetIds,
             @Size(max = 2000) String actionDescription,
-            @Size(max = 1000) String composition) {
+            @Size(max = 1000) String composition,
+            @Size(max = 120) String screenTextCallout) {
 
-        /** 兼容无动作/构图扩展字段的 11 参构造。 */
+        /** 兼容无动作/构图/花字扩展字段的 11 参构造。 */
         public StoryboardShot(String id, Integer shotNumber, Integer durationSeconds, String visualDescription,
                               String shotSize, String lightingAtmosphere, String dialogueVoiceover,
                               String soundEffect, String cameraMovement, String finalPrompt,
                               List<String> assetIds) {
             this(id, shotNumber, durationSeconds, visualDescription, shotSize, lightingAtmosphere,
-                    dialogueVoiceover, soundEffect, cameraMovement, finalPrompt, assetIds, null, null);
+                    dialogueVoiceover, soundEffect, cameraMovement, finalPrompt, assetIds, null, null, "");
+        }
+
+        /** 兼容无花字扩展字段的 13 参构造。 */
+        public StoryboardShot(String id, Integer shotNumber, Integer durationSeconds, String visualDescription,
+                              String shotSize, String lightingAtmosphere, String dialogueVoiceover,
+                              String soundEffect, String cameraMovement, String finalPrompt,
+                              List<String> assetIds, String actionDescription, String composition) {
+            this(id, shotNumber, durationSeconds, visualDescription, shotSize, lightingAtmosphere,
+                    dialogueVoiceover, soundEffect, cameraMovement, finalPrompt, assetIds,
+                    actionDescription, composition, "");
         }
     }
 
@@ -223,7 +234,16 @@ public final class StoryboardDtos {
             @ToolParam(name = "dialogueVoiceover", required = false, description = "对白或旁白") String dialogueVoiceover,
             @ToolParam(name = "soundEffect", required = false, description = "环境声或动作音效") String soundEffect,
             @ToolParam(name = "cameraMovement", required = false, description = "运镜方式；单镜≥10秒的长片段直接填写多段调度走向（如：全景缓推至中景 → 硬切手背特写 → 切回中近景）") String cameraMovement,
-            @ToolParam(name = "assetReferenceKeys", required = true, description = "当前镜头出现的资产referenceKey数组，无关联资产时传空数组[]") List<String> assetReferenceKeys) {
+            @ToolParam(name = "assetReferenceKeys", required = true, description = "当前镜头出现的资产referenceKey数组，无关联资产时传空数组[]") List<String> assetReferenceKeys,
+            @ToolParam(name = "screenTextCallout", required = false, description = "可选，仅当剧情需要观众看清文字证据、规则、数字或身份牌时填写简短画面花字提示（建议不超过24字），无此需求留空字符串") String screenTextCallout) {
+
+        /** 兼容不含花字提示的 9 参构造。 */
+        public GeneratedStoryboardShot(Integer shotNumber, Integer durationSeconds, String visualDescription,
+                                       String shotSize, String lightingAtmosphere, String dialogueVoiceover,
+                                       String soundEffect, String cameraMovement, List<String> assetReferenceKeys) {
+            this(shotNumber, durationSeconds, visualDescription, shotSize, lightingAtmosphere,
+                    dialogueVoiceover, soundEffect, cameraMovement, assetReferenceKeys, "");
+        }
     }
 
     /**

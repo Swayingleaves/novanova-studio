@@ -775,7 +775,8 @@ public class ComicDramaAgenticRunner {
                                     fresh.composition(), fresh.visualDescription(), fresh.actionDescription(),
                                     fresh.cameraMovement(), fresh.lightingAtmosphere(), fresh.dialogueVoiceover(),
                                     fresh.soundDescription(), fresh.styleOverride(), fresh.includeSubtitles(),
-                                    fresh.productionStatus(), nextIds, fresh.revision(), fresh.createdAt(), fresh.updatedAt());
+                                    fresh.productionStatus(), nextIds, fresh.revision(), fresh.createdAt(), fresh.updatedAt(),
+                                    fresh.screenTextCallout());
                             return comicDramaService.saveShot(new ComicDramaDtos.SaveShotRequest(projectId, latest.revision(), updated))
                                     .map(saved -> {
                                         Map<String, Object> out = new LinkedHashMap<>();
@@ -1274,7 +1275,8 @@ public class ComicDramaAgenticRunner {
         return new ComicDramaDtos.Shot(base.id(), base.sourceEpisodeId(), base.sourceSceneId(), base.sourceScriptExcerpt(),
                 base.shotNumber(), base.sortOrder(), duration, shotSize, base.composition(), visual, action,
                 cameraMovement, lighting, dialogue, sound, base.styleOverride(), base.includeSubtitles(),
-                base.productionStatus(), base.assetVersionIds(), base.revision(), base.createdAt(), base.updatedAt());
+                base.productionStatus(), base.assetVersionIds(), base.revision(), base.createdAt(), base.updatedAt(),
+                base.screenTextCallout());
     }
 
     private String pick(String incoming, String fallback, String label, List<String> updatedFields) {

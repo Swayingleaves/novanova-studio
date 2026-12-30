@@ -2,6 +2,7 @@ package com.novanovastudio.service;
 
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.ComicDramaDtos;
@@ -530,6 +531,7 @@ public final class ComicDramaPromptReferences {
             sb.append("light=").append(safe(shot.lightingAtmosphere())).append('\n');
             sb.append("dlg=").append(safe(shot.dialogueVoiceover())).append('\n');
             sb.append("snd=").append(safe(shot.soundDescription())).append('\n');
+            sb.append("callout=").append(safe(shot.screenTextCallout())).append('\n');
             sb.append("sub=").append(shot.includeSubtitles()).append('\n');
         }
         sb.append("style=").append(effectiveStyle).append('\n');
@@ -578,6 +580,64 @@ public final class ComicDramaPromptReferences {
             return !savedDigest.equals(currentDigest);
         }
         return false;
+    }
+
+    /** 视频结果过期判定结果。 */
+    public record VideoStaleEvaluation(boolean stale, String reason) {
+        public static final VideoStaleEvaluation FRESH = new VideoStaleEvaluation(false, "");
+    }
+
+    /**
+     * 评估已有视频结果是否因上游变更、补齐参考图、参考图变更或提示词更新而过期。
+     */
+    public static VideoStaleEvaluation evaluateVideoStale(
+            ComicDramaDtos.MediaResult videoMedia,
+            ComicDramaDtos.PromptVersion adoptedPrompt,
+            List<ShotReferenceImage> currentRefs) {
+        if (videoMedia == null) {
+            return VideoStaleEvaluation.FRESH;
+        }
+        List<String> reasons = new ArrayList<>();
+        JSONObject snapshot = videoMedia.inputSnapshot();
+        List<ShotReferenceImage> safeCurrentRefs = currentRefs == null ? List.of() : currentRefs;
+        JSONArray savedRefs = snapshot == null ? null : snapshot.getJSONArray("referenceImages");
+
+        if ("needsUpdate".equals(videoMedia.status())) {
+            reasons.add("上游设定已变更");
+        }
+        if (!safeCurrentRefs.isEmpty() && snapshot != null) {
+            String savedMode = snapshot.getString("videoGenerationMode");
+            boolean hasRefCount = snapshot.containsKey("referenceCount") && snapshot.get("referenceCount") != null;
+            int savedRefCount = hasRefCount ? snapshot.getIntValue("referenceCount") : -1;
+            boolean savedEmptyRefs = savedRefs == null || savedRefs.isEmpty();
+            boolean wasTextToVideo = VideoGenerationMode.TEXT_TO_VIDEO.equals(savedMode)
+                    || (hasRefCount && savedRefCount == 0)
+                    || (!StringUtils.hasText(savedMode) && !hasRefCount && savedEmptyRefs);
+            if (wasTextToVideo) {
+                reasons.add("已补齐参考图（旧视频为文生视频）");
+            }
+        }
+        if (savedRefs != null && !savedRefs.isEmpty()
+                && !referenceIdentitiesEqual(savedRefs, mapping(safeCurrentRefs))) {
+            reasons.add("关联参考图已变更");
+        }
+        if (adoptedPrompt != null) {
+            String savedPromptVersionId = snapshot == null ? null : snapshot.getString("promptVersionId");
+            if (StringUtils.hasText(savedPromptVersionId)) {
+                if (!savedPromptVersionId.equals(adoptedPrompt.id())) {
+                    reasons.add("最终提示词已更新");
+                }
+            } else if (snapshot != null && StringUtils.hasText(snapshot.getString("prompt"))) {
+                String savedBody = stripReferenceSection(snapshot.getString("prompt"));
+                String adoptedBody = stripReferenceSection(adoptedPrompt.prompt());
+                if (!savedBody.equals(adoptedBody)) {
+                    reasons.add("最终提示词已更新");
+                }
+            }
+        }
+        return reasons.isEmpty()
+                ? VideoStaleEvaluation.FRESH
+                : new VideoStaleEvaluation(true, String.join(" · ", reasons));
     }
 
     /**

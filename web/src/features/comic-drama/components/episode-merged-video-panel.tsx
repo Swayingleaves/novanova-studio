@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, App, Button, Progress, Segmented, Tag, Tooltip } from "antd";
 import {
     AlertTriangle,
+    Captions,
     CheckCircle2,
     CloudUpload,
     Download,
@@ -29,6 +30,10 @@ import {
 type EpisodeMergedVideoPanelProps = {
     episodeId: string;
     realVideoDurations?: Record<string, number>;
+    /** 当前分集中视频已过期的镜头摘要（非阻断提示，可一键打开重生成弹窗）。 */
+    staleShots?: Array<{ shotId: string; shotNumber: number; reason: string }>;
+    /** 点击「含 N 镜视频已过期」标签时回调。 */
+    onRegenerateStaleShots?: (shotIds: string[]) => void;
     /** 外部触发自动开始合成的递增信号（如点击工具栏「合成成片」或顶栏「一键导出」）。 */
     autoStartNonce?: number;
     /** 弹窗等紧凑容器内适当缩减播放器高度。 */
@@ -63,6 +68,8 @@ function missingReasonText(status: "missing" | "generating" | "failed"): string 
 export function EpisodeMergedVideoPanel({
     episodeId,
     realVideoDurations,
+    staleShots = [],
+    onRegenerateStaleShots,
     autoStartNonce = 0,
     compact = false,
     onBeforeUpload,
@@ -72,6 +79,7 @@ export function EpisodeMergedVideoPanel({
     const pendingTimelineTexts = useComicDramaStore((state) => state.pendingTimelineTexts);
     const pendingTimelineVoices = useComicDramaStore((state) => state.pendingTimelineVoices);
     const episodeExports = useComicDramaStore((state) => state.episodeExports);
+    const syncTimelineSubtitles = useComicDramaStore((state) => state.syncTimelineSubtitles);
 
     const projectId = workspace?.projectId || "";
     const exportKey = episodeId || "all";
@@ -96,6 +104,7 @@ export function EpisodeMergedVideoPanel({
     const uploadProgress = task?.uploadProgress ?? { percent: 0, message: "" };
 
     const [downloadingSaved, setDownloadingSaved] = useState(false);
+    const [syncingSubtitles, setSyncingSubtitles] = useState(false);
     const lastHandledAutoStartRef = useRef<number>(0);
 
     const plan = useMemo(() => {
@@ -108,6 +117,41 @@ export function EpisodeMergedVideoPanel({
             realVideoDurations,
         });
     }, [workspace, episodeId, pendingTimelineTexts, pendingTimelineVoices, realVideoDurations]);
+
+    const episodeHasDialogueOrCallout = useMemo(() => {
+        if (!workspace) return false;
+        return workspace.shots.some((shot) => {
+            if (episodeId && episodeId !== "all" && shot.sourceEpisodeId !== episodeId) return false;
+            return Boolean(shot.dialogueVoiceover?.trim() || shot.screenTextCallout?.trim());
+        });
+    }, [workspace, episodeId]);
+
+    const handleSyncSubtitles = useCallback(async () => {
+        if (syncingSubtitles) return;
+        setSyncingSubtitles(true);
+        try {
+            const shotDurationMsMap: Record<string, number> = {};
+            for (const [shotId, sec] of Object.entries(realVideoDurations || {})) {
+                if (Number.isFinite(sec) && sec > 0) {
+                    shotDurationMsMap[shotId] = Math.round(sec * 1000);
+                }
+            }
+            const res = await syncTimelineSubtitles({
+                episodeId: episodeId && episodeId !== "all" ? episodeId : null,
+                overwriteAuto: false,
+                shotDurationMsMap,
+            });
+            const parts: string[] = [];
+            if (res.dialogueCreatedCount > 0) parts.push(`台词 ${res.dialogueCreatedCount} 条`);
+            if (res.calloutCreatedCount > 0) parts.push(`花字 ${res.calloutCreatedCount} 条`);
+            if (res.preservedManualCount > 0) parts.push(`保留手动修改 ${res.preservedManualCount} 条`);
+            message.success(parts.length > 0 ? `字幕同步完成：${parts.join("，")}` : "字幕轨已是最新，无需新增条目");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "同步台词与花字失败");
+        } finally {
+            setSyncingSubtitles(false);
+        }
+    }, [syncingSubtitles, realVideoDurations, syncTimelineSubtitles, episodeId, message]);
 
     const episodeTitle = useMemo(() => {
         if (!workspace) return "当前分集";
@@ -269,6 +313,27 @@ export function EpisodeMergedVideoPanel({
                             </Tag>
                         </Tooltip>
                     ) : null}
+                    {staleShots.length > 0 ? (
+                        <Tooltip
+                            title={
+                                <div className="space-y-0.5 text-[11px]">
+                                    {staleShots.map((item) => (
+                                        <div key={item.shotId}>#{String(item.shotNumber).padStart(2, "0")} · {item.reason}</div>
+                                    ))}
+                                    <div className="pt-0.5 opacity-80">不影响预览与合成，点击可重生成过期镜头</div>
+                                </div>
+                            }
+                        >
+                            <button
+                                type="button"
+                                onClick={() => onRegenerateStaleShots?.(staleShots.map((item) => item.shotId))}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded border border-[color-mix(in_srgb,var(--studio-warning)_45%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-warning)_12%,transparent)] px-1.5 py-0.5 text-[11px]! font-medium text-[var(--studio-warning)]! hover:bg-[color-mix(in_srgb,var(--studio-warning)_20%,transparent)]"
+                            >
+                                <AlertTriangle className="size-3" aria-hidden="true" />
+                                <span>含 {staleShots.length} 镜视频已过期</span>
+                            </button>
+                        </Tooltip>
+                    ) : null}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -310,6 +375,24 @@ export function EpisodeMergedVideoPanel({
                     )}
                 </div>
             </div>
+
+            {/* 空字幕轻提示条 */}
+            {plan.subtitleCount === 0 && episodeHasDialogueOrCallout && !synthesizing ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[color-mix(in_srgb,var(--studio-info)_35%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-info)_8%,var(--studio-surface))] px-3.5 py-2 text-xs">
+                    <span className="flex items-center gap-1.5 text-[var(--studio-ink)]">
+                        <Captions className="size-3.5 shrink-0 text-[var(--studio-info)]" aria-hidden="true" />
+                        <span>本集镜头包含对白或画面花字，但时间轴字幕轨为空。</span>
+                    </span>
+                    <Button
+                        size="small"
+                        loading={syncingSubtitles}
+                        icon={<Captions className="size-3.5" aria-hidden="true" />}
+                        onClick={() => void handleSyncSubtitles()}
+                    >
+                        同步台词与花字到字幕轨
+                    </Button>
+                </div>
+            ) : null}
 
             {/* 合成进度区 */}
             {synthesizing ? (

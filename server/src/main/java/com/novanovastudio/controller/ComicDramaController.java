@@ -8,6 +8,7 @@ import com.novanovastudio.service.ComicDramaAgentService;
 import com.novanovastudio.service.ComicDramaOperationService;
 import com.novanovastudio.service.ComicDramaPipelineService;
 import com.novanovastudio.service.ComicDramaService;
+import com.novanovastudio.service.ComicDramaTimelineSyncService;
 import com.novanovastudio.service.VideoCompositionTaskService;
 import com.novanovastudio.service.PersistenceService;
 import jakarta.validation.Valid;
@@ -59,6 +60,9 @@ public class ComicDramaController {
 
     /** 漫剧单集一键出集流水线服务。 */
     private final ComicDramaPipelineService pipelineService;
+
+    /** 时间轴字幕与花字自动同步服务。 */
+    private final ComicDramaTimelineSyncService timelineSyncService;
 
     /**
      * 创建分镜成片导出任务。
@@ -455,6 +459,19 @@ public class ComicDramaController {
     public Mono<ApiResponse<ComicDramaDtos.MutationResult>> deleteTextTrack(
             @Valid @RequestBody ComicDramaDtos.DeleteTextTrackRequest request, ServerHttpRequest httpRequest) {
         return execute("删除分镜文字轨道", httpRequest, request, service.deleteTextTrack(request));
+    }
+
+    /**
+     * 按镜头对白与花字自动同步时间轴字幕轨（0号轨）与花字轨（1号轨）。
+     *
+     * @param request 同步范围与可选镜头时长覆盖映射
+     * @param httpRequest 当前HTTP请求
+     * @return 同步统计结果与最新文字片段列表
+     */
+    @PostMapping("/syncTimelineSubtitles")
+    public Mono<ApiResponse<ComicDramaDtos.SyncTimelineSubtitlesResult>> syncTimelineSubtitles(
+            @Valid @RequestBody ComicDramaDtos.SyncTimelineSubtitlesRequest request, ServerHttpRequest httpRequest) {
+        return execute("同步时间轴字幕与花字", httpRequest, request, timelineSyncService.syncTimelineSubtitles(request));
     }
 
     /** 查询P1批量生产任务。 */

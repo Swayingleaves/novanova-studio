@@ -397,7 +397,8 @@ public class ComicDramaAgentService {
         return new ComicDramaDtos.Shot(base.id(), base.sourceEpisodeId(), base.sourceSceneId(), base.sourceScriptExcerpt(),
                 base.shotNumber(), base.sortOrder(), duration, shotSize, base.composition(), visual, action,
                 cameraMovement, lighting, dialogue, sound, base.styleOverride(), base.includeSubtitles(),
-                base.productionStatus(), base.assetVersionIds(), base.revision(), base.createdAt(), base.updatedAt());
+                base.productionStatus(), base.assetVersionIds(), base.revision(), base.createdAt(), base.updatedAt(),
+                base.screenTextCallout());
     }
 
     private String pick(String incoming, String fallback, String label, List<String> updatedFields) {

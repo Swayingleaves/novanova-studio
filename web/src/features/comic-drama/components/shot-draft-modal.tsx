@@ -33,6 +33,7 @@ const SHOT_COMPARE_FIELDS: Array<{ key: string; label: string; multiline?: boole
     { key: "cameraMovement", label: "运镜调度" },
     { key: "lightingAtmosphere", label: "光影氛围" },
     { key: "soundDescription", label: "音效描述" },
+    { key: "screenTextCallout", label: "画面花字提示" },
 ];
 
 function readShotField(shot: ComicDramaShot | Record<string, unknown> | undefined, key: string): string {

@@ -928,4 +928,24 @@ class StoryboardAgentServiceTest {
                     "误杀合法否定写法: " + negated);
         }
     }
+
+    @Test
+    void shouldNormalizeAndPassThroughScreenTextCallout() throws Exception {
+        String longCallout = "印".repeat(140);
+        StoryboardDtos.GeneratedStoryboardShot genShot = new StoryboardDtos.GeneratedStoryboardShot(
+                1, 5, "特写红章契约", "特写", "冷光", "", "翻页声", "固定", List.of(), "  " + longCallout + "  ");
+        StoryboardDtos.GeneratedStoryboardResult raw = new StoryboardDtos.GeneratedStoryboardResult(
+                List.of(genShot), List.of());
+
+        Method method = StoryboardAgentService.class.getDeclaredMethod(
+                "normalizeGeneratedStoryboard", StoryboardDtos.GeneratedStoryboardResult.class);
+        method.setAccessible(true);
+        Object normalized = method.invoke(storyboardAgentService, raw);
+        Method shotsGetter = normalized.getClass().getDeclaredMethod("shots");
+        shotsGetter.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        List<StoryboardDtos.StoryboardShot> normalizedShots =
+                (List<StoryboardDtos.StoryboardShot>) shotsGetter.invoke(normalized);
+        Assertions.assertEquals(120, normalizedShots.getFirst().screenTextCallout().length());
+    }
 }

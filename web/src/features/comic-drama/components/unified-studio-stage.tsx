@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Checkbox, Dropdown, Empty, Modal, Spin, Tag, Tooltip } from "antd";
 import {
     AlertCircle,
+    AlertTriangle,
     ArrowDown,
     ArrowUp,
     AtSign,
@@ -54,6 +55,7 @@ import { formatCardErrorMessage, formatSplitConfigDetails } from "../lib/agent-c
 import { DEFAULT_NARRATIVE_RHYTHM } from "../lib/narrative-rhythm";
 import { useComicDramaStore, type ComicDramaComposePromptPayload, type ComicDramaSplitDraftPayload } from "../stores/use-comic-drama-store";
 import {
+    estimateComicDramaGeneration,
     listComicDramaAssetVersions,
     listComicDramaAssetVersionsByIds,
     readComicDramaMediaUrl,
@@ -64,6 +66,7 @@ import {
 import type {
     ComicDramaAgentActionSuggestion,
     ComicDramaAssetType,
+    ComicDramaAssetVersion,
     ComicDramaEpisodePipeline,
     ComicDramaMediaResult,
     ComicDramaPromptVersion,
@@ -78,7 +81,8 @@ import {
     type ShotGenerationLastUsedSettings,
 } from "../lib/shot-generation-last-used-settings";
 import { AssetPickerModal, type InsertAssetPayload } from "@/features/assets/components/asset-picker-modal";
-import { countShotReferenceImages, readAssetVersionReferenceImageUrl } from "../lib/shot-reference-images";
+import { collectShotReferenceImages, countShotReferenceImages, readAssetVersionReferenceImageUrl } from "../lib/shot-reference-images";
+import { evaluateShotVideoStaleness } from "../lib/video-staleness";
 import {
     COMIC_DRAMA_ASSET_TYPE_LABELS,
     linkLibraryAssetToShot,
@@ -105,7 +109,7 @@ const INLINE_ASSET_GROUPS: Array<{ type: ComicDramaAssetType; label: string; bat
 ];
 
 type MainViewMode = "list" | "grid" | "preview" | "timeline";
-type ShotFilter = "all" | "missingVideo" | "missingPrompt" | "stalePrompt" | "failed";
+type ShotFilter = "all" | "missingVideo" | "staleVideo" | "missingPrompt" | "stalePrompt" | "failed";
 type RightTab = "agent" | "inspector";
 
 function latestShotMedia(media: ComicDramaMediaResult[], shotId: string): ComicDramaMediaResult | undefined {
@@ -389,6 +393,7 @@ export function UnifiedStudioStage({
         return JSON.stringify(ids);
     }, [episodeShots]);
     const [assetVersionMetaMap, setAssetVersionMetaMap] = useState<Map<string, ShotAssetVersionMeta>>(() => new Map());
+    const [episodeAssetVersions, setEpisodeAssetVersions] = useState<ComicDramaAssetVersion[]>([]);
 
     useEffect(() => {
         const projectId = workspace?.projectId;
@@ -397,6 +402,7 @@ export function UnifiedStudioStage({
         if (!projectId || versionIds.length === 0) {
             setAssetVersionMetaMap(new Map());
             setUploadedAssetImageMap(new Map());
+            setEpisodeAssetVersions([]);
             return;
         }
         let cancelled = false;
@@ -422,6 +428,7 @@ export function UnifiedStudioStage({
                 }
                 setAssetVersionMetaMap(next);
                 setUploadedAssetImageMap(nextUploaded);
+                setEpisodeAssetVersions(versions);
             })
             .catch(() => undefined);
         return () => { cancelled = true; };
@@ -432,6 +439,21 @@ export function UnifiedStudioStage({
         for (const shot of episodeShots) {
             const media = latestShotMedia(activeMedia, shot.id);
             if (media) map.set(shot.id, media);
+        }
+        return map;
+    }, [episodeShots, activeMedia]);
+
+    const shotStoryboardImageMediaMap = useMemo(() => {
+        const map = new Map<string, ComicDramaMediaResult>();
+        for (const shot of episodeShots) {
+            const imgMedia = activeMedia.find(
+                (item) => item.targetType === "shot" && item.targetId === shot.id && item.mediaType === "image" && (item.status === "queued" || item.status === "processing"),
+            ) || activeMedia.find(
+                (item) => item.targetType === "shot" && item.targetId === shot.id && item.mediaType === "image" && item.adopted,
+            ) || activeMedia.find(
+                (item) => item.targetType === "shot" && item.targetId === shot.id && item.mediaType === "image",
+            );
+            if (imgMedia) map.set(shot.id, imgMedia);
         }
         return map;
     }, [episodeShots, activeMedia]);
@@ -457,13 +479,37 @@ export function UnifiedStudioStage({
         const map = new Map<string, string>();
         for (const shot of episodeShots) {
             const prompt = adoptedPrompts.get(shot.id);
-            const media = shotMediaMap.get(shot.id);
-            const hasStoryboardImg = Boolean(media && media.mediaType === "image" && readComicDramaMediaUrl(media.resultData));
+            const imgMedia = shotStoryboardImageMediaMap.get(shot.id);
+            const hasStoryboardImg = Boolean(imgMedia && readComicDramaMediaUrl(imgMedia.resultData));
             const reason = computePromptStaleReason(shot, prompt || null, workspace?.settings || null, assetImageByVersionId, hasStoryboardImg);
             if (reason) map.set(shot.id, reason);
         }
         return map;
-    }, [episodeShots, adoptedPrompts, shotMediaMap, workspace?.settings, assetImageByVersionId]);
+    }, [episodeShots, adoptedPrompts, shotStoryboardImageMediaMap, workspace?.settings, assetImageByVersionId]);
+
+    const videoStaleByShotId = useMemo(() => {
+        const map = new Map<string, string>();
+        const assets = workspace?.assets || [];
+        for (const shot of episodeShots) {
+            const videoMedia = shotMediaMap.get(shot.id);
+            if (!videoMedia || videoMedia.mediaType !== "video" || !readComicDramaMediaUrl(videoMedia.resultData)) continue;
+            const currentRefs = collectShotReferenceImages(shot, activeMedia, episodeAssetVersions, assets);
+            const result = evaluateShotVideoStaleness({
+                videoMedia,
+                adoptedPrompt: adoptedPrompts.get(shot.id) || null,
+                currentRefs,
+            });
+            if (result.stale) map.set(shot.id, result.reason);
+        }
+        return map;
+    }, [episodeShots, shotMediaMap, activeMedia, episodeAssetVersions, workspace?.assets, adoptedPrompts]);
+
+    const staleVideoShotsSummary = useMemo(
+        () => episodeShots
+            .filter((shot) => videoStaleByShotId.has(shot.id))
+            .map((shot) => ({ shotId: shot.id, shotNumber: shot.shotNumber, reason: videoStaleByShotId.get(shot.id) || "需重生成" })),
+        [episodeShots, videoStaleByShotId],
+    );
 
     const filteredShots = useMemo(() => {
         if (filter === "missingVideo") {
@@ -471,6 +517,9 @@ export function UnifiedStudioStage({
                 const m = shotMediaMap.get(shot.id);
                 return !(m && m.mediaType === "video" && (m.status === "completed" || m.status === "needsUpdate") && readComicDramaMediaUrl(m.resultData));
             });
+        }
+        if (filter === "staleVideo") {
+            return episodeShots.filter((shot) => videoStaleByShotId.has(shot.id));
         }
         if (filter === "missingPrompt") {
             return episodeShots.filter((shot) => !adoptedPrompts.has(shot.id));
@@ -482,7 +531,7 @@ export function UnifiedStudioStage({
             return episodeShots.filter((shot) => shotMediaMap.get(shot.id)?.status === "failed");
         }
         return episodeShots;
-    }, [episodeShots, filter, shotMediaMap, adoptedPrompts, promptStaleByShotId]);
+    }, [episodeShots, filter, shotMediaMap, videoStaleByShotId, adoptedPrompts, promptStaleByShotId]);
 
     const previewableVideoShots = useMemo(() => {
         const hasValidVideo = (shot: ComicDramaShot) => {
@@ -512,6 +561,7 @@ export function UnifiedStudioStage({
 
     const stats = useMemo(() => {
         let missingVideo = 0;
+        let staleVideo = 0;
         let failed = 0;
         let missingPrompt = 0;
         let stalePrompt = 0;
@@ -519,13 +569,14 @@ export function UnifiedStudioStage({
             const m = shotMediaMap.get(shot.id);
             const hasVideo = Boolean(m && m.mediaType === "video" && (m.status === "completed" || m.status === "needsUpdate") && readComicDramaMediaUrl(m.resultData));
             if (!hasVideo) missingVideo += 1;
+            if (videoStaleByShotId.has(shot.id)) staleVideo += 1;
             if (m?.status === "failed") failed += 1;
             if (!adoptedPrompts.has(shot.id)) missingPrompt += 1;
             if (promptStaleByShotId.has(shot.id)) stalePrompt += 1;
         }
         const totalDuration = episodeShots.reduce((acc, s) => acc + Number(s.durationSeconds || 0), 0);
-        return { missingVideo, failed, missingPrompt, stalePrompt, totalDuration };
-    }, [episodeShots, shotMediaMap, adoptedPrompts, promptStaleByShotId]);
+        return { missingVideo, staleVideo, failed, missingPrompt, stalePrompt, totalDuration };
+    }, [episodeShots, shotMediaMap, videoStaleByShotId, adoptedPrompts, promptStaleByShotId]);
 
     if (!workspace) return null;
 
@@ -1424,8 +1475,80 @@ export function UnifiedStudioStage({
         }
     };
 
+    const handleGenerateStoryboardImage = async (shot: ComicDramaShot) => {
+        const lastUsed = await loadAssetImageLastUsedSettings().catch(() => ({} as Partial<AssetImageLastUsedSettings>));
+        const model = lastUsed.model && config.imageModels.includes(lastUsed.model) ? lastUsed.model : config.imageModel || "";
+        if (!model) {
+            message.warning(translate("comicDrama.selectAGenerationModelFirst"));
+            return;
+        }
+        const quality = lastUsed.quality || config.quality || "medium";
+        const resolution = resolveSupportedImageResolution(
+            config.modelCosts,
+            model,
+            lastUsed.resolution || config.imageResolution || "2K",
+        );
+        const size = workspace.settings.aspectRatio || config.size || "16:9";
+        const settings: Record<string, unknown> = { mediaType: "image", quality, resolution, size };
+        let estimatedText = "报价获取失败";
+        try {
+            const quote = await estimateComicDramaGeneration({
+                projectId: workspace.projectId,
+                targetType: "shot",
+                targetIds: [shot.id],
+                model,
+                settings,
+            });
+            const credits = creditAmount(quote.estimatedCredits ?? 0);
+            estimatedText = credits.greaterThan(0) ? `预计消耗 ${creditText(credits)} 积分` : "预计免费";
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : translate("comicDrama.estimateFailed"));
+            return;
+        }
+        modal.confirm({
+            title: `生成镜头 #${String(shot.shotNumber).padStart(2, "0")} 分镜首帧图`,
+            content: (
+                <div className="space-y-1.5 text-xs leading-5 text-[var(--studio-text)]">
+                    <p className="m-0">模型：<strong>{modelOptionName(model)}</strong>（{resolution} · {size}）</p>
+                    <p className="m-0 text-[var(--studio-warning)] font-medium">{estimatedText}（失败自动退还）</p>
+                    <p className="m-0 text-[var(--studio-muted)]">生成完成后将作为 @图片1 锚定本镜首帧构图，用于后续视频生成。</p>
+                </div>
+            ),
+            okText: "确认生成",
+            cancelText: "取消",
+            onOk: async () => {
+                try {
+                    const res = await createGenerationTask({
+                        targetType: "shot",
+                        targetIds: [shot.id],
+                        model,
+                        settings,
+                    });
+                    const charged = creditAmount(res.chargedCredits ?? 0);
+                    recordMediaTrackerCard(
+                        {
+                            mediaType: "image",
+                            modelLabel: modelOptionName(model),
+                            chargedCredits: charged.greaterThan(0) ? creditText(charged) : undefined,
+                            items: res.mediaResults.map((item) => ({
+                                mediaId: item.id,
+                                targetId: item.targetId,
+                                name: `镜头 #${shot.shotNumber} 首帧图`,
+                            })),
+                        },
+                        { focus: true },
+                    );
+                    message.success(`已提交镜头 #${shot.shotNumber} 分镜首帧图生成任务`);
+                } catch (error) {
+                    handleGenerationError(error, { shotId: shot.id });
+                }
+            },
+        });
+    };
+
     const renderShotStatusTag = (shot: ComicDramaShot, media?: ComicDramaMediaResult) => {
         const pendingUpdate = pendingImpactTargets.has(`shot:${shot.id}`);
+        const videoStaleReason = videoStaleByShotId.get(shot.id);
         if (media?.status === "processing" || media?.status === "queued") {
             return (
                 <Tag className="m-0! inline-flex! items-center! gap-1! border-[var(--studio-primary-line)]! bg-[var(--studio-primary-soft)]! text-[var(--studio-action)]!">
@@ -1438,6 +1561,16 @@ export function UnifiedStudioStage({
             return <Tag color="error" className="!m-0">视频失败</Tag>;
         }
         if (media && media.mediaType === "video" && (media.status === "completed" || media.status === "needsUpdate") && readComicDramaMediaUrl(media.resultData)) {
+            if (videoStaleReason) {
+                return (
+                    <Tooltip title={`视频已过期 · ${videoStaleReason}`}>
+                        <Tag className="m-0! inline-flex! items-center! gap-1! border-[color-mix(in_srgb,var(--studio-warning)_45%,var(--studio-line))]! bg-[color-mix(in_srgb,var(--studio-warning)_12%,transparent)]! text-[var(--studio-warning)]!">
+                            <AlertTriangle className="size-3 shrink-0" aria-hidden="true" />
+                            <span>已过期</span>
+                        </Tag>
+                    </Tooltip>
+                );
+            }
             return pendingUpdate
                 ? <Tag color="warning" className="!m-0">需更新</Tag>
                 : <Tag color="success" className="!m-0">已完成</Tag>;
@@ -1480,6 +1613,14 @@ export function UnifiedStudioStage({
                     <span className="absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white tabular-nums">
                         #{String(shot.shotNumber).padStart(2, "0")}
                     </span>
+                    {videoStaleByShotId.has(shot.id) ? (
+                        <Tooltip title={`视频已过期 · ${videoStaleByShotId.get(shot.id)}`}>
+                            <span className="absolute right-1.5 top-1.5 inline-flex items-center gap-0.5 rounded border border-[color-mix(in_srgb,var(--studio-warning)_55%,transparent)] bg-[color-mix(in_srgb,var(--studio-warning)_25%,rgb(0_0_0/75%))] px-1.5 py-0.5 text-[10px] font-medium text-[var(--studio-warning)]">
+                                <AlertTriangle className="size-2.5 shrink-0" aria-hidden="true" />
+                                <span>已过期</span>
+                            </span>
+                        </Tooltip>
+                    ) : null}
                     {actualDuration !== undefined ? (
                         <span
                             title={
@@ -1792,6 +1933,7 @@ export function UnifiedStudioStage({
                                             {([
                                                 { key: "all" as const, label: `全部 (${episodeShots.length})` },
                                                 { key: "missingVideo" as const, label: `缺视频 (${stats.missingVideo})` },
+                                                ...(stats.staleVideo > 0 ? [{ key: "staleVideo" as const, label: `视频已过期 (${stats.staleVideo})` }] : []),
                                                 ...(stats.missingPrompt > 0 ? [{ key: "missingPrompt" as const, label: `缺提示词 (${stats.missingPrompt})` }] : []),
                                                 ...(stats.stalePrompt > 0 ? [{ key: "stalePrompt" as const, label: `需更新 (${stats.stalePrompt})` }] : []),
                                                 ...(stats.failed > 0 ? [{ key: "failed" as const, label: `失败 (${stats.failed})` }] : []),
@@ -1975,6 +2117,8 @@ export function UnifiedStudioStage({
                                         {previewSubMode === "merged" ? (
                                             <EpisodeMergedVideoPanel
                                                 episodeId={episodeId}
+                                                staleShots={staleVideoShotsSummary}
+                                                onRegenerateStaleShots={(ids) => setGenerationShotIds(ids)}
                                                 autoStartNonce={mergedAutoStartNonce}
                                             />
                                         ) : (
@@ -2189,7 +2333,7 @@ export function UnifiedStudioStage({
                                                                         onChange={(e) => void handleToggleShotSubtitles(shot, e.target.checked)}
                                                                         className="text-[11px]!"
                                                                     >
-                                                                        <span className="text-[11px] text-[var(--studio-muted)]">生成字幕</span>
+                                                                        <span className="text-[11px] text-[var(--studio-muted)]">内嵌字幕</span>
                                                                     </Checkbox>
                                                                 </Tooltip>
                                                             </div>
@@ -2258,7 +2402,7 @@ export function UnifiedStudioStage({
                                                                     onClick={(e) => e.stopPropagation()}
                                                                     onChange={(e) => void handleToggleShotSubtitles(shot, e.target.checked)}
                                                                 >
-                                                                    <span className="text-xs text-[var(--studio-muted)]">生成字幕</span>
+                                                                    <span className="text-xs text-[var(--studio-muted)]">内嵌字幕</span>
                                                                 </Checkbox>
                                                             </Tooltip>
                                                         </div>
@@ -2341,6 +2485,12 @@ export function UnifiedStudioStage({
                                                                 <p className="text-xs leading-5 text-[var(--studio-text)]">
                                                                     <span className="font-medium text-[var(--studio-muted)]">对白：</span>
                                                                     “{shot.dialogueVoiceover}”
+                                                                </p>
+                                                            ) : null}
+                                                            {shot.screenTextCallout?.trim() ? (
+                                                                <p className="text-xs leading-5 text-[var(--studio-info)]">
+                                                                    <span className="font-medium opacity-80">花字：</span>
+                                                                    {shot.screenTextCallout.trim()}
                                                                 </p>
                                                             ) : null}
                                                         </div>
@@ -2438,6 +2588,8 @@ export function UnifiedStudioStage({
                             <UnifiedShotInspector
                                 shot={activeShot}
                                 media={activeShot ? shotMediaMap.get(activeShot.id) : undefined}
+                                storyboardImageMedia={activeShot ? shotStoryboardImageMediaMap.get(activeShot.id) : undefined}
+                                videoStaleReason={activeShot ? videoStaleByShotId.get(activeShot.id) : undefined}
                                 adoptedPrompt={activeShot ? adoptedPrompts.get(activeShot.id) : undefined}
                                 assetImageByVersionId={assetImageByVersionId}
                                 assetVersionMetaMap={assetVersionMetaMap}
@@ -2447,6 +2599,7 @@ export function UnifiedStudioStage({
                                 onMentionInAgent={handleMentionShot}
                                 onComposePrompt={handleComposeSinglePrompt}
                                 onGenerateVideo={(shotId) => setGenerationShotIds([shotId])}
+                                onGenerateStoryboardImage={(shot) => void handleGenerateStoryboardImage(shot)}
                                 onStopVideo={(item) => void handleStopMedia(item)}
                                 onGenerateShotAssets={(shot, assetType, onlyMissing = true) => void openAssetBatchForShots([shot], onlyMissing, assetType)}
                                 onAddShotAsset={(shot, assetType) => setCreateAssetTarget({ shot, assetType })}
@@ -2551,6 +2704,8 @@ export function UnifiedStudioStage({
                                 <UnifiedShotInspector
                                     shot={activeShot}
                                     media={activeShot ? shotMediaMap.get(activeShot.id) : undefined}
+                                    storyboardImageMedia={activeShot ? shotStoryboardImageMediaMap.get(activeShot.id) : undefined}
+                                    videoStaleReason={activeShot ? videoStaleByShotId.get(activeShot.id) : undefined}
                                     adoptedPrompt={activeShot ? adoptedPrompts.get(activeShot.id) : undefined}
                                     assetImageByVersionId={assetImageByVersionId}
                                     assetVersionMetaMap={assetVersionMetaMap}
@@ -2560,6 +2715,7 @@ export function UnifiedStudioStage({
                                     onMentionInAgent={handleMentionShot}
                                     onComposePrompt={handleComposeSinglePrompt}
                                     onGenerateVideo={(shotId) => setGenerationShotIds([shotId])}
+                                    onGenerateStoryboardImage={(shot) => void handleGenerateStoryboardImage(shot)}
                                     onStopVideo={(item) => void handleStopMedia(item)}
                                     onGenerateShotAssets={(shot, assetType, onlyMissing = true) => void openAssetBatchForShots([shot], onlyMissing, assetType)}
                                     onAddShotAsset={(shot, assetType) => setCreateAssetTarget({ shot, assetType })}
@@ -2602,33 +2758,36 @@ export function UnifiedStudioStage({
                             episodeShots.map((shot) => {
                                 const media = shotMediaMap.get(shot.id);
                                 const hasVideo = Boolean(media && media.mediaType === "video" && (media.status === "completed" || media.status === "needsUpdate") && readComicDramaMediaUrl(media.resultData));
+                                const videoStaleReason = videoStaleByShotId.get(shot.id);
                                 const isFailed = media?.status === "failed";
                                 const isRunning = media?.status === "queued" || media?.status === "processing";
                                 const selected = shot.id === activeShot?.id;
                                 const pct = stats.totalDuration > 0 ? Math.max(4, (Number(shot.durationSeconds || 3) / stats.totalDuration) * 100) : 10;
                                 return (
-                                    <button
-                                        key={shot.id}
-                                        type="button"
-                                        onClick={() => setSelectedShotId(shot.id)}
-                                        style={{ width: `${pct}%` }}
-                                        title={`镜头 #${shot.shotNumber} · ${shot.durationSeconds}s`}
-                                        className={`h-full min-w-[34px] cursor-pointer truncate rounded border px-1.5 text-left font-mono text-[11px]! text-[var(--studio-ink)]! transition-colors ${
-                                            selected
-                                                ? "border-[var(--studio-action)]"
-                                                : "border-[var(--studio-line-strong)]"
-                                        } ${
-                                            hasVideo
-                                                ? "bg-[color-mix(in_srgb,var(--studio-success)_18%,var(--studio-surface))]"
-                                                : isFailed
-                                                    ? "bg-[color-mix(in_srgb,var(--studio-danger)_18%,var(--studio-surface))]"
-                                                    : isRunning
-                                                        ? "bg-[var(--studio-primary-soft)]"
-                                                        : "bg-[var(--studio-surface-raised)]"
-                                        }`}
-                                    >
-                                        #{String(shot.shotNumber).padStart(2, "0")}
-                                    </button>
+                                    <Tooltip key={shot.id} title={videoStaleReason ? `镜头 #${shot.shotNumber} · ${shot.durationSeconds}s · 视频已过期（${videoStaleReason}）` : `镜头 #${shot.shotNumber} · ${shot.durationSeconds}s`}>
+                                        <button
+                                            type="button"
+                                            onClick={() => setSelectedShotId(shot.id)}
+                                            style={{ width: `${pct}%` }}
+                                            className={`h-full min-w-[34px] cursor-pointer truncate rounded border px-1.5 text-left font-mono text-[11px]! text-[var(--studio-ink)]! transition-colors ${
+                                                selected
+                                                    ? "border-[var(--studio-action)]"
+                                                    : "border-[var(--studio-line-strong)]"
+                                            } ${
+                                                hasVideo && videoStaleReason
+                                                    ? "bg-[color-mix(in_srgb,var(--studio-warning)_22%,var(--studio-surface))]"
+                                                    : hasVideo
+                                                        ? "bg-[color-mix(in_srgb,var(--studio-success)_18%,var(--studio-surface))]"
+                                                        : isFailed
+                                                            ? "bg-[color-mix(in_srgb,var(--studio-danger)_18%,var(--studio-surface))]"
+                                                            : isRunning
+                                                                ? "bg-[var(--studio-primary-soft)]"
+                                                                : "bg-[var(--studio-surface-raised)]"
+                                            }`}
+                                        >
+                                            #{String(shot.shotNumber).padStart(2, "0")}
+                                        </button>
+                                    </Tooltip>
                                 );
                             })
                         )}

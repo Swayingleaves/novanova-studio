@@ -8,8 +8,8 @@ import { productionParameterLabel } from "../lib/production-labels";
 import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useMemo, useState } from "react";
-import { Alert, App, Button, Checkbox, Modal, Space, Spin } from "antd";
-import { Coins, Maximize2, Pencil, Sparkles } from "lucide-react";
+import { Alert, App, Button, Checkbox, Modal, Space, Spin, Tooltip } from "antd";
+import { AlertTriangle, Coins, Maximize2, Pencil, Sparkles } from "lucide-react";
 
 import { VideoSettingsPanel, sizeFromAspectRatio } from "@/features/generation/components/video-settings-panel";
 import { readVideoGenerationConstraintIssue } from "@/features/generation/lib/video-generation-constraints";
@@ -25,7 +25,8 @@ import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { loadShotGenerationLastUsedSettings, readShotGenerationLastUsedSettingsCache, saveShotGenerationLastUsedSettings, type ShotGenerationLastUsedSettings } from "../lib/shot-generation-last-used-settings";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaAssetVersion, ComicDramaPromptVersion, ComicDramaShot } from "../types";
-import { countShotReferenceImages } from "../lib/shot-reference-images";
+import { collectShotReferenceImages, type ShotReferencePreviewItem } from "../lib/shot-reference-images";
+import { evaluateShotVideoStaleness, resolveModelVideoCapabilities, resolveShotVideoMode, type ShotVideoModeResolution } from "../lib/video-staleness";
 import { FinalPromptPreviewModal } from "./final-prompt-preview-modal";
 
 type VideoConfigKey = "videoGenerationMode" | "vquality" | "size" | "videoSeconds" | "videoWatermark" | "videoAudio";
@@ -71,6 +72,7 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [estimatedCredits, setEstimatedCredits] = useState<CreditAmount | null>(null);
     const [estimateError, setEstimateError] = useState("");
+    const [estimateWarnings, setEstimateWarnings] = useState<string[]>([]);
     const [stalePromptShotIds, setStalePromptShotIds] = useState<string[]>([]);
     const [estimating, setEstimating] = useState(false);
     const [generating, setGenerating] = useState(false);
@@ -126,28 +128,69 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
     }, [workspace]);
     const finalVideoPrompt = activeShot ? adoptedPrompts.get(activeShot.id) || null : null;
 
-    // 已经产出成品的镜头：重新生成会覆盖当前视频，卡片上必须先标出来。
-    // needsUpdate 只是上游有变更，历史结果仍然保留，同样算「已有视频」。
-    const shotsWithVideo = useMemo(() => {
-        const ids = new Set<string>();
+    // 已经产出成品的镜头：记录最新有效视频媒体，用于判定过期与互斥徽标展示。
+    const latestVideoMediaByShot = useMemo(() => {
+        const map = new Map<string, NonNullable<typeof workspace>["media"][number]>();
         for (const media of workspace?.media || []) {
             if (media.targetType !== "shot" || media.mediaType !== "video") continue;
             if (media.status !== "completed" && media.status !== "needsUpdate") continue;
             if (!readComicDramaMediaUrl(media.resultData)) continue;
-            ids.add(media.targetId);
+            const existing = map.get(media.targetId);
+            if (!existing || Number(media.adopted) > Number(existing.adopted)) {
+                map.set(media.targetId, media);
+            }
         }
-        return ids;
+        return map;
     }, [workspace]);
 
-    // 分镜图、已采用资产图和上传参考图均按服务端的实际选择规则计数。
+    // 分镜首帧图、已采用资产图和上传参考图按服务端严格同序收集。
+    const referencesByShot = useMemo(() => {
+        const map = new Map<string, ShotReferencePreviewItem[]>();
+        const versions = referenceState?.versions || [];
+        const assets = workspace?.assets || [];
+        for (const shot of shots) {
+            map.set(shot.id, collectShotReferenceImages(shot, workspace?.media || [], versions, assets));
+        }
+        return map;
+    }, [workspace, referenceState, shots]);
+
     const referenceCountByShot = useMemo(() => {
         const counts = new Map<string, number>();
         for (const shot of shots) {
-            counts.set(shot.id, countShotReferenceImages(shot, workspace?.media || [], referenceState?.versions || []));
+            counts.set(shot.id, (referencesByShot.get(shot.id) || []).length);
         }
         return counts;
-    }, [workspace, referenceState, shots]);
+    }, [shots, referencesByShot]);
     const referenceCount = activeShot ? referenceCountByShot.get(activeShot.id) || 0 : 0;
+
+    // 当前所选视频模型能力与逐镜实际路由模式
+    const modelCapabilities = useMemo(() => resolveModelVideoCapabilities(config, model), [config, model]);
+    const modeByShot = useMemo(() => {
+        const map = new Map<string, ShotVideoModeResolution>();
+        for (const shot of shots) {
+            map.set(shot.id, resolveShotVideoMode(referenceCountByShot.get(shot.id) || 0, modelCapabilities));
+        }
+        return map;
+    }, [shots, referenceCountByShot, modelCapabilities]);
+
+    // 逐镜视频过期判定
+    const videoStaleByShot = useMemo(() => {
+        const map = new Map<string, { stale: boolean; reason: string }>();
+        for (const shot of shots) {
+            const videoMedia = latestVideoMediaByShot.get(shot.id) || null;
+            const adoptedPrompt = adoptedPrompts.get(shot.id) || null;
+            const currentRefs = referencesByShot.get(shot.id) || [];
+            map.set(shot.id, evaluateShotVideoStaleness({ videoMedia, adoptedPrompt, currentRefs }));
+        }
+        return map;
+    }, [shots, latestVideoMediaByShot, adoptedPrompts, referencesByShot]);
+
+    const missingOrStaleVideoShotIds = useMemo(
+        () => shots
+            .filter((shot) => !latestVideoMediaByShot.has(shot.id) || Boolean(videoStaleByShot.get(shot.id)?.stale))
+            .map((shot) => shot.id),
+        [shots, latestVideoMediaByShot, videoStaleByShot],
+    );
 
     // 批量只提交勾选的镜头，单镜头模式固定为当前镜头
     const targetShots = isBatch ? shots.filter((shot) => selectedIds.includes(shot.id)) : shots;
@@ -155,24 +198,48 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
     const shotsWithPromptCount = targetShots.filter((shot) => adoptedPrompts.has(shot.id)).length;
     const shotsWithReferenceCount = targetShots.filter((shot) => (referenceCountByShot.get(shot.id) || 0) > 0).length;
     const allSelected = shots.length > 0 && targetShots.length === shots.length;
-    const videoGenerationMode: VideoGenerationMode = (isBatch ? shotsWithReferenceCount > 0 : referenceCount > 0) ? "image-to-video" : "text-to-video";
-    const constraintIssue = referencesLoading || referenceError ? "" : targetShots.map((shot) => {
+    const unsupportedTargetShots = useMemo(
+        () => (referencesLoading || referenceError ? [] : targetShots.filter((shot) => modeByShot.get(shot.id)?.mode === "unsupported")),
+        [referencesLoading, referenceError, targetShots, modeByShot],
+    );
+    const unsupportedError = unsupportedTargetShots.length > 0
+        ? (modeByShot.get(unsupportedTargetShots[0].id)?.blockingError || "当前模型不支持部分已选镜头的参考图模式，请切换模型或调整参考图。")
+        : "";
+    const zeroRefTargetShots = useMemo(
+        () => (referencesLoading || referenceError ? [] : targetShots.filter((shot) => (referenceCountByShot.get(shot.id) || 0) === 0 && modeByShot.get(shot.id)?.mode === "text-to-video")),
+        [referencesLoading, referenceError, targetShots, referenceCountByShot, modeByShot],
+    );
+    const singleImageDowngradeShots = useMemo(
+        () => (referencesLoading || referenceError ? [] : targetShots.filter((shot) => (referenceCountByShot.get(shot.id) || 0) > 1 && modeByShot.get(shot.id)?.mode === "image-to-video")),
+        [referencesLoading, referenceError, targetShots, referenceCountByShot, modeByShot],
+    );
+    const panelVideoMode: VideoGenerationMode = (() => {
+        if (!isBatch && activeShot) {
+            const m = modeByShot.get(activeShot.id)?.mode;
+            if (m && m !== "unsupported") return m;
+        }
+        return shotsWithReferenceCount > 0 ? "image-to-video" : "text-to-video";
+    })();
+    const constraintIssue = referencesLoading || referenceError || unsupportedError ? "" : targetShots.map((shot) => {
         const imageCount = referenceCountByShot.get(shot.id) || 0;
+        const resolved = modeByShot.get(shot.id)?.mode;
+        const mode: VideoGenerationMode = resolved && resolved !== "unsupported" ? resolved : (imageCount ? "image-to-video" : "text-to-video");
         const seconds = isBatch ? shot.durationSeconds : videoSeconds;
-        const issue = readVideoGenerationConstraintIssue({ config, model, mode: imageCount ? "image-to-video" : "text-to-video", size, seconds, imageCount });
-        return issue ? `${shot.shotNumber}：${issue}` : "";
+        const issue = readVideoGenerationConstraintIssue({ config, model, mode, size, seconds, imageCount });
+        return issue ? `#${shot.shotNumber}：${issue}` : "";
     }).find(Boolean) || "";
+    const blockingError = unsupportedError || constraintIssue || estimateError || referenceError;
 
-    // 与生成页一致：适配器读 size/resolution/seconds
+    // 不再写死错误的 image-to-video，交由服务端根据实际参考图与模型能力做确定性路由并写快照
     const taskSettings = useMemo(
         () => ({
             mediaType: "video",
             size,
             resolution: vquality,
             ...(isBatch ? { usePlannedShotDuration: true } : { seconds: videoSeconds }),
-            videoGenerationMode: isBatch ? undefined : videoGenerationMode,
+            videoGenerationMode: undefined,
         }),
-        [size, vquality, videoSeconds, isBatch, videoGenerationMode]
+        [size, vquality, videoSeconds, isBatch]
     );
 
     // 页面加载时预热上次配置，打开弹窗即可同步恢复，避免面板先显示默认值再跳变。
@@ -193,6 +260,7 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
         setVquality(lastUsed.vquality || config.vquality || "720p");
         setVideoSeconds(isBatch ? "5" : String(activeShot?.durationSeconds || config.videoSeconds || "5"));
         setEstimatedCredits(null);
+        setEstimateWarnings([]);
         setStalePromptShotIds([]);
         // 只在打开的那一帧重置一次，避免配置变化打断正在调整的参数
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -215,10 +283,12 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
             || targetIds.length === 0
             || missingPromptShots.length > 0
             || constraintIssue
+            || unsupportedError
             || referencesLoading
             || referenceError
         ) {
             setEstimatedCredits(null);
+            setEstimateWarnings([]);
             setStalePromptShotIds([]);
             setEstimating(false);
             return;
@@ -231,12 +301,14 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                 .then((res) => {
                     if (!cancelled) {
                         setEstimatedCredits(res.estimatedCredits);
+                        setEstimateWarnings(res.warnings || []);
                         setStalePromptShotIds(res.stalePromptShotIds || []);
                     }
                 })
                 .catch((error) => {
                     if (!cancelled) {
                         setEstimatedCredits(null);
+                        setEstimateWarnings([]);
                         setStalePromptShotIds([]);
                         setEstimateError(error instanceof Error ? error.message : translate("comicDrama.estimateFailed"));
                     }
@@ -250,7 +322,7 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
             clearTimeout(timer);
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, projectId, model, targetIdsKey, adoptedPromptsKey, missingPromptShots.length, taskSettings, constraintIssue, referencesLoading, referenceError, referenceState]);
+    }, [open, projectId, model, targetIdsKey, adoptedPromptsKey, missingPromptShots.length, taskSettings, constraintIssue, unsupportedError, referencesLoading, referenceError, referenceState]);
 
     const stalePromptShotIdSet = useMemo(() => new Set(stalePromptShotIds), [stalePromptShotIds]);
     const staleTargetShots = useMemo(
@@ -336,8 +408,8 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
             message.warning(referenceError);
             return;
         }
-        if (constraintIssue || estimateError) {
-            handleGenerationError(constraintIssue || estimateError, {
+        if (blockingError) {
+            handleGenerationError(blockingError, {
                 shotId: activeShot?.id,
                 onBeforeNavigate: onClose,
             });
@@ -407,20 +479,40 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
             onCancel={onClose}
             footer={null}
             width={isBatch ? 1040 : 820}
+            mask={{ closable: true }}
             destroyOnHidden
         >
             <div className="flex gap-4 py-2">
                 {/* 左：镜头勾选与剧情提示词 */}
                 <div className="flex min-w-0 flex-1 flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2 border-b border-[var(--studio-line)] pb-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--studio-line)] pb-2">
                         {isBatch ? (
-                            <Checkbox
-                                indeterminate={targetShots.length > 0 && !allSelected}
-                                checked={allSelected}
-                                onChange={(e) => setSelectedIds(e.target.checked ? shots.map((shot) => shot.id) : [])}
-                            >
-                                <span className="text-xs font-medium text-[var(--studio-ink)]">{translate("comicDrama.selectShotsToGenerate")}</span>
-                            </Checkbox>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Checkbox
+                                    indeterminate={targetShots.length > 0 && !allSelected}
+                                    checked={allSelected}
+                                    onChange={(e) => setSelectedIds(e.target.checked ? shots.map((shot) => shot.id) : [])}
+                                >
+                                    <span className="text-xs font-medium text-[var(--studio-ink)]">{translate("comicDrama.selectShotsToGenerate")}</span>
+                                </Checkbox>
+                                <button
+                                    type="button"
+                                    onClick={() => setSelectedIds(shots.map((shot) => shot.id))}
+                                    className="cursor-pointer rounded-full border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] px-2.5 py-0.5 text-[11px]! font-medium text-[var(--studio-ink)]! hover:border-[var(--studio-action)]"
+                                >
+                                    全选
+                                </button>
+                                <Tooltip title={missingOrStaleVideoShotIds.length === 0 ? "当前所有镜头视频均为最新，无需补齐或重生成" : "快捷勾选未生成视频与视频已过期的镜头"}>
+                                    <button
+                                        type="button"
+                                        disabled={missingOrStaleVideoShotIds.length === 0}
+                                        onClick={() => setSelectedIds(missingOrStaleVideoShotIds)}
+                                        className="cursor-pointer rounded-full border border-[color-mix(in_srgb,var(--studio-warning)_40%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-warning)_10%,transparent)] px-2.5 py-0.5 text-[11px]! font-medium text-[var(--studio-warning)]! hover:bg-[color-mix(in_srgb,var(--studio-warning)_18%,transparent)] disabled:cursor-not-allowed disabled:opacity-45"
+                                    >
+                                        仅选未生成及已过期 ({missingOrStaleVideoShotIds.length})
+                                    </button>
+                                </Tooltip>
+                            </div>
                         ) : (
                             <span className="text-xs font-medium text-[var(--studio-ink)]">{translate("comicDrama.shotPrompt")}</span>
                         )}
@@ -437,6 +529,19 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                         {shots.map((shot) => {
                             const shotPrompt = adoptedPrompts.get(shot.id);
                             const selected = !isBatch || selectedIds.includes(shot.id);
+                            const shotRefs = referencesByShot.get(shot.id) || [];
+                            const visibleRefs = shotRefs.slice(0, 5);
+                            const overflowRefCount = Math.max(0, shotRefs.length - visibleRefs.length);
+                            const modeInfo = modeByShot.get(shot.id) || resolveShotVideoMode(shotRefs.length, modelCapabilities);
+                            const hasVideo = latestVideoMediaByShot.has(shot.id);
+                            const staleInfo = videoStaleByShot.get(shot.id);
+                            const modeBadgeClass = modeInfo.mode === "unsupported"
+                                ? "border-[color-mix(in_srgb,var(--studio-danger)_45%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-danger)_12%,transparent)] text-[var(--studio-danger)]"
+                                : modeInfo.mode === "text-to-video"
+                                    ? "border-[color-mix(in_srgb,var(--studio-warning)_40%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-warning)_10%,transparent)] text-[var(--studio-warning)]"
+                                    : modeInfo.mode === "reference-to-video"
+                                        ? "border-[color-mix(in_srgb,var(--studio-info)_40%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-info)_10%,transparent)] text-[var(--studio-info)]"
+                                        : "border-[color-mix(in_srgb,var(--studio-action)_40%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-action)_10%,transparent)] text-[var(--studio-action)]";
                             return (
                                 <div
                                     key={shot.id}
@@ -456,7 +561,8 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                             : "border-[var(--studio-line)] opacity-60"
                                     }`}
                                 >
-                                    <div className="flex items-center gap-2">
+                                    {/* 第 1 层：Header */}
+                                    <div className="flex flex-wrap items-center gap-1.5">
                                         {isBatch && (
                                             <Checkbox
                                                 checked={selectedIds.includes(shot.id)}
@@ -470,18 +576,22 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                             />
                                         )}
                                         <span className="font-mono text-xs font-semibold text-[var(--studio-ink)]">#{shot.shotNumber}</span>
-                                        <span className="text-[10px] text-[var(--studio-muted)]">{productionParameterLabel(shot.shotSize || "", translate) || translate("comicDrama.shotSizeNotSet")}</span>
-                                        <span className="text-[10px] text-[var(--studio-muted)]">{shot.durationSeconds}s</span>
-                                        <div className="ml-auto flex items-center gap-1.5">
+                                        <span className="text-[10px] text-[var(--studio-muted)]">· {productionParameterLabel(shot.shotSize || "", translate) || translate("comicDrama.shotSizeNotSet")} · {shot.durationSeconds}s</span>
+                                        <Tooltip title={modeInfo.blockingError || modeInfo.warning || `将使用「${modeInfo.label}」模式生成`}>
+                                            <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium ${modeBadgeClass}`}>
+                                                {modeInfo.label}
+                                            </span>
+                                        </Tooltip>
+                                        <div className="ml-auto flex flex-wrap items-center gap-1.5">
                                             {stalePromptShotIdSet.has(shot.id) ? (
                                                 <>
-                                                    <span className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-500">
+                                                    <span className="shrink-0 rounded border border-[color-mix(in_srgb,var(--studio-warning)_40%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-warning)_10%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--studio-warning)]">
                                                         参考图已变化
                                                     </span>
                                                     <Button
                                                         size="small"
                                                         type="link"
-                                                        className="!h-auto !p-0 text-[11px]!"
+                                                        className="h-auto! p-0! text-[11px]!"
                                                         icon={<Pencil className="size-3" />}
                                                         onClick={(e) => { e.stopPropagation(); openPromptEditor(shot.id, true); }}
                                                     >
@@ -489,10 +599,18 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                                     </Button>
                                                 </>
                                             ) : null}
-                                            {shotsWithVideo.has(shot.id) ? (
-                                                <span className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600">
-                                                    {translate("comicDrama.videoAlreadyGeneratedRegeneratingWillOverwriteIt")}
-                                                </span>
+                                            {hasVideo ? (
+                                                staleInfo?.stale ? (
+                                                    <Tooltip title={staleInfo.reason}>
+                                                        <span className="shrink-0 rounded border border-[color-mix(in_srgb,var(--studio-warning)_45%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-warning)_12%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--studio-warning)]">
+                                                            已有视频 · 已过期
+                                                        </span>
+                                                    </Tooltip>
+                                                ) : (
+                                                    <span className="shrink-0 rounded border border-[color-mix(in_srgb,var(--studio-success)_40%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-success)_10%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--studio-success)]">
+                                                        已有最新视频
+                                                    </span>
+                                                )
                                             ) : null}
                                             {shotPrompt ? (
                                                 <>
@@ -508,11 +626,11 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                                 </>
                                             ) : (
                                                 <>
-                                                    <span className="text-[10px] text-amber-500">{translate("comicDrama.missingFinalPrompt")}</span>
+                                                    <span className="text-[10px] text-[var(--studio-warning)]">{translate("comicDrama.missingFinalPrompt")}</span>
                                                     <Button
                                                         size="small"
                                                         type="link"
-                                                        className="!h-auto !p-0 text-[11px]!"
+                                                        className="h-auto! p-0! text-[11px]!"
                                                         icon={<Sparkles className="size-3" />}
                                                         onClick={(e) => { e.stopPropagation(); handleComposeMissingPrompts([shot]); }}
                                                     >
@@ -521,7 +639,7 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                                     <Button
                                                         size="small"
                                                         type="link"
-                                                        className="!h-auto !p-0 text-[11px]!"
+                                                        className="h-auto! p-0! text-[11px]!"
                                                         icon={<Pencil className="size-3" />}
                                                         onClick={(e) => { e.stopPropagation(); openPromptEditor(shot.id, true); }}
                                                     >
@@ -531,10 +649,57 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                             )}
                                         </div>
                                     </div>
-                                    {/* 正文完整展示，过长时卡片内独立滚动；阻止冒泡，避免选中复制提示词时误切换勾选 */}
+
+                                    {/* 第 2 层：参考图缩略图条（最多 5 张 + 溢出角标）或无参考图警示条 */}
+                                    <div className="mt-1.5" onClick={(e) => e.stopPropagation()}>
+                                        {referencesLoading ? (
+                                            <span className="text-[11px] text-[var(--studio-muted)]">正在核对参考图…</span>
+                                        ) : shotRefs.length > 0 ? (
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                {visibleRefs.map((ref, refIdx) => {
+                                                    const isFirstFrame = refIdx === 0 && ref.sourceType === "shot";
+                                                    return (
+                                                        <Tooltip key={ref.key} title={`@图片${refIdx + 1} · ${ref.name}`}>
+                                                            <div
+                                                                className={`relative size-7 overflow-hidden rounded border bg-[var(--studio-surface-raised)] ${
+                                                                    isFirstFrame
+                                                                        ? "border-[var(--studio-action)] ring-1 ring-[color-mix(in_srgb,var(--studio-action)_45%,transparent)]"
+                                                                        : "border-[var(--studio-line-strong)]"
+                                                                }`}
+                                                            >
+                                                                {ref.url ? (
+                                                                    <img src={ref.url} alt={`@图片${refIdx + 1} ${ref.name}`} className="h-full w-full object-cover" />
+                                                                ) : (
+                                                                    <span className="flex h-full w-full items-center justify-center text-[9px] text-[var(--studio-muted)]">图</span>
+                                                                )}
+                                                                <span className="absolute bottom-0 left-0 rounded-tr bg-black/75 px-0.5 font-mono text-[8px] font-semibold leading-tight text-white">
+                                                                    {refIdx + 1}
+                                                                </span>
+                                                            </div>
+                                                        </Tooltip>
+                                                    );
+                                                })}
+                                                {overflowRefCount > 0 ? (
+                                                    <span className="flex size-7 items-center justify-center rounded border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] font-mono text-[10px] font-medium text-[var(--studio-muted)]">
+                                                        +{overflowRefCount}
+                                                    </span>
+                                                ) : null}
+                                                <span className="ml-0.5 text-[10.5px] text-[var(--studio-muted)]">
+                                                    共 {shotRefs.length} 张参考图
+                                                </span>
+                                            </div>
+                                        ) : (
+                                            <div className="flex items-center gap-1.5 rounded border border-[color-mix(in_srgb,var(--studio-warning)_32%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-warning)_8%,transparent)] px-2 py-1 text-[11px] text-[var(--studio-warning)]">
+                                                <AlertTriangle className="size-3 shrink-0" aria-hidden="true" />
+                                                <span>无参考图 · 文生视频（跨镜一致性较弱）</span>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* 第 3 层：提示词正文（max-h-32 独立滚动） */}
                                     <div
                                         onClick={(e) => e.stopPropagation()}
-                                        className="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-wrap break-words pr-1 text-xs leading-5 text-[var(--studio-text)]"
+                                        className="mt-1.5 max-h-32 overflow-y-auto whitespace-pre-wrap break-words pr-1 text-xs leading-5 text-[var(--studio-text)]"
                                     >
                                         {shotPrompt?.prompt || shot.visualDescription || translate("comicDrama.noPromptOrVisualDescription")}
                                     </div>
@@ -547,8 +712,8 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                 {/* 右：生成配置 */}
                 <div className="flex w-[420px] shrink-0 flex-col gap-4 border-l border-[var(--studio-line)] pl-4">
                     <div>
-                        <label className="text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.generationModel")}</label>
-                        <div className="mt-1">
+                        <label className="mb-1 block text-xs font-medium text-[var(--studio-muted)]">{translate("comicDrama.generationModel")}</label>
+                        <div>
                             <ModelPicker
                                 config={config}
                                 capability="video"
@@ -572,7 +737,7 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                 size,
                                 vquality,
                                 videoSeconds,
-                                videoGenerationMode,
+                                videoGenerationMode: panelVideoMode,
                             }}
                             onConfigChange={handleSettingChange}
                             theme={settingsTheme}
@@ -593,98 +758,124 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                     </p>
 
                     <div className="mt-auto flex flex-col gap-3 border-t border-[var(--studio-line)] pt-3">
-                        {runningComposeOp ? (
-                            <Alert
-                                type="info"
-                                showIcon
-                                title={`正在合成最终提示词 (${runningComposeOp.completedCount}/${runningComposeOp.totalCount})`}
-                                description="合成完成后将自动刷新提示词并重新计算视频报价，您可保持当前窗口打开。"
-                            />
-                        ) : null}
-                        {missingPromptShots.length > 0 ? (
-                            <Alert
-                                type="warning"
-                                showIcon
-                                title={
-                                    missingPromptShots.length === 1
-                                        ? `镜头 #${String(missingPromptShots[0].shotNumber).padStart(2, "0")} 尚无已采用的最终提示词`
-                                        : `镜头 ${missingPromptShots.slice(0, 3).map((item) => `#${String(item.shotNumber).padStart(2, "0")}`).join("、")}${missingPromptShots.length > 3 ? ` 等 ${missingPromptShots.length} 个镜头` : ""}尚无已采用的最终提示词`
-                                }
-                                description={
-                                    <div className="space-y-2 text-xs">
-                                        <div>
-                                            生成视频前需要先为镜头生成或填写最终视频提示词，补齐后即可继续生成视频。
+                        <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
+                            {runningComposeOp ? (
+                                <Alert
+                                    type="info"
+                                    showIcon
+                                    title={`正在合成最终提示词 (${runningComposeOp.completedCount}/${runningComposeOp.totalCount})`}
+                                    description="合成完成后将自动刷新提示词并重新计算视频报价，您可保持当前窗口打开。"
+                                />
+                            ) : null}
+                            {blockingError ? (
+                                <Alert
+                                    type="error"
+                                    showIcon
+                                    title="当前配置不可提交"
+                                    description={blockingError}
+                                />
+                            ) : null}
+                            {missingPromptShots.length > 0 ? (
+                                <Alert
+                                    type="warning"
+                                    showIcon
+                                    title={
+                                        missingPromptShots.length === 1
+                                            ? `镜头 #${String(missingPromptShots[0].shotNumber).padStart(2, "0")} 尚无已采用的最终提示词`
+                                            : `镜头 ${missingPromptShots.slice(0, 3).map((item) => `#${String(item.shotNumber).padStart(2, "0")}`).join("、")}${missingPromptShots.length > 3 ? ` 等 ${missingPromptShots.length} 个镜头` : ""}尚无已采用的最终提示词`
+                                    }
+                                    description={
+                                        <div className="space-y-2 text-xs">
+                                            <div>
+                                                生成视频前需要先为镜头生成或填写最终视频提示词，补齐后即可继续生成视频。
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <Button
+                                                    size="small"
+                                                    type="primary"
+                                                    icon={<Sparkles className="size-3" />}
+                                                    onClick={() => handleComposeMissingPrompts(missingPromptShots)}
+                                                >
+                                                    {missingPromptShots.length === 1 ? "AI 生成最终提示词" : `AI 补齐提示词 (${missingPromptShots.length})`}
+                                                </Button>
+                                                <Button
+                                                    size="small"
+                                                    icon={<Pencil className="size-3" />}
+                                                    onClick={() => openPromptEditor(missingPromptShots[0].id, true)}
+                                                >
+                                                    手动填写
+                                                </Button>
+                                            </div>
                                         </div>
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <Button
-                                                size="small"
-                                                type="primary"
-                                                icon={<Sparkles className="size-3" />}
-                                                onClick={() => handleComposeMissingPrompts(missingPromptShots)}
-                                            >
-                                                {missingPromptShots.length === 1 ? "AI 生成最终提示词" : `AI 补齐提示词 (${missingPromptShots.length})`}
-                                            </Button>
-                                            <Button
-                                                size="small"
-                                                icon={<Pencil className="size-3" />}
-                                                onClick={() => openPromptEditor(missingPromptShots[0].id, true)}
-                                            >
-                                                手动填写
-                                            </Button>
+                                    }
+                                />
+                            ) : null}
+                            {missingPromptShots.length === 0 && staleTargetShots.length > 0 ? (
+                                <Alert
+                                    type="warning"
+                                    showIcon
+                                    title={
+                                        staleTargetShots.length === 1
+                                            ? `镜头 #${String(staleTargetShots[0].shotNumber).padStart(2, "0")} 参考图片已变化`
+                                            : `镜头 ${staleTargetShots.slice(0, 3).map((item) => `#${String(item.shotNumber).padStart(2, "0")}`).join("、")}${staleTargetShots.length > 3 ? ` 等 ${staleTargetShots.length} 个镜头` : ""}参考图片已变化`
+                                    }
+                                    description={
+                                        <div className="space-y-2 text-xs">
+                                            <div>
+                                                可能在生成最终提示词后新增或更换了资产图。您可以直接点击下方确认继续使用原提示词生成，也可以先优化最终提示词后再生成。
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <Button
+                                                    size="small"
+                                                    type="primary"
+                                                    icon={<Sparkles className="size-3" />}
+                                                    onClick={() => handleComposeMissingPrompts(staleTargetShots)}
+                                                >
+                                                    一键 AI 重写 ({staleTargetShots.length})
+                                                </Button>
+                                                <Button
+                                                    size="small"
+                                                    icon={<Pencil className="size-3" />}
+                                                    onClick={() => openPromptEditor(staleTargetShots[0].id, true)}
+                                                >
+                                                    手动修改
+                                                </Button>
+                                            </div>
                                         </div>
-                                    </div>
-                                }
-                            />
-                        ) : null}
-                        {missingPromptShots.length === 0 && staleTargetShots.length > 0 ? (
-                            <Alert
-                                type="warning"
-                                showIcon
-                                title={
-                                    staleTargetShots.length === 1
-                                        ? `镜头 #${String(staleTargetShots[0].shotNumber).padStart(2, "0")} 参考图片已变化`
-                                        : `镜头 ${staleTargetShots.slice(0, 3).map((item) => `#${String(item.shotNumber).padStart(2, "0")}`).join("、")}${staleTargetShots.length > 3 ? ` 等 ${staleTargetShots.length} 个镜头` : ""}参考图片已变化`
-                                }
-                                description={
-                                    <div className="space-y-2 text-xs">
-                                        <div>
-                                            可能在生成最终提示词后新增或更换了资产图。您可以直接点击下方确认继续使用原提示词生成，也可以先优化最终提示词后再生成。
-                                        </div>
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <Button
-                                                size="small"
-                                                type="primary"
-                                                icon={<Sparkles className="size-3" />}
-                                                onClick={() => handleComposeMissingPrompts(staleTargetShots)}
-                                            >
-                                                一键 AI 重写 ({staleTargetShots.length})
-                                            </Button>
-                                            <Button
-                                                size="small"
-                                                icon={<Pencil className="size-3" />}
-                                                onClick={() => openPromptEditor(staleTargetShots[0].id, true)}
-                                            >
-                                                手动修改
-                                            </Button>
-                                        </div>
-                                    </div>
-                                }
-                            />
-                        ) : null}
-                        {missingPromptShots.length === 0 && (constraintIssue || estimateError || referenceError) ? (
-                            <p role="alert" className="text-xs text-[var(--studio-danger)]">{constraintIssue || estimateError || referenceError}</p>
-                        ) : null}
-                        {/* 价格放在确认按钮正上方，用色块与大号数字提高可读性 */}
-                        <div className="flex min-h-[52px] items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+                                    }
+                                />
+                            ) : null}
+                            {zeroRefTargetShots.length > 0 ? (
+                                <Alert
+                                    type="warning"
+                                    showIcon
+                                    title={`${zeroRefTargetShots.length} 个镜头无参考图，将使用文生视频`}
+                                    description="文生视频跨镜人物与场景一致性较弱，不影响继续生成，建议重要镜头先补齐首帧图或关联资产图。"
+                                />
+                            ) : null}
+                            {singleImageDowngradeShots.length > 0 ? (
+                                <Alert
+                                    type="info"
+                                    showIcon
+                                    title={`${singleImageDowngradeShots.length} 个多资产镜头仅支持单图图生视频`}
+                                    description="当前模型不支持多图参考模式，服务端将仅使用第 1 张参考图生成，多资产一致性可能减弱。"
+                                />
+                            ) : null}
+                            {estimateWarnings.map((warning, idx) => (
+                                <Alert key={`${idx}-${warning}`} type="warning" showIcon title={warning} />
+                            ))}
+                        </div>
+                        {/* 价格放在确认按钮正上方，用语义警告色块与大号数字提高可读性 */}
+                        <div className="flex min-h-[52px] items-center justify-between gap-2 rounded-xl border border-[color-mix(in_srgb,var(--studio-warning)_40%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-warning)_10%,transparent)] px-3 py-2">
                             <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--studio-muted)]">
-                                <Coins className="size-4 text-amber-500" />
+                                <Coins className="size-4 text-[var(--studio-warning)]" />
                                 {translate("comicDrama.estimatedTotal")}</span>
                             {estimating ? (
                                 <span className="flex items-center gap-2 text-xs text-[var(--studio-muted)]">
                                     <Spin size="small" />
                                     {translate("comicDrama.calculating")}</span>
                             ) : estimatedCredits !== null ? (
-                                <span className="text-xl font-semibold leading-none text-amber-500">
+                                <span className="text-xl font-semibold leading-none text-[var(--studio-warning)]">
                                     {estimatedCredits}
                                     <span className="ml-1 text-xs font-normal">{translate("comicDrama.credits")}</span>
                                 </span>
@@ -694,7 +885,9 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                         ? translate("comicDrama.noShotsSelected")
                                         : missingPromptShots.length > 0
                                             ? "请先生成最终提示词"
-                                            : translate("comicDrama.estimateFailed")}
+                                            : blockingError
+                                                ? "请先处理上方提示"
+                                                : translate("comicDrama.estimateFailed")}
                                 </span>
                             )}
                         </div>
@@ -705,7 +898,7 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                 <Button
                                     type="primary"
                                     loading={generating}
-                                    disabled={targetIds.length === 0 || Boolean(constraintIssue || estimateError || referenceError) || estimating || referencesLoading || estimatedCredits === null}
+                                    disabled={targetIds.length === 0 || Boolean(blockingError) || estimating || referencesLoading || estimatedCredits === null}
                                     icon={<Sparkles className="size-4" />}
                                     onClick={handleCreate}
                                 >

@@ -1019,9 +1019,10 @@ public class ComicDramaRepository {
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                 INSERT INTO comic_drama_shots(id,script_project_id,source_episode_id,source_scene_id,source_script_excerpt,
                     shot_number,sort_order,duration_seconds,shot_size,composition,visual_description,action_description,
-                    camera_movement,lighting_atmosphere,dialogue_voiceover,sound_description,style_override,include_subtitles,production_status)
+                    camera_movement,lighting_atmosphere,dialogue_voiceover,sound_description,style_override,include_subtitles,
+                    screen_text_callout,production_status)
                 VALUES (:id,:projectId,:episodeId,:sceneId,:excerpt,:shotNumber,:sortOrder,:duration,:shotSize,:composition,
-                    :visual,:action,:camera,:lighting,:dialogue,:sound,:style,:includeSubtitles,:status)
+                    :visual,:action,:camera,:lighting,:dialogue,:sound,:style,:includeSubtitles,:screenTextCallout,:status)
                 ON CONFLICT (id) DO UPDATE SET source_episode_id=EXCLUDED.source_episode_id, source_scene_id=EXCLUDED.source_scene_id,
                     source_script_excerpt=EXCLUDED.source_script_excerpt, shot_number=EXCLUDED.shot_number,
                     sort_order=EXCLUDED.sort_order,duration_seconds=EXCLUDED.duration_seconds,shot_size=EXCLUDED.shot_size,
@@ -1030,6 +1031,7 @@ public class ComicDramaRepository {
                     lighting_atmosphere=EXCLUDED.lighting_atmosphere,dialogue_voiceover=EXCLUDED.dialogue_voiceover,
                     sound_description=EXCLUDED.sound_description,style_override=EXCLUDED.style_override,
                     include_subtitles=EXCLUDED.include_subtitles,
+                    screen_text_callout=EXCLUDED.screen_text_callout,
                     production_status=EXCLUDED.production_status,revision=comic_drama_shots.revision+1,updated_at=CURRENT_TIMESTAMP
                 WHERE comic_drama_shots.script_project_id=EXCLUDED.script_project_id AND comic_drama_shots.revision=:revision
                 RETURNING revision
@@ -1043,6 +1045,7 @@ public class ComicDramaRepository {
                 .bind("lighting", text(shot.lightingAtmosphere())).bind("dialogue", text(shot.dialogueVoiceover()))
                 .bind("sound", text(shot.soundDescription())).bind("style", text(shot.styleOverride()))
                 .bind("includeSubtitles", shot.includeSubtitles())
+                .bind("screenTextCallout", text(shot.screenTextCallout()))
                 .bind("status", shot.productionStatus()).bind("revision", shot.revision())
                 .map((row, metadata) -> value(row, "revision", Long.class, 0L)).one();
     }
@@ -1115,14 +1118,16 @@ public class ComicDramaRepository {
                 """).bind("projectId", projectId).bind("shotId", shotId).fetch().rowsUpdated().then();
     }
 
-    /** 删除项目内指定镜头。 */
+    /** 删除项目内指定镜头，同时清理该镜头自动同步文字片段并保留人工文字片段（解除来源绑定）。 */
     public Mono<Long> deleteShot(String projectId, String shotId) {
-        return databaseClient.sql("DELETE FROM comic_drama_shots WHERE script_project_id=:projectId AND id=:shotId")
-                .bind("projectId", projectId).bind("shotId", shotId).fetch().rowsUpdated();
+        return cleanupTimelineTextsForDeletedShots(projectId, List.of(shotId))
+                .then(databaseClient.sql("DELETE FROM comic_drama_shots WHERE script_project_id=:projectId AND id=:shotId")
+                        .bind("projectId", projectId).bind("shotId", shotId).fetch().rowsUpdated());
     }
 
     /**
-     * 批量删除被新拆分草稿覆盖替换的旧镜头，并同步清理无外键级联的镜头级媒体、变更影响与画布绑定。
+     * 批量删除被新拆分草稿覆盖替换的旧镜头，并同步清理无外键级联的镜头级媒体、变更影响、画布绑定及自动文字片段。
+     * 人工编辑过的文字片段仅解除来源绑定（{@code source_shot_id = NULL}），不会被误删。
      *
      * @param projectId 漫剧项目标识
      * @param shotIds 待替换删除的镜头标识列表
@@ -1144,9 +1149,21 @@ public class ComicDramaRepository {
                         DELETE FROM comic_drama_canvas_bindings
                         WHERE script_project_id=:projectId AND target_type='shot' AND target_id IN (:shotIds)
                         """).bind("projectId", projectId).bind("shotIds", shotIds).fetch().rowsUpdated())
+                .then(cleanupTimelineTextsForDeletedShots(projectId, shotIds))
                 .then(databaseClient.sql("""
                         DELETE FROM comic_drama_shots
                         WHERE script_project_id=:projectId AND id IN (:shotIds)
+                        """).bind("projectId", projectId).bind("shotIds", shotIds).fetch().rowsUpdated())
+                .then();
+    }
+
+    /** 清理被删除镜头关联的自动文字片段，并将同来源人工片段的 source_shot_id 置空保留。 */
+    private Mono<Void> cleanupTimelineTextsForDeletedShots(String projectId, List<String> shotIds) {
+        return deleteAutoTimelineTextsByShotIds(projectId, shotIds)
+                .then(databaseClient.sql("""
+                        UPDATE comic_drama_timeline_texts
+                        SET source_shot_id=NULL, updated_at=CURRENT_TIMESTAMP
+                        WHERE script_project_id=:projectId AND auto_generated=FALSE AND source_shot_id IN (:shotIds)
                         """).bind("projectId", projectId).bind("shotIds", shotIds).fetch().rowsUpdated())
                 .then();
     }
@@ -2082,11 +2099,12 @@ public class ComicDramaRepository {
     public Mono<Long> saveTimelineText(String projectId, ComicDramaDtos.TimelineText timelineText) {
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                 INSERT INTO comic_drama_timeline_texts(id,script_project_id,content,start_ms,end_ms,track_number,position_x,position_y,
-                    font_size,font_family,color,alignment,background_color)
-                VALUES (:id,:projectId,:content,:startMs,:endMs,:trackNumber,:positionX,:positionY,:fontSize,:fontFamily,:color,:alignment,:backgroundColor)
+                    font_size,font_family,color,alignment,background_color,source_shot_id,auto_generated)
+                VALUES (:id,:projectId,:content,:startMs,:endMs,:trackNumber,:positionX,:positionY,:fontSize,:fontFamily,:color,:alignment,:backgroundColor,:sourceShotId,:autoGenerated)
                 ON CONFLICT (id) DO UPDATE SET content=EXCLUDED.content,start_ms=EXCLUDED.start_ms,end_ms=EXCLUDED.end_ms,
                     track_number=EXCLUDED.track_number,position_x=EXCLUDED.position_x,position_y=EXCLUDED.position_y,font_size=EXCLUDED.font_size,font_family=EXCLUDED.font_family,
                     color=EXCLUDED.color,alignment=EXCLUDED.alignment,background_color=EXCLUDED.background_color,
+                    source_shot_id=EXCLUDED.source_shot_id,auto_generated=EXCLUDED.auto_generated,
                     revision=comic_drama_timeline_texts.revision+1,updated_at=CURRENT_TIMESTAMP
                 WHERE comic_drama_timeline_texts.script_project_id=EXCLUDED.script_project_id
                     AND comic_drama_timeline_texts.revision=:revision
@@ -2098,9 +2116,78 @@ public class ComicDramaRepository {
                 .bind("positionY", timelineText.positionY()).bind("fontSize", timelineText.fontSize())
                 .bind("fontFamily", timelineText.fontFamily())
                 .bind("color", timelineText.color()).bind("alignment", timelineText.alignment())
+                .bind("autoGenerated", timelineText.autoGenerated())
                 .bind("revision", timelineText.revision());
         spec = bindNullable(spec, "backgroundColor", timelineText.backgroundColor(), String.class);
+        spec = bindNullable(spec, "sourceShotId", timelineText.sourceShotId(), String.class);
         return spec.map((row, metadata) -> value(row, "revision", Long.class, 0L)).one();
+    }
+
+    /**
+     * 按来源镜头标识批量删除系统自动生成的时间轴文字片段。
+     *
+     * @param projectId 所属漫剧项目标识
+     * @param shotIds 来源镜头标识集合
+     * @return 删除记录数
+     */
+    public Mono<Long> deleteAutoTimelineTextsByShotIds(String projectId, List<String> shotIds) {
+        if (shotIds == null || shotIds.isEmpty()) {
+            return Mono.just(0L);
+        }
+        return databaseClient.sql("""
+                DELETE FROM comic_drama_timeline_texts
+                WHERE script_project_id=:projectId AND auto_generated=TRUE AND source_shot_id IN (:shotIds)
+                """).bind("projectId", projectId).bind("shotIds", shotIds).fetch().rowsUpdated();
+    }
+
+    /**
+     * 按文字片段标识批量删除时间轴文字片段。
+     *
+     * @param projectId 所属漫剧项目标识
+     * @param ids 待删除文字片段标识集合
+     * @return 删除记录数
+     */
+    public Mono<Long> deleteTimelineTextsByIds(String projectId, List<String> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Mono.just(0L);
+        }
+        return databaseClient.sql("""
+                DELETE FROM comic_drama_timeline_texts
+                WHERE script_project_id=:projectId AND id IN (:ids)
+                """).bind("projectId", projectId).bind("ids", ids).fetch().rowsUpdated();
+    }
+
+    /**
+     * 批量插入时间轴文字片段（用于自动字幕与花字同步落库）。
+     *
+     * @param projectId 所属漫剧项目标识
+     * @param items 待插入文字片段列表
+     * @return 插入记录数
+     */
+    public Mono<Long> insertTimelineTextBatch(String projectId, List<ComicDramaDtos.TimelineText> items) {
+        if (items == null || items.isEmpty()) {
+            return Mono.just(0L);
+        }
+        return Flux.fromIterable(items)
+                .concatMap(item -> {
+                    DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
+                            INSERT INTO comic_drama_timeline_texts(id,script_project_id,content,start_ms,end_ms,track_number,
+                                position_x,position_y,font_size,font_family,color,alignment,background_color,
+                                source_shot_id,auto_generated)
+                            VALUES (:id,:projectId,:content,:startMs,:endMs,:trackNumber,:positionX,:positionY,
+                                :fontSize,:fontFamily,:color,:alignment,:backgroundColor,:sourceShotId,:autoGenerated)
+                            """).bind("id", item.id()).bind("projectId", projectId)
+                            .bind("content", item.content().trim()).bind("startMs", item.startMs())
+                            .bind("endMs", item.endMs()).bind("trackNumber", item.trackNumber())
+                            .bind("positionX", item.positionX()).bind("positionY", item.positionY())
+                            .bind("fontSize", item.fontSize()).bind("fontFamily", item.fontFamily())
+                            .bind("color", item.color()).bind("alignment", item.alignment())
+                            .bind("autoGenerated", item.autoGenerated());
+                    spec = bindNullable(spec, "backgroundColor", item.backgroundColor(), String.class);
+                    spec = bindNullable(spec, "sourceShotId", item.sourceShotId(), String.class);
+                    return spec.fetch().rowsUpdated();
+                })
+                .reduce(0L, Long::sum);
     }
 
     /**
@@ -2361,7 +2448,7 @@ public class ComicDramaRepository {
                 Boolean.TRUE.equals(value(row, "include_subtitles", Boolean.class, Boolean.FALSE)),
                 row.get("production_status", String.class), array(row, "asset_version_ids").toJavaList(String.class),
                 value(row, "revision", Long.class, 0L), row.get("created_at", OffsetDateTime.class),
-                row.get("updated_at", OffsetDateTime.class));
+                row.get("updated_at", OffsetDateTime.class), text(row.get("screen_text_callout", String.class)));
     }
 
     /** 映射提示词版本记录。 */
@@ -2416,7 +2503,8 @@ public class ComicDramaRepository {
                 value(row, "font_size", Integer.class, 36), row.get("font_family", String.class), row.get("color", String.class),
                 row.get("alignment", String.class), row.get("background_color", String.class),
                 value(row, "revision", Long.class, 0L), row.get("created_at", OffsetDateTime.class),
-                row.get("updated_at", OffsetDateTime.class));
+                row.get("updated_at", OffsetDateTime.class), row.get("source_shot_id", String.class),
+                Boolean.TRUE.equals(value(row, "auto_generated", Boolean.class, Boolean.FALSE)));
     }
 
     /** 映射批量任务记录。 */

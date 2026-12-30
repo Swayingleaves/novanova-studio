@@ -23,6 +23,7 @@ import type {
     ComicDramaShot,
     ComicDramaShotInput,
     ComicDramaShotDraft,
+    ComicDramaSyncTimelineSubtitlesResult,
     ComicDramaVoiceTrack,
     ComicDramaVoiceTrackInput,
     ComicDramaTimelineText,
@@ -322,6 +323,16 @@ export function deleteComicDramaTimelineText(projectId: string, expectedRevision
 
 export function deleteComicDramaTextTrack(projectId: string, expectedRevision: number, trackNumber: number) {
     return serverPost<ComicDramaMutationResult>(`${COMIC_DRAMA_PATH}/deleteTextTrack`, { projectId, expectedRevision, trackNumber });
+}
+
+/** 从分镜对白与画面花字同步生成时间轴字幕与花字片段。 */
+export function syncComicDramaTimelineSubtitles(input: {
+    projectId: string;
+    episodeId?: string | null;
+    overwriteAuto?: boolean;
+    shotDurationMsMap?: Record<string, number>;
+}) {
+    return serverPost<ComicDramaSyncTimelineSubtitlesResult>(`${COMIC_DRAMA_PATH}/syncTimelineSubtitles`, input);
 }
 
 export function listComicDramaBatchTasks(projectId: string) {

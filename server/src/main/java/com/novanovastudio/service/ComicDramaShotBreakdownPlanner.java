@@ -12,6 +12,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
@@ -20,6 +21,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.springframework.util.StringUtils;
 
@@ -43,13 +45,35 @@ final class ComicDramaShotBreakdownPlanner {
     /** 动作与环境描写每秒折算字数：画面细节与动作同步呈现，不按朗读语速计入时长。 */
     private static final double ACTION_UNITS_PER_SECOND = 12.0;
 
+    /** 道具名前缀剥离正则：状态/方位/量词修饰。 */
+    private static final Pattern PROP_MODIFIER_PREFIX_PATTERN = Pattern.compile(
+            "^(?:翻开的|合上的|打开的|破旧的|陈旧的|沾血的|湿漉漉的|发光的|桌上的|地上的|墙上的|手中的|手里的|口袋里的|一把|一张|一本|一只|一块|一枚|一封|一份|一瓶|一根|一件|一部|一台)");
+
+    /** 道具名轻属格前缀剥离正则（如“陈钥的记录本”→“记录本”）。 */
+    private static final Pattern PROP_POSSESSIVE_PREFIX_PATTERN = Pattern.compile(
+            "^[\\u4e00-\\u9fa5]{1,3}的");
+
+    /** 场次标题形态正则，用于识别并拦截误用场次标题作为场景资产名。 */
+    private static final Pattern SCENE_HEADING_PREFIX_PATTERN = Pattern.compile(
+            "^(?:第\\s*\\d+\\s*场.*|场\\s*\\d+.*|\\d+\\s*-\\s*\\d+(?:\\s*[·:：\\-]|$).*)");
+
+    /** 括号内景/外景标注正则。 */
+    private static final Pattern SCENE_HEADING_IE_PATTERN = Pattern.compile(
+            "[（(](?:内景|外景|内外景)[^）)]*[）)]");
+
     /** 禁止实例化工具类。 */
     private ComicDramaShotBreakdownPlanner() {
     }
 
     /** 单次送入分镜Agent的场次或组合片段计划。 */
     record SegmentPlan(String episodeId, String sceneId, String scriptExcerpt, int targetShotCount,
-                       StoryboardDtos.GenerateStoryboardRequest agentRequest) {
+                       StoryboardDtos.GenerateStoryboardRequest agentRequest, String locationName) {
+
+        /** 兼容不包含 locationName 的 5 参构造。 */
+        SegmentPlan(String episodeId, String sceneId, String scriptExcerpt, int targetShotCount,
+                    StoryboardDtos.GenerateStoryboardRequest agentRequest) {
+            this(episodeId, sceneId, scriptExcerpt, targetShotCount, agentRequest, "");
+        }
     }
 
     /** 完整拆分计划，包含分片列表、草稿展示指令、来源分集、剧本修订号与作用域内容指纹。 */
@@ -115,8 +139,10 @@ final class ComicDramaShotBreakdownPlanner {
             String enhancedInput = targetScenes.stream()
                     .map(ComicDramaShotBreakdownPlanner::formatEnhancedAgentScript)
                     .collect(Collectors.joining("\n\n"));
+            String singleLocation = targetScenes.size() == 1 ? trimToEmpty(targetScenes.getFirst().locationName()) : "";
             SegmentPlan segment = new SegmentPlan(resolvedEpisodeId, singleSceneId, fullExcerpt, targetShots,
-                    new StoryboardDtos.GenerateStoryboardRequest(enhancedInput, instruction, visualStyle, request.model()));
+                    new StoryboardDtos.GenerateStoryboardRequest(enhancedInput, instruction, visualStyle, request.model()),
+                    singleLocation);
             return new BreakdownPlan(List.of(segment), instruction, resolvedEpisodeId, singleSceneId, fullExcerpt,
                     scriptRevision, scopeDigest);
         }
@@ -134,7 +160,8 @@ final class ComicDramaShotBreakdownPlanner {
             String enhancedInput = formatEnhancedAgentScript(scene);
             String sceneInstruction = buildSegmentInstruction(sceneShots, request);
             segments.add(new SegmentPlan(scene.episodeId(), scene.sceneId(), cleanExcerpt, sceneShots,
-                    new StoryboardDtos.GenerateStoryboardRequest(enhancedInput, sceneInstruction, scene.visualStyle(), request.model())));
+                    new StoryboardDtos.GenerateStoryboardRequest(enhancedInput, sceneInstruction, scene.visualStyle(), request.model()),
+                    trimToEmpty(scene.locationName())));
         }
         String summaryInstruction = "按 " + targetScenes.size() + " 个场次拆分共约 "
                 + allocated.stream().mapToInt(Integer::intValue).sum() + " 个镜头"
@@ -144,7 +171,74 @@ final class ComicDramaShotBreakdownPlanner {
     }
 
     /**
-     * 合并各场次的分镜生成结果，连续重排镜号、按类型与名称合并资产，并记录每镜头的来源场次与摘录。
+     * 规范化道具名称：NFKC 全半角归一、去空白，并循环剥离常见状态/方位/量词/轻属格前缀（仅当剥离后长度 ≥ 2 时采用）。
+     */
+    static String normalizePropName(String rawName) {
+        String normalized = Normalizer.normalize(trimToEmpty(rawName), Normalizer.Form.NFKC)
+                .replaceAll("\\s+", "");
+        if (normalized.isEmpty()) {
+            return "";
+        }
+        String current = normalized;
+        while (true) {
+            String stripped = PROP_MODIFIER_PREFIX_PATTERN.matcher(current).replaceFirst("");
+            if (!stripped.equals(current) && stripped.length() >= 2) {
+                current = stripped;
+                continue;
+            }
+            stripped = PROP_POSSESSIVE_PREFIX_PATTERN.matcher(current).replaceFirst("");
+            if (!stripped.equals(current) && stripped.length() >= 2) {
+                current = stripped;
+                continue;
+            }
+            break;
+        }
+        return current;
+    }
+
+    /**
+     * 判断场景名是否形如场次标题（如“第1场 审讯室”、“1-2·夜”、“审讯室（内景·夜）”）。
+     */
+    static boolean isSceneHeadingLikeName(String rawName) {
+        String trimmed = trimToEmpty(rawName);
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        return SCENE_HEADING_PREFIX_PATTERN.matcher(trimmed).matches()
+                || SCENE_HEADING_IE_PATTERN.matcher(trimmed).find();
+    }
+
+    /**
+     * 将场景资产名归一为正式地点名，拦截误用场次标题的情况。
+     */
+    static String normalizeSceneLocationName(String rawName, String segmentLocationName,
+                                             Map<String, String> scriptLocationIds) {
+        String trimmed = trimToEmpty(rawName);
+        String safeSegmentLoc = trimToEmpty(segmentLocationName);
+        if (scriptLocationIds != null && !scriptLocationIds.isEmpty()) {
+            if (scriptLocationIds.containsKey(trimmed)) {
+                return trimmed;
+            }
+            String bestContained = null;
+            for (String locationName : scriptLocationIds.keySet()) {
+                String candidate = trimToEmpty(locationName);
+                if (candidate.length() >= 2 && trimmed.contains(candidate)
+                        && (bestContained == null || candidate.length() > bestContained.length())) {
+                    bestContained = candidate;
+                }
+            }
+            if (bestContained != null && (isSceneHeadingLikeName(trimmed) || !trimmed.equals(bestContained))) {
+                return bestContained;
+            }
+        }
+        if (isSceneHeadingLikeName(trimmed) && !safeSegmentLoc.isEmpty()) {
+            return safeSegmentLoc;
+        }
+        return trimmed;
+    }
+
+    /**
+     * 合并各场次的分镜生成结果，连续重排镜号、按类型与归一化名称合并资产，并记录每镜头的来源场次与摘录。
      *
      * @param plan 拆分计划
      * @param result 多片段生成结果
@@ -164,17 +258,39 @@ final class ComicDramaShotBreakdownPlanner {
             Map<String, String> assetIdRemap = new LinkedHashMap<>();
             for (StoryboardDtos.StoryboardAsset asset : response.assets() == null
                     ? List.<StoryboardDtos.StoryboardAsset>of() : response.assets()) {
-                String mergeKey = asset.kind().trim() + "\u0000" + asset.name().trim();
+                String kind = trimToEmpty(asset.kind());
+                String canonicalName = switch (kind) {
+                    case "scene" -> normalizeSceneLocationName(asset.name(), segment.locationName(), Map.of());
+                    case "prop" -> normalizePropName(asset.name());
+                    default -> trimToEmpty(asset.name());
+                };
+                String mergeKey = kind + "\u0000" + (canonicalName.isEmpty() ? trimToEmpty(asset.name()) : canonicalName);
                 StoryboardDtos.StoryboardAsset existing = mergedAssetsByKey.get(mergeKey);
                 if (existing == null) {
-                    mergedAssetsByKey.put(mergeKey, asset);
+                    String displayName = "scene".equals(kind) && !canonicalName.isEmpty()
+                            ? canonicalName : trimToEmpty(asset.name());
+                    StoryboardDtos.StoryboardAsset normalizedAsset = displayName.equals(asset.name())
+                            ? asset
+                            : new StoryboardDtos.StoryboardAsset(asset.id(), asset.kind(), displayName,
+                                    asset.description(), asset.voiceProfile());
+                    mergedAssetsByKey.put(mergeKey, normalizedAsset);
                     assetIdRemap.put(asset.id(), asset.id());
                 } else {
                     assetIdRemap.put(asset.id(), existing.id());
-                    // 同名资产在后续场次给出了更完整的描述时，保留信息量更丰富的描述。
-                    if (trimToEmpty(asset.description()).length() > trimToEmpty(existing.description()).length()) {
+                    String chosenName = existing.name();
+                    String incomingTrimmed = trimToEmpty(asset.name());
+                    if ("prop".equals(kind) && !incomingTrimmed.isEmpty()
+                            && incomingTrimmed.length() < chosenName.length()) {
+                        chosenName = incomingTrimmed;
+                    }
+                    String chosenDesc = trimToEmpty(asset.description()).length() > trimToEmpty(existing.description()).length()
+                            ? asset.description() : existing.description();
+                    String chosenVoice = StringUtils.hasText(existing.voiceProfile())
+                            ? existing.voiceProfile() : asset.voiceProfile();
+                    if (!chosenName.equals(existing.name()) || !chosenDesc.equals(existing.description())
+                            || !java.util.Objects.equals(chosenVoice, existing.voiceProfile())) {
                         mergedAssetsByKey.put(mergeKey, new StoryboardDtos.StoryboardAsset(
-                                existing.id(), existing.kind(), existing.name(), asset.description()));
+                                existing.id(), existing.kind(), chosenName, chosenDesc, chosenVoice));
                     }
                 }
             }
@@ -188,7 +304,8 @@ final class ComicDramaShotBreakdownPlanner {
                         ComicDramaService.alignShotDuration(shotDuration, shot.durationSeconds()),
                         shot.visualDescription(), shot.shotSize(), shot.lightingAtmosphere(),
                         shot.dialogueVoiceover(), shot.soundEffect(), shot.cameraMovement(),
-                        shot.finalPrompt(), remappedAssetIds);
+                        shot.finalPrompt(), remappedAssetIds, shot.actionDescription(),
+                        shot.composition(), trimToEmpty(shot.screenTextCallout()));
                 mergedShots.add(aligned);
                 JSONObject origin = new JSONObject();
                 origin.put("episodeId", segment.episodeId());

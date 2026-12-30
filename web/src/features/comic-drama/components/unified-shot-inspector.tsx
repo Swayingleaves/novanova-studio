@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { App, Button, Checkbox, Input, InputNumber, Select, Tag, Tooltip } from "antd";
-import { AtSign, Loader2, Maximize2, Play, Save, Sparkles, Square, Trash2, Video, X } from "lucide-react";
+import { AlertTriangle, AtSign, ImagePlus, Loader2, Maximize2, Play, RefreshCw, Save, Sparkles, Square, Trash2, Video, X } from "lucide-react";
 
 import { readComicDramaMediaUrl } from "@/services/api/comic-drama";
 import { unlinkShotAssetVersion } from "../lib/link-library-asset";
@@ -38,6 +38,8 @@ const SHOT_SIZE_OPTIONS = [
 type UnifiedShotInspectorProps = {
     shot: ComicDramaShot | null;
     media?: ComicDramaMediaResult;
+    storyboardImageMedia?: ComicDramaMediaResult;
+    videoStaleReason?: string;
     adoptedPrompt?: ComicDramaPromptVersion;
     assetImageByVersionId: Map<string, string>;
     assetVersionMetaMap: Map<string, ShotAssetVersionMeta>;
@@ -47,6 +49,7 @@ type UnifiedShotInspectorProps = {
     onMentionInAgent: (shotId: string) => void;
     onComposePrompt: (shot: ComicDramaShot, options?: { instruction?: string; mode?: "regenerate" | "refine" }) => void;
     onGenerateVideo: (shotId: string) => void;
+    onGenerateStoryboardImage?: (shot: ComicDramaShot) => void;
     onStopVideo?: (media: ComicDramaMediaResult) => void;
     onGenerateShotAssets: (shot: ComicDramaShot, assetType?: ComicDramaAssetType, onlyMissing?: boolean) => void;
     onAddShotAsset: (shot: ComicDramaShot, assetType: ComicDramaAssetType) => void;
@@ -60,6 +63,8 @@ type UnifiedShotInspectorProps = {
 export function UnifiedShotInspector({
     shot,
     media,
+    storyboardImageMedia,
+    videoStaleReason,
     adoptedPrompt,
     assetImageByVersionId,
     assetVersionMetaMap,
@@ -69,6 +74,7 @@ export function UnifiedShotInspector({
     onMentionInAgent,
     onComposePrompt,
     onGenerateVideo,
+    onGenerateStoryboardImage,
     onStopVideo,
     onGenerateShotAssets,
     onAddShotAsset,
@@ -92,6 +98,7 @@ export function UnifiedShotInspector({
     const [dialogueVoiceover, setDialogueVoiceover] = useState("");
     const [lightingAtmosphere, setLightingAtmosphere] = useState("");
     const [soundDescription, setSoundDescription] = useState("");
+    const [screenTextCallout, setScreenTextCallout] = useState("");
     const [includeSubtitles, setIncludeSubtitles] = useState(false);
     const [promptDraft, setPromptDraft] = useState("");
     const [saving, setSaving] = useState(false);
@@ -114,6 +121,7 @@ export function UnifiedShotInspector({
             setDialogueVoiceover(shot.dialogueVoiceover || "");
             setLightingAtmosphere(shot.lightingAtmosphere || "");
             setSoundDescription(shot.soundDescription || "");
+            setScreenTextCallout(shot.screenTextCallout || "");
             setIncludeSubtitles(Boolean(shot.includeSubtitles));
             setPromptDraft(readPromptBody(adoptedPrompt || null));
         }
@@ -157,7 +165,13 @@ export function UnifiedShotInspector({
 
     const mediaUrl = media ? readComicDramaMediaUrl(media.resultData) : "";
     const isVideo = media?.mediaType === "video" && Boolean(mediaUrl);
-    const storyboardImageUrl = media?.mediaType === "image" ? mediaUrl : "";
+    const storyboardImageUrl = storyboardImageMedia
+        ? readComicDramaMediaUrl(storyboardImageMedia.resultData)
+        : media?.mediaType === "image"
+            ? mediaUrl
+            : "";
+    const storyboardImageLoading = storyboardImageMedia?.status === "queued" || storyboardImageMedia?.status === "processing";
+    const storyboardImageFailed = storyboardImageMedia?.status === "failed";
     const promptStaleReason = computePromptStaleReason(
         shot, adoptedPrompt || null, workspaceSettings || null, assetImageByVersionId, Boolean(storyboardImageUrl),
     );
@@ -169,6 +183,7 @@ export function UnifiedShotInspector({
         || dialogueVoiceover !== (shot.dialogueVoiceover || "")
         || lightingAtmosphere !== (shot.lightingAtmosphere || "")
         || soundDescription !== (shot.soundDescription || "")
+        || screenTextCallout !== (shot.screenTextCallout || "")
         || Boolean(includeSubtitles) !== Boolean(shot.includeSubtitles),
     );
 
@@ -191,6 +206,7 @@ export function UnifiedShotInspector({
                 lightingAtmosphere,
                 dialogueVoiceover,
                 soundDescription,
+                screenTextCallout: screenTextCallout.trim(),
                 styleOverride: shot.styleOverride,
                 includeSubtitles,
                 productionStatus: shot.productionStatus,
@@ -347,6 +363,24 @@ export function UnifiedShotInspector({
                         </div>
                     )}
                 </div>
+
+                {isVideo && videoStaleReason ? (
+                    <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-[color-mix(in_srgb,var(--studio-warning)_40%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-warning)_10%,transparent)] px-2.5 py-1.5 text-[11px] text-[var(--studio-warning)]">
+                        <Tooltip title={`视频已过期 · ${videoStaleReason}`}>
+                            <div className="flex min-w-0 items-center gap-1.5">
+                                <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                                <span className="truncate font-medium">视频已过期 · {videoStaleReason}</span>
+                            </div>
+                        </Tooltip>
+                        <button
+                            type="button"
+                            onClick={() => onGenerateVideo(shot.id)}
+                            className="shrink-0 cursor-pointer rounded border border-[color-mix(in_srgb,var(--studio-warning)_45%,var(--studio-line))] bg-[var(--studio-surface)] px-2 py-0.5 text-[11px]! font-medium text-[var(--studio-warning)]! hover:bg-[color-mix(in_srgb,var(--studio-warning)_16%,var(--studio-surface))]"
+                        >
+                            重新生成
+                        </button>
+                    </div>
+                ) : null}
             </div>
 
             {/* 镜头参数与最终提示词原地编辑 */}
@@ -393,8 +427,25 @@ export function UnifiedShotInspector({
                     <Input size="small" value={soundDescription} onChange={(e) => setSoundDescription(e.target.value)} placeholder="如：急促雨声、金属碰撞" />
                 </div>
 
-                <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-page)] px-2.5 py-2">
-                    <Tooltip title="勾选后，最终视频提示词会自动加入画面底部中文字幕显示要求（已有提示词也会同步更新）">
+                <div data-comic-drama-field="screenTextCallout" className={fieldHighlightClass("screenTextCallout")}>
+                    <label className="mb-1 block text-xs text-[var(--studio-muted)]">
+                        <Tooltip title="选填：用于说明画面上的关键数据、地点或标签（如仪表读数、时间戳），可在多轨精剪中一键同步到花字轨">
+                            <span>画面关键信息花字{highlightTag("screenTextCallout")}</span>
+                        </Tooltip>
+                    </label>
+                    <Input
+                        size="small"
+                        allowClear
+                        maxLength={80}
+                        className="w-full!"
+                        value={screenTextCallout}
+                        onChange={(e) => { setScreenTextCallout(e.target.value); clearIfHighlighted("screenTextCallout"); }}
+                        placeholder="如：扫描屏：无创口，无瘢痕（选填，将自动渲染到时间轴上方花字轨）"
+                    />
+                </div>
+
+                <div className={`rounded-lg border px-2.5 py-2 ${includeSubtitles ? "border-[color-mix(in_srgb,var(--studio-warning)_40%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-warning)_8%,var(--studio-page))]" : "border-[var(--studio-line)] bg-[var(--studio-page)]"}`}>
+                    <Tooltip title="视频生成模型直出文字容易出现笔画粘连或错字；推荐关闭此项，改在多轨精剪中使用「同步台词与花字」叠加清晰矢量字幕">
                         <Checkbox
                             checked={includeSubtitles}
                             onChange={(e) => {
@@ -405,11 +456,13 @@ export function UnifiedShotInspector({
                                 );
                             }}
                         >
-                            <span className="text-xs font-medium text-[var(--studio-ink)]">生成画面字幕</span>
+                            <span className="text-xs font-medium text-[var(--studio-ink)]">AI 画面内嵌字幕（不推荐，易乱码）</span>
                         </Checkbox>
                     </Tooltip>
-                    <p className="mt-1 mb-0 pl-6 text-[11px] leading-4 text-[var(--studio-muted)]">
-                        勾选或取消时会自动同步更新最终视频提示词中的画面字幕描述
+                    <p className={`mt-1 mb-0 pl-6 text-[11px] leading-4 ${includeSubtitles ? "text-[var(--studio-warning)]" : "text-[var(--studio-muted)]"}`}>
+                        {includeSubtitles
+                            ? "已开启：提示词将要求模型直接渲染中文字幕，可能产生乱码或重影。"
+                            : "推荐保持关闭：使用纯净无字画面，在多轨精剪中一键同步台词与花字轨获得清晰字幕。"}
                     </p>
                 </div>
 
@@ -478,6 +531,63 @@ export function UnifiedShotInspector({
                         <span className="text-xs text-[var(--studio-muted)]">本镜参考资产 ({shot.assetVersionIds.length})</span>
                     </div>
                     <div className="space-y-2.5">
+                        {/* 分镜首帧图状态卡：有图时作为 @图片1 锚定置首 */}
+                        <div className={`rounded-lg border p-2 ${storyboardImageUrl ? "border-[color-mix(in_srgb,var(--studio-action)_40%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-action)_6%,var(--studio-page))]" : "border-[var(--studio-line)] bg-[var(--studio-page)]"}`}>
+                            <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-2">
+                                    {storyboardImageLoading ? (
+                                        <span className="flex size-10 shrink-0 items-center justify-center rounded border border-[var(--studio-line)] bg-[var(--studio-surface-raised)]">
+                                            <Loader2 className="size-4 animate-spin text-[var(--studio-action)] motion-reduce:animate-none" aria-hidden="true" />
+                                        </span>
+                                    ) : storyboardImageUrl ? (
+                                        <img src={storyboardImageUrl} alt={`镜头 #${shot.shotNumber} 首帧图`} className="size-10 shrink-0 rounded border border-[color-mix(in_srgb,var(--studio-action)_45%,var(--studio-line))] object-cover" />
+                                    ) : (
+                                        <span className="flex size-10 shrink-0 items-center justify-center rounded border border-dashed border-[var(--studio-line-strong)] bg-[var(--studio-surface-raised)] text-[var(--studio-muted)]">
+                                            <ImagePlus className="size-4" aria-hidden="true" />
+                                        </span>
+                                    )}
+                                    <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5">
+                                            <span className="text-[11px] font-medium text-[var(--studio-ink)]">分镜首帧图</span>
+                                            {storyboardImageUrl ? (
+                                                <span className="rounded bg-[color-mix(in_srgb,var(--studio-action)_14%,transparent)] px-1 py-0.5 text-[10px] font-medium text-[var(--studio-action)]">
+                                                    @图片1 锚定
+                                                </span>
+                                            ) : storyboardImageLoading ? (
+                                                <span className="text-[10px] text-[var(--studio-info)]">生成中…</span>
+                                            ) : storyboardImageFailed ? (
+                                                <span className="text-[10px] text-[var(--studio-danger)]">生成失败</span>
+                                            ) : (
+                                                <span className="text-[10px] text-[var(--studio-muted)]">未锚定</span>
+                                            )}
+                                        </div>
+                                        <p className="m-0 truncate text-[10.5px] text-[var(--studio-muted)]">
+                                            {storyboardImageUrl
+                                                ? "生视频时作为第 1 张参考图稳定构图"
+                                                : storyboardImageFailed
+                                                    ? storyboardImageMedia?.failureReason || "点击右侧重试生成首帧图"
+                                                    : "选填，生成后作为 @图片1 锁住镜头构图"}
+                                        </p>
+                                    </div>
+                                </div>
+                                {onGenerateStoryboardImage && !storyboardImageLoading ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => onGenerateStoryboardImage(shot)}
+                                        className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border px-2 py-1 text-[11px]! font-medium transition-colors ${
+                                            storyboardImageFailed
+                                                ? "border-[color-mix(in_srgb,var(--studio-danger)_45%,var(--studio-line))] bg-[var(--studio-surface)] text-[var(--studio-danger)]!"
+                                                : storyboardImageUrl
+                                                    ? "border-[var(--studio-line-strong)] bg-[var(--studio-surface)] text-[var(--studio-ink)]! hover:border-[var(--studio-action)]"
+                                                    : "border-[color-mix(in_srgb,var(--studio-action)_45%,var(--studio-line))] bg-[var(--studio-surface)] text-[var(--studio-action)]! hover:bg-[color-mix(in_srgb,var(--studio-action)_10%,var(--studio-surface))]"
+                                        }`}
+                                    >
+                                        {storyboardImageUrl ? <RefreshCw className="size-3" /> : <Sparkles className="size-3" />}
+                                        <span>{storyboardImageFailed ? "重试" : storyboardImageUrl ? "重绘首帧" : "生成首帧图"}</span>
+                                    </button>
+                                ) : null}
+                            </div>
+                        </div>
                         {ASSET_GROUP_ORDER.map((group) => {
                             const groupIds = shot.assetVersionIds.filter((versionId) => {
                                 const meta = assetVersionMetaMap.get(versionId);

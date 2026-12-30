@@ -120,4 +120,71 @@ class ComicDramaPromptReferencesTest {
 
         assertFalse(ComicDramaPromptReferences.hasReferenceChanges(version, List.of(current)));
     }
+
+    @Test
+    void shouldEvaluateVideoStaleAcrossAllFourConditions() {
+        ShotReferenceImage ref1 = new ShotReferenceImage(
+                "assetVersion", "v1", "character", "m-v1",
+                new AiTaskDtos.AiTaskMediaReference("v1", "陈钥", "image/png", "cos/v1.png", "https://cdn/v1.png?s=1", "subject"));
+        ShotReferenceImage ref2 = new ShotReferenceImage(
+                "assetVersion", "v2", "scene", "m-v2",
+                new AiTaskDtos.AiTaskMediaReference("v2", "审讯室", "image/png", "cos/v2.png", "https://cdn/v2.png?s=1", "subject"));
+        ComicDramaDtos.PromptVersion adopted = new ComicDramaDtos.PromptVersion(
+                "pv-2", "s1", 2, "ai", "【视觉风格与约束】\n写实", new JSONObject(), "m", BigDecimal.ZERO, "adopted", OffsetDateTime.now());
+
+        // 1. 新鲜视频（URL query 刷新不判定为过期）
+        JSONArray freshRefs = ComicDramaPromptReferences.mapping(List.of(ref1));
+        freshRefs.getJSONObject(0).put("url", "https://cdn/v1.png?s=old");
+        ComicDramaDtos.MediaResult freshVideo = new ComicDramaDtos.MediaResult(
+                "vid-1", "shot", "s1", "video", "t1",
+                new JSONObject()
+                        .fluentPut("videoGenerationMode", "image-to-video")
+                        .fluentPut("referenceCount", 1)
+                        .fluentPut("referenceImages", freshRefs)
+                        .fluentPut("promptVersionId", "pv-2"),
+                new JSONObject(), "completed", true, "", OffsetDateTime.now(), OffsetDateTime.now());
+        assertFalse(ComicDramaPromptReferences.evaluateVideoStale(freshVideo, adopted, List.of(ref1)).stale());
+
+        // 2. 四类过期条件同时触发
+        ComicDramaDtos.MediaResult staleVideo = new ComicDramaDtos.MediaResult(
+                "vid-2", "shot", "s1", "video", "t2",
+                new JSONObject()
+                        .fluentPut("videoGenerationMode", "text-to-video")
+                        .fluentPut("referenceCount", 0)
+                        .fluentPut("referenceImages", freshRefs)
+                        .fluentPut("promptVersionId", "pv-1"),
+                new JSONObject(), "needsUpdate", true, "", OffsetDateTime.now(), OffsetDateTime.now());
+        ComicDramaPromptReferences.VideoStaleEvaluation eval =
+                ComicDramaPromptReferences.evaluateVideoStale(staleVideo, adopted, List.of(ref1, ref2));
+        assertTrue(eval.stale());
+        assertTrue(eval.reason().contains("上游设定已变更"));
+        assertTrue(eval.reason().contains("已补齐参考图（旧视频为文生视频）"));
+        assertTrue(eval.reason().contains("关联参考图已变更"));
+        assertTrue(eval.reason().contains("最终提示词已更新"));
+    }
+
+    @Test
+    void shouldHonorLegacyReferenceCountWhenModeAndReferenceImagesAreAbsent() {
+        ShotReferenceImage ref1 = new ShotReferenceImage(
+                "assetVersion", "v1", "character", "m-v1",
+                new AiTaskDtos.AiTaskMediaReference("v1", "陈钥", "image/png", "cos/v1.png", "https://cdn/v1.png", "subject"));
+        ShotReferenceImage ref2 = new ShotReferenceImage(
+                "assetVersion", "v2", "scene", "m-v2",
+                new AiTaskDtos.AiTaskMediaReference("v2", "审讯室", "image/png", "cos/v2.png", "https://cdn/v2.png", "subject"));
+
+        ComicDramaDtos.MediaResult legacyTwoRefs = new ComicDramaDtos.MediaResult(
+                "vid-legacy-2", "shot", "s1", "video", "t1",
+                new JSONObject().fluentPut("referenceCount", 2),
+                new JSONObject(), "completed", true, "", OffsetDateTime.now(), OffsetDateTime.now());
+        assertFalse(ComicDramaPromptReferences.evaluateVideoStale(legacyTwoRefs, null, List.of(ref1, ref2)).stale());
+
+        ComicDramaDtos.MediaResult legacyZeroRefs = new ComicDramaDtos.MediaResult(
+                "vid-legacy-0", "shot", "s1", "video", "t2",
+                new JSONObject().fluentPut("referenceCount", 0),
+                new JSONObject(), "completed", true, "", OffsetDateTime.now(), OffsetDateTime.now());
+        ComicDramaPromptReferences.VideoStaleEvaluation eval =
+                ComicDramaPromptReferences.evaluateVideoStale(legacyZeroRefs, null, List.of(ref1, ref2));
+        assertTrue(eval.stale());
+        assertTrue(eval.reason().contains("已补齐参考图（旧视频为文生视频）"));
+    }
 }

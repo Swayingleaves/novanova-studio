@@ -1284,6 +1284,18 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 | --- | --- | --- | --- |
 | `comic_drama_shots` | `include_subtitles` | `BOOLEAN NOT NULL DEFAULT FALSE` | 是否生成画面字幕：勾选后合成最终视频提示词时要求画面呈现对应字幕 |
 
+## 漫剧镜头花字提示与时间轴自动同步来源（V185 / 社区版 V186）
+
+| 表 | 新增字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| `comic_drama_shots` | `screen_text_callout` | `VARCHAR(120) NOT NULL DEFAULT ''` | 画面关键信息花字提示，用于非对白文字证据、规则牌或身份标识的后期花字轨同步（建议不超过24字） |
+| `comic_drama_timeline_texts` | `source_shot_id` | `VARCHAR(64)` | 自动同步来源镜头标识，人工创建或脱离镜头的片段可为空 |
+| `comic_drama_timeline_texts` | `auto_generated` | `BOOLEAN NOT NULL DEFAULT FALSE` | 是否由系统从镜头对白或花字自动同步生成；人工编辑保存后置为 FALSE 以防覆盖 |
+
+新增部分索引 `idx_comic_drama_timeline_texts_source_shot`：`ON comic_drama_timeline_texts(script_project_id, source_shot_id) WHERE source_shot_id IS NOT NULL`。
+
+同步接口：`POST /api/v1/comicDrama/syncTimelineSubtitles`，请求包含 `projectId`、可选 `episodeId`、`overwriteAuto`、`shotDurationMsMap`；按镜头时长自动将对白同步至 0 号字幕轨、将 `screenTextCallout` 同步至 1 号花字轨，保留全部人工片段并做同轨避让，返回最新 `timelineTexts`、`textTrackCount`、各类型新建/删除/保留统计与项目 `revision`。
+
 ## 资产库参考图库（V122~V123、V127~V130 / 社区版 V123~V124、V128~V131）
 
 表 `reference_gallery_items` 统一存储资产库下的参考图库条目（动作姿势库 `pose`、服装穿搭库 `costume`、人像颜值库 `portrait`、人物库 `character`、物品库 `prop`、场景库 `scene`），支持系统内置公开数据与用户自建数据并存。V123 / 社区版 V124 增量迁移扩充至全量 SFW 数据（共 4,769 条：动作姿势库 765 条含素体白模与深度图、服装穿搭库 2,505 条含写实/中国历代/二次元、人像颜值库 1,499 位含 Top10 热门标记），本地图片经 WebP 压缩后内置于 `web/public/reference-gallery/`，并新增 `metadata_data->>'styleGroup'` 与 `metadata_data->>'angle'` 表达式索引。V127 / 社区版 V128 为人物库补入 8 张写实全身定妆照（现代都市、现代职场、古装）。V128 / 社区版 V129 再补入 4 张美女与 4 张萌娃，图片位于 `web/public/reference-gallery/character/`。V129 / 社区版 V130 为物品库补入 25 张写实单品（现代日用、职场文书、情感信物、古风器物、美食饮品、儿童玩具），图片位于 `web/public/reference-gallery/prop/`。V130 / 社区版 V131 为场景库补入 18 张 16:9 空镜（现代家居、现代职场、城市街景、餐饮空间、古风建筑、自然户外），图片位于 `web/public/reference-gallery/scene/`。

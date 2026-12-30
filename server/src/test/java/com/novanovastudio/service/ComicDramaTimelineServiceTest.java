@@ -53,7 +53,8 @@ class ComicDramaTimelineServiceTest {
         service = new ComicDramaService(currentUserProvider, repository, mock(ScriptService.class),
                 mock(StoryboardAgentService.class), mock(AiTaskService.class), mock(PersistenceService.class),
                 mock(ProjectAssetService.class),
-                transactionalOperator, new NovanovaProperties(), com.novanovastudio.MediaAccessTestSupport.echo());
+                transactionalOperator, new NovanovaProperties(), com.novanovastudio.MediaAccessTestSupport.echo(),
+                mock(ComicDramaTimelineSyncService.class));
     }
 
     /**

@@ -158,6 +158,12 @@ export function computePromptStaleReason(
         if (snapStyle !== null && effectiveStyle && snapStyle !== effectiveStyle && !shot.styleOverride) {
             reasons.push("画风已改");
         }
+        if ("screenTextCallout" in snap) {
+            const snapCallout = typeof snap.screenTextCallout === "string" ? snap.screenTextCallout.trim() : "";
+            if (snapCallout !== (shot.screenTextCallout || "").trim()) {
+                reasons.push("画面花字已改");
+            }
+        }
     }
 
     // 3. 时间轴与规划时长不一致

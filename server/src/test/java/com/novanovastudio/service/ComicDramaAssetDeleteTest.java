@@ -60,7 +60,7 @@ class ComicDramaAssetDeleteTest {
         service = new ComicDramaService(
                 currentUserProvider, repository, scriptService, storyboardAgentService,
                 aiTaskService, persistenceService, org.mockito.Mockito.mock(ProjectAssetService.class), transactionalOperator,
-                new NovanovaProperties(), mediaAccessService);
+                new NovanovaProperties(), mediaAccessService, org.mockito.Mockito.mock(ComicDramaTimelineSyncService.class));
     }
 
     private ComicDramaRepository.ProjectRecord projectRecord(long revision) {

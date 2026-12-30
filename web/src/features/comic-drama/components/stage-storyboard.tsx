@@ -6,10 +6,12 @@ import { translateMessage } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Checkbox, Empty, Form, Image, Input, InputNumber, Modal, Progress, Select, Space, Spin, Tag, Tooltip } from "antd";
+import { App, Button, Checkbox, Dropdown, Empty, Form, Image, Input, InputNumber, Modal, Progress, Select, Space, Spin, Tag, Tooltip } from "antd";
 import {
     AlertCircle,
+    Captions,
     Check,
+    ChevronDown,
     ChevronLeft,
     ChevronRight,
     Clapperboard,
@@ -290,6 +292,7 @@ export function StageStoryboard({
     const saveTimelineText = useComicDramaStore((state) => state.saveTimelineText);
     const deleteTimelineText = useComicDramaStore((state) => state.deleteTimelineText);
     const deleteTextTrack = useComicDramaStore((state) => state.deleteTextTrack);
+    const syncTimelineSubtitles = useComicDramaStore((state) => state.syncTimelineSubtitles);
     const saveVoiceTrack = useComicDramaStore((state) => state.saveVoiceTrack);
     const pendingTimelineTexts = useComicDramaStore((state) => state.pendingTimelineTexts);
     const pendingTimelineVoices = useComicDramaStore((state) => state.pendingTimelineVoices);
@@ -330,6 +333,7 @@ export function StageStoryboard({
     const [audioDraft, setAudioDraft] = useState<ComicDramaVoiceTrackInput | null>(null);
     const [audioFile, setAudioFile] = useState<File | null>(null);
     const [savingTrack, setSavingTrack] = useState(false);
+    const [syncingSubtitles, setSyncingSubtitles] = useState(false);
     const [exportDialogOpen, setExportDialogOpen] = useState(false);
     const [shotDownloadingIds, setShotDownloadingIds] = useState<string[]>([]);
     const [audioUrls, setAudioUrls] = useState<Record<string, string>>({});
@@ -721,6 +725,48 @@ export function StageStoryboard({
         queueTimelineText(item);
         setSelectedPreviewTextId(item.id);
         setSelectedTimelineNode({ kind: "text", id: item.id });
+    };
+
+    const runSyncSubtitles = async (overwriteAuto: boolean) => {
+        if (syncingSubtitles) return;
+        setSyncingSubtitles(true);
+        try {
+            const shotDurationMsMap: Record<string, number> = {};
+            for (const [shotId, sec] of Object.entries(realVideoDurations)) {
+                if (Number.isFinite(sec) && sec > 0) {
+                    shotDurationMsMap[shotId] = Math.round(sec * 1000);
+                }
+            }
+            const res = await syncTimelineSubtitles({
+                episodeId: selectedEpisodeId !== "all" ? selectedEpisodeId : null,
+                overwriteAuto,
+                shotDurationMsMap,
+            });
+            const parts: string[] = [];
+            if (res.dialogueCreatedCount > 0) parts.push(`台词 ${res.dialogueCreatedCount} 条`);
+            if (res.calloutCreatedCount > 0) parts.push(`花字 ${res.calloutCreatedCount} 条`);
+            if (res.preservedManualCount > 0) parts.push(`保留手动修改 ${res.preservedManualCount} 条`);
+            message.success(parts.length > 0 ? `字幕同步完成：${parts.join("，")}` : "字幕轨已是最新，无需新增条目");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "同步台词与花字失败");
+        } finally {
+            setSyncingSubtitles(false);
+        }
+    };
+
+    const handleSyncSubtitlesClick = (overwriteAuto: boolean) => {
+        if (!overwriteAuto) {
+            void runSyncSubtitles(false);
+            return;
+        }
+        modal.confirm({
+            title: "覆盖重建本集自动字幕？",
+            content: "将移除本集此前自动生成的字幕与花字片段，并按当前对白和花字重新生成。手动新增或手动编辑过的字幕会继续保留。",
+            okText: "确认覆盖重建",
+            okButtonProps: { danger: true },
+            cancelText: "取消",
+            onOk: () => runSyncSubtitles(true),
+        });
     };
 
     const saveText = async (value: ComicDramaTimelineTextInput) => {
@@ -2402,6 +2448,43 @@ export function StageStoryboard({
                         </div>
 
                         <div className="flex items-center gap-3 text-xs text-[var(--studio-muted)]">
+                            <Space.Compact size="small">
+                                <Button
+                                    size="small"
+                                    loading={syncingSubtitles}
+                                    disabled={syncingSubtitles || filteredShots.length === 0}
+                                    icon={<Captions className="size-3.5" aria-hidden="true" />}
+                                    onClick={() => handleSyncSubtitlesClick(false)}
+                                >
+                                    同步台词与花字
+                                </Button>
+                                <Dropdown
+                                    disabled={syncingSubtitles || filteredShots.length === 0}
+                                    menu={{
+                                        items: [
+                                            {
+                                                key: "incremental",
+                                                label: "增量同步（保护手动修改）",
+                                                onClick: () => handleSyncSubtitlesClick(false),
+                                            },
+                                            {
+                                                key: "overwrite",
+                                                label: "覆盖重建本集自动字幕",
+                                                danger: true,
+                                                onClick: () => handleSyncSubtitlesClick(true),
+                                            },
+                                        ],
+                                    }}
+                                >
+                                    <Button
+                                        size="small"
+                                        disabled={syncingSubtitles || filteredShots.length === 0}
+                                        icon={<ChevronDown className="size-3.5" aria-hidden="true" />}
+                                        aria-label="更多字幕同步选项"
+                                    />
+                                </Dropdown>
+                            </Space.Compact>
+
                             <span className="hidden rounded-full border border-[var(--studio-primary-line)] bg-[var(--studio-primary-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--studio-primary)] lg:inline-flex">
                                 {translate("comicDrama.clickTheRulerOrDragThePlayheadPressSpaceTo")}</span>
 
@@ -2451,7 +2534,22 @@ export function StageStoryboard({
                                         {trackNumber === 0 ? translate("comicDrama.textTrack") : translate("comicDrama.textTrackCount", { value0: trackNumber })}
                                     </span>
                                     {trackNumber === 0
-                                        ? <button type="button" className="flex size-8 items-center justify-center rounded hover:bg-[var(--studio-surface-soft)] focus-visible:outline-2 focus-visible:outline-[var(--studio-action)]" aria-label={translate("comicDrama.addText")} title={translate("comicDrama.addText")} onClick={openNewText}><Plus className="size-3.5" /></button>
+                                        ? (
+                                            <span className="flex items-center gap-0.5">
+                                                <Tooltip title="一键同步台词与花字到字幕轨（保留手动修改）">
+                                                    <button
+                                                        type="button"
+                                                        disabled={syncingSubtitles || filteredShots.length === 0}
+                                                        className="flex size-6 items-center justify-center rounded text-[var(--studio-muted)]! hover:bg-[var(--studio-surface-soft)] hover:text-[var(--studio-action)]! focus-visible:outline-2 focus-visible:outline-[var(--studio-action)] disabled:opacity-45"
+                                                        aria-label="同步台词与花字到字幕轨"
+                                                        onClick={() => handleSyncSubtitlesClick(false)}
+                                                    >
+                                                        <Captions className="size-3.5" aria-hidden="true" />
+                                                    </button>
+                                                </Tooltip>
+                                                <button type="button" className="flex size-6 items-center justify-center rounded hover:bg-[var(--studio-surface-soft)] focus-visible:outline-2 focus-visible:outline-[var(--studio-action)]" aria-label={translate("comicDrama.addText")} title={translate("comicDrama.addText")} onClick={openNewText}><Plus className="size-3.5" /></button>
+                                            </span>
+                                        )
                                         : <button type="button" className="flex size-8 items-center justify-center rounded text-[var(--studio-muted)] hover:bg-[var(--studio-surface-soft)] hover:text-rose-500 focus-visible:outline-2 focus-visible:outline-[var(--studio-action)]" aria-label={translate("comicDrama.deleteTextTrackCount", { value0: trackNumber })} title={translate("comicDrama.deleteTextTrackCount", { value0: trackNumber })} onClick={() => confirmDeleteTextTrack(trackNumber)}><Trash2 className="size-3.5" /></button>}
                                 </div>
                             ))}

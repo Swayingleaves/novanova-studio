@@ -78,6 +78,12 @@ test("computePromptStaleReason detects reference and shot duration changes", () 
     assert.equal(computePromptStaleReason(baseShot, adopted, null, imgMap, false), null);
     assert.ok(computePromptStaleReason({ ...baseShot, durationSeconds: 8 }, adopted, null, imgMap, false)?.includes("时长已改"));
     assert.ok(computePromptStaleReason(baseShot, adopted, null, new Map(), false)?.includes("参考图已变更"));
+    const withCalloutSnap: ComicDramaPromptVersion = {
+        ...adopted,
+        sourceSnapshot: { ...adopted.sourceSnapshot, screenTextCallout: "旧花字" },
+    };
+    assert.ok(computePromptStaleReason({ ...baseShot, screenTextCallout: "新花字" }, withCalloutSnap, null, imgMap, false)?.includes("画面花字已改"));
+    assert.equal(computePromptStaleReason({ ...baseShot, screenTextCallout: "新花字" }, adopted, null, imgMap, false), null);
 });
 
 test("validatePromptTimelineDuration detects mismatch", () => {

@@ -56,6 +56,9 @@ public class ComicDramaPipelineService {
     /** 漫剧生产业务服务。 */
     private final ComicDramaService comicDramaService;
 
+    /** 时间轴字幕与花字自动同步服务。 */
+    private final ComicDramaTimelineSyncService timelineSyncService;
+
     /** 正在本机运行的流水线订阅句柄，供取消或停机清理。 */
     private final Map<String, Disposable> runningPipelines = new ConcurrentHashMap<>();
 
@@ -360,47 +363,88 @@ public class ComicDramaPipelineService {
         });
     }
 
-    /** 阶段4：为本集尚未完成视频的镜头批量创建视频任务并等待渲染完成。 */
+    /** 阶段4：为本集尚未完成视频或视频已过期（上游变更/补图/参考图变动/提示词更新）的镜头批量创建视频任务并等待渲染完成，随后对齐自动字幕时长。 */
     private Mono<ComicDramaDtos.EpisodePipeline> runVideoStage(Long userId, ComicDramaDtos.EpisodePipeline pipeline) {
         if (!pipeline.config().getBooleanValue("includeVideos")) {
             return Mono.just(pipeline);
         }
         return comicDramaService.getWorkspace(pipeline.projectId()).flatMap(workspace -> {
             List<ComicDramaDtos.Shot> shots = filterEpisodeShots(workspace, pipeline.episodeId());
-            Set<String> completedVideoShots = new LinkedHashSet<>();
-            for (ComicDramaDtos.MediaResult media : workspace.media()) {
-                if ("shot".equals(media.targetType()) && "video".equals(media.mediaType())
-                        && ("completed".equals(media.status()) || "needsUpdate".equals(media.status()))) {
-                    completedVideoShots.add(media.targetId());
-                }
-            }
-            List<String> targetShotIds = shots.stream().map(ComicDramaDtos.Shot::id)
-                    .filter(id -> !completedVideoShots.contains(id)).toList();
-            if (targetShotIds.isEmpty()) {
-                JSONObject progress = updateProgress(pipeline, "videos", "skipped", 86, "本集镜头视频已全部完成，已跳过");
+            if (shots.isEmpty()) {
+                JSONObject progress = updateProgress(pipeline, "videos", "skipped", 86, "当前分集暂无镜头，已跳过");
                 return persistStep(userId, pipeline, "videos", "running", progress);
             }
-            String videoModel = pipeline.config().getString("videoModel");
-            if (!StringUtils.hasText(videoModel)) {
-                return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, "生成镜头视频缺少视频模型配置"));
+            Map<String, ComicDramaDtos.PromptVersion> adoptedByShot = new LinkedHashMap<>();
+            for (ComicDramaDtos.PromptVersion version : workspace.promptVersions()) {
+                if (!"adopted".equals(version.status())) {
+                    continue;
+                }
+                ComicDramaDtos.PromptVersion existing = adoptedByShot.get(version.shotId());
+                if (existing == null || version.versionNumber() > existing.versionNumber()) {
+                    adoptedByShot.put(version.shotId(), version);
+                }
             }
-            JSONObject progress = updateProgress(pipeline, "videos", "running", 70,
-                    "正在批量生成 " + targetShotIds.size() + " 个镜头视频...");
-            JSONObject settings = new JSONObject();
-            settings.put("mediaType", "video");
-            settings.put("size", StringUtils.hasText(pipeline.config().getString("videoSize"))
-                    ? pipeline.config().getString("videoSize") : workspace.settings().aspectRatio());
-            settings.put("resolution", StringUtils.hasText(pipeline.config().getString("videoResolution"))
-                    ? pipeline.config().getString("videoResolution") : "720p");
-            settings.put("usePlannedShotDuration", true);
-            return persistStep(userId, pipeline, "videos", "running", progress)
-                    .flatMap(running -> comicDramaService.createGenerationTask(new ComicDramaDtos.CreateGenerationTaskRequest(
-                                    pipeline.projectId(), workspace.revision(), "shot", targetShotIds, videoModel, settings, true))
-                            .flatMap(result -> awaitMediaResults(userId, running, result.mediaResults())
-                                    .then(Mono.defer(() -> {
-                                        JSONObject done = updateProgress(running, "videos", "completed", 100, "镜头视频批量生成完成");
-                                        return persistStep(userId, running, "videos", "running", done);
-                                    }))));
+            Map<String, ComicDramaDtos.MediaResult> latestVideoByShot = new LinkedHashMap<>();
+            for (ComicDramaDtos.MediaResult media : workspace.media()) {
+                if (!"shot".equals(media.targetType()) || !"video".equals(media.mediaType())
+                        || (!"completed".equals(media.status()) && !"needsUpdate".equals(media.status()))) {
+                    continue;
+                }
+                ComicDramaDtos.MediaResult existing = latestVideoByShot.get(media.targetId());
+                if (existing == null || (media.adopted() && !existing.adopted())
+                        || (media.adopted() == existing.adopted()
+                                && media.createdAt() != null
+                                && (existing.createdAt() == null || media.createdAt().isAfter(existing.createdAt())))) {
+                    latestVideoByShot.put(media.targetId(), media);
+                }
+            }
+            List<String> allShotIds = shots.stream().map(ComicDramaDtos.Shot::id).toList();
+            return repository.listShotReferencesForVideoByShotIds(pipeline.projectId(), allShotIds)
+                    .defaultIfEmpty(Map.of())
+                    .flatMap(refsByShot -> {
+                        List<String> targetShotIds = shots.stream()
+                                .map(ComicDramaDtos.Shot::id)
+                                .filter(id -> {
+                                    ComicDramaDtos.MediaResult video = latestVideoByShot.get(id);
+                                    if (video == null) {
+                                        return true;
+                                    }
+                                    return ComicDramaPromptReferences.evaluateVideoStale(
+                                            video, adoptedByShot.get(id), refsByShot.getOrDefault(id, List.of())).stale();
+                                })
+                                .toList();
+                        if (targetShotIds.isEmpty()) {
+                            JSONObject progress = updateProgress(pipeline, "videos", "skipped", 86, "本集镜头视频均已最新，已跳过");
+                            return persistStep(userId, pipeline, "videos", "running", progress);
+                        }
+                        String videoModel = pipeline.config().getString("videoModel");
+                        if (!StringUtils.hasText(videoModel)) {
+                            return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, "生成镜头视频缺少视频模型配置"));
+                        }
+                        JSONObject progress = updateProgress(pipeline, "videos", "running", 70,
+                                "正在批量生成 " + targetShotIds.size() + " 个镜头视频...");
+                        JSONObject settings = new JSONObject();
+                        settings.put("mediaType", "video");
+                        settings.put("size", StringUtils.hasText(pipeline.config().getString("videoSize"))
+                                ? pipeline.config().getString("videoSize") : workspace.settings().aspectRatio());
+                        settings.put("resolution", StringUtils.hasText(pipeline.config().getString("videoResolution"))
+                                ? pipeline.config().getString("videoResolution") : "720p");
+                        settings.put("usePlannedShotDuration", true);
+                        return persistStep(userId, pipeline, "videos", "running", progress)
+                                .flatMap(running -> comicDramaService.createGenerationTask(new ComicDramaDtos.CreateGenerationTaskRequest(
+                                                pipeline.projectId(), workspace.revision(), "shot", targetShotIds, videoModel, settings, true))
+                                        .flatMap(result -> awaitMediaResults(userId, running, result.mediaResults())
+                                                .then(timelineSyncService.syncForPipeline(userId, pipeline.projectId(), pipeline.episodeId())
+                                                        .onErrorResume(syncErr -> {
+                                                            log.warn("流水线视频完成后自动同步字幕失败: pipelineId={}, message={}",
+                                                                    pipeline.id(), syncErr.getMessage());
+                                                            return Mono.empty();
+                                                        }))
+                                                .then(Mono.defer(() -> {
+                                                    JSONObject done = updateProgress(running, "videos", "completed", 100, "镜头视频批量生成并同步字幕完成");
+                                                    return persistStep(userId, running, "videos", "running", done);
+                                                }))));
+                    });
         });
     }
 

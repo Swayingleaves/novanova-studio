@@ -61,10 +61,12 @@ class ComicDramaPromptServiceTest {
         when(repository.getSettings("project")).thenReturn(Mono.just(new ComicDramaDtos.ProductionSettings(
                 "comicDrama", 1, 60, 60, "landscape", "16:9", "国风", "", "", "")));
         when(repository.listShotStoryboardAssets(eq("project"), anyString())).thenReturn(Flux.empty());
+        when(repository.listShots(eq("project"), any(), any())).thenReturn(Flux.empty());
         when(repository.listShotIdsWithVoiceTracks(eq("project"), anyList())).thenReturn(Mono.just(java.util.Set.of()));
         when(repository.listShotStoryboardAssetsByShotIds(eq("project"), anyList())).thenReturn(Mono.just(java.util.Map.of()));
         when(repository.listShotReferencesForVideoByShotIds(eq("project"), anyList())).thenReturn(Mono.just(java.util.Map.of()));
-        when(aiTaskService.modelCapabilities(anyLong(), anyString())).thenReturn(Mono.just(java.util.Set.of()));
+        when(aiTaskService.modelCapabilities(anyLong(), anyString())).thenReturn(Mono.just(
+                java.util.Set.of("text-to-video", "image-to-video", "reference-to-video")));
         when(storyboardAgentService.resolveBaseTextModel(anyString())).thenReturn(Mono.just(
                 new com.novanovastudio.agent.AgentScopeModelFactory.TextModelSelection(
                         null, "cfg", "model", "model", "provider", BigDecimal.ZERO, 0L)));
@@ -73,7 +75,7 @@ class ComicDramaPromptServiceTest {
         when(transaction.transactional(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
         service = new ComicDramaService(currentUserProvider, repository, mock(ScriptService.class),
                 storyboardAgentService, aiTaskService, mock(PersistenceService.class), mock(ProjectAssetService.class), transaction, new NovanovaProperties(),
-                com.novanovastudio.MediaAccessTestSupport.echo());
+                com.novanovastudio.MediaAccessTestSupport.echo(), mock(ComicDramaTimelineSyncService.class));
     }
 
     /** 单条合成和批量合成必须生成完全相同的正文、说明和映射。 */

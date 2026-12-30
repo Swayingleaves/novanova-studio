@@ -744,6 +744,9 @@ public class StoryboardAgentService {
             input.put("dialogueVoiceover", shot.dialogueVoiceover());
             input.put("soundEffect", shot.soundEffect());
             input.put("cameraMovement", effectiveCameraMovement);
+            if (StringUtils.hasText(shot.screenTextCallout())) {
+                input.put("screenTextCallout", shot.screenTextCallout().trim());
+            }
             input.put("associatedAssets", shot.assetIds().stream().map(assetsById::get).toList());
             return input;
         }).toList();
@@ -1148,10 +1151,13 @@ public class StoryboardAgentService {
                 }
                 assetIds.add(assetId);
             }
+            String rawCallout = normalizeOptionalText(shot.screenTextCallout());
+            String callout = rawCallout.length() > 120 ? rawCallout.substring(0, 120).trim() : rawCallout;
             shots.add(new StoryboardDtos.StoryboardShot(
                     UUID.randomUUID().toString(), shot.shotNumber(), shot.durationSeconds(), shot.visualDescription().trim(), shot.shotSize().trim(),
                     normalizeOptionalText(shot.lightingAtmosphere()), normalizeOptionalText(shot.dialogueVoiceover()),
-                    normalizeOptionalText(shot.soundEffect()), normalizeOptionalText(shot.cameraMovement()), "", List.copyOf(assetIds)));
+                    normalizeOptionalText(shot.soundEffect()), normalizeOptionalText(shot.cameraMovement()), "", List.copyOf(assetIds),
+                    null, null, callout));
         }
         return new NormalizedStoryboard(List.copyOf(shots), List.copyOf(assets));
     }
