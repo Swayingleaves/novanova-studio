@@ -2,10 +2,10 @@
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { Handle, Position, useStore } from "@xyflow/react";
+import { Handle, Position, useStoreApi } from "@xyflow/react";
 import { Tooltip } from "antd";
 import { LoaderCircle, AlertTriangle, ImageOff, Plus, VideoOff } from "lucide-react";
-import { forwardRef, useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type MouseEventHandler, type PointerEvent, type ReactNode, type WheelEvent } from "react";
+import { forwardRef, memo, useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type MouseEventHandler, type PointerEvent, type ReactNode, type WheelEvent } from "react";
 import { CANVAS_CONNECTION_HANDLE_FOLLOW_RANGE, CANVAS_CONNECTION_HANDLE_OFFSET, CANVAS_CONNECTION_HANDLE_SIZE, CANVAS_CONNECTION_RAIL_SIZE } from "../constants";
 import type { CanvasNode } from "../types";
 import { useNodeActions } from "./node-action-context";
@@ -123,7 +123,7 @@ export function TemporaryMediaBadge({ className = "" }: { className?: string }) 
         <Tooltip title={translate("storage.temporaryLinkTooltip")}>
             <span
                 data-canvas-no-zoom
-                className={`nodrag nopan absolute right-2 top-2 z-20 inline-flex max-w-[calc(100%-16px)] select-none items-center gap-1 rounded-full border border-amber-400/70 bg-amber-950/75 px-2 py-0.5 text-[10px]! font-medium leading-4 text-amber-100 backdrop-blur-sm ${className}`}
+                className={`nodrag nopan absolute right-2 top-2 z-20 inline-flex max-w-[calc(100%-16px)] select-none items-center gap-1 rounded-full border border-amber-400/70 bg-amber-950/90 px-2 py-0.5 text-[10px]! font-medium leading-4 text-amber-100 ${className}`}
                 onPointerDown={(event) => event.stopPropagation()}
                 onMouseDown={(event) => event.stopPropagation()}
                 onClick={(event) => event.stopPropagation()}
@@ -150,7 +150,7 @@ type CanvasNodeTitleProps = {
 };
 
 /** 画布节点名称，默认常显，悬停后切换为可编辑输入框。 */
-export function CanvasNodeTitle({ nodeId, title, defaultTitle, onTitleChange }: CanvasNodeTitleProps) {
+export const CanvasNodeTitle = memo(function CanvasNodeTitle({ nodeId, title, defaultTitle, onTitleChange }: CanvasNodeTitleProps) {
     const translate = useTranslation();
     const theme = useCanvasTheme();
     const fontSize = useCanvasUiStore((state) => state.nodeTitleFontSize);
@@ -205,8 +205,9 @@ export function CanvasNodeTitle({ nodeId, title, defaultTitle, onTitleChange }: 
 
     return (
         <div
-            className="group nodrag nopan nowheel pointer-events-auto absolute left-0 top-0 z-[65] flex max-w-full items-center gap-1" 
+            className="group nodrag nopan nowheel pointer-events-auto absolute left-0 top-0 z-[65] flex max-w-full items-center gap-1"
             data-canvas-no-zoom
+            data-canvas-node-title
             style={{ transform: "translateY(calc(-100% - 8px))" }}
             onDoubleClick={(event) => {
                 event.preventDefault();
@@ -282,7 +283,7 @@ export function CanvasNodeTitle({ nodeId, title, defaultTitle, onTitleChange }: 
             </span>
         </div>
     );
-}
+});
 
 type CanvasNodeGenerationMetaProps = {
     selected?: boolean;
@@ -292,10 +293,14 @@ type CanvasNodeGenerationMetaProps = {
 };
 
 /** 选中图片或视频节点时，在节点右上角展示生成该内容时使用的模型、分辨率与比例。 */
-export function CanvasNodeGenerationMeta({ selected, model, resolution, size }: CanvasNodeGenerationMetaProps) {
+export const CanvasNodeGenerationMeta = memo(function CanvasNodeGenerationMeta({ selected, model, resolution, size }: CanvasNodeGenerationMetaProps) {
+    if (!selected) return null;
+    return <CanvasNodeGenerationMetaContent model={model} resolution={resolution} size={size} />;
+});
+
+function CanvasNodeGenerationMetaContent({ model, resolution, size }: Omit<CanvasNodeGenerationMetaProps, "selected">) {
     const theme = useCanvasTheme();
     const config = useEffectiveConfig();
-    if (!selected) return null;
     const trimmedModel = model?.trim() || "";
     const modelName = trimmedModel ? config.modelDisplayNames?.[trimmedModel] || modelOptionName(trimmedModel) : "";
     const parts = [modelName, resolution?.trim() || "", size?.trim() || ""].filter(Boolean);
@@ -303,9 +308,9 @@ export function CanvasNodeGenerationMeta({ selected, model, resolution, size }: 
 
     return (
         <div
-            className="pointer-events-none absolute right-2.5 top-2.5 z-[30] flex max-w-[calc(100%-1.25rem)] items-center gap-1.5 rounded-full border px-3 py-1 text-[15px] font-medium backdrop-blur-md"
+            className="pointer-events-none absolute right-2.5 top-2.5 z-[30] flex max-w-[calc(100%-1.25rem)] items-center gap-1.5 rounded-full border px-3 py-1 text-[15px] font-medium"
             style={{
-                background: `${theme.node.panel}d9`,
+                background: `${theme.node.panel}eb`,
                 borderColor: theme.node.stroke,
                 color: theme.node.text,
             }}
@@ -329,11 +334,10 @@ const connectionHandleIds: Record<(typeof connectionHandlePositions)[number], st
  *
  * @return React.ReactElement 节点连接点元素
  */
-export function CanvasConnectionHandles() {
+export const CanvasConnectionHandles = memo(function CanvasConnectionHandles() {
     const theme = useCanvasTheme();
-    // 手柄视觉层按屏幕像素跟手，缩放时要换算回节点内坐标。
-    const zoom = useStore((state) => state.transform[2]);
-    const inverseScale = 1 / Math.max(zoom, 0.05);
+    // 通过 storeApi 在事件内按需读取 zoom，避免缩放时全部节点的连接点重渲染。
+    const store = useStoreApi();
     const leftVisualRef = useRef<HTMLSpanElement>(null);
     const rightVisualRef = useRef<HTMLSpanElement>(null);
 
@@ -349,6 +353,8 @@ export function CanvasConnectionHandles() {
     const followPointer = (event: PointerEvent<HTMLDivElement>, position: Position) => {
         const element = visualRef(position).current;
         if (!element) return;
+        const zoom = store.getState().transform[2];
+        const inverseScale = 1 / Math.max(zoom, 0.05);
         const bounds = event.currentTarget.getBoundingClientRect();
         const deltaX = event.clientX - (bounds.left + bounds.width / 2);
         const deltaY = event.clientY - (bounds.top + bounds.height / 2);
@@ -382,7 +388,7 @@ export function CanvasConnectionHandles() {
                 >
                     <span
                         ref={visualRef(position)}
-                        className="pointer-events-none absolute left-1/2 top-1/2 flex items-center justify-center rounded-full border-2"
+                        className="canvas-connection-handle-visual pointer-events-none absolute left-1/2 top-1/2 flex items-center justify-center rounded-full border-2"
                         style={{
                             width: CANVAS_CONNECTION_HANDLE_SIZE,
                             height: CANVAS_CONNECTION_HANDLE_SIZE,
@@ -392,7 +398,6 @@ export function CanvasConnectionHandles() {
                             borderColor: theme.node.activeStroke,
                             color: theme.node.activeStroke,
                             transition: "transform 90ms ease-out",
-                            willChange: "transform",
                         }}
                     >
                         <Plus className="size-3" strokeWidth={2.4} aria-hidden="true" />
@@ -401,7 +406,7 @@ export function CanvasConnectionHandles() {
             ))}
         </>
     );
-}
+});
 
 /**
  * React Flow 节点的 hover 热区，用于恢复页面级节点快捷工具栏。

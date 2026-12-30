@@ -10,6 +10,7 @@ import { CheckCircle2, Clapperboard, GripVertical, LoaderCircle, Play, Video, XC
 import { canComposeVideo, reorderVideoCompositionInputIds } from "../domain/video-composition";
 import type { CanvasVideoCompositionNode, CanvasVideoNode } from "../types";
 import { useCanvasTheme } from "../components/canvas-theme-provider";
+import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
 import { useNodeActions } from "./node-action-context";
 import { CanvasConnectionHandles, CanvasNodeTitle, NodeHoverSurface } from "./shared";
 import { loadVideoListCover } from "@/features/generation/lib/video-list-cover";
@@ -22,7 +23,7 @@ export const VideoCompositionNode = memo(function VideoCompositionNode({ data, s
     const [draggedNodeId, setDraggedNodeId] = useState<string | null>(null);
     const [dragOverNodeId, setDragOverNodeId] = useState<string | null>(null);
     const cleanupDragRef = useRef<(() => void) | null>(null);
-    const videoById = actions.videoNodesById || new Map<string, CanvasVideoNode>();
+    const videoById = useCanvasUiStore((state) => state.videoNodesById);
     const inputVideos = data.composition.inputVideoNodeIds.map((nodeId) => videoById.get(nodeId)).filter((node): node is CanvasVideoNode => Boolean(node));
     const canCompose = canComposeVideo(data, videoById);
     const isRunning = data.execution.phase === "running";

@@ -3,7 +3,7 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Bot, Keyboard, PanelLeftOpen, Share2 } from "lucide-react";
 import { Button, Modal, Tooltip } from "antd";
 
@@ -60,7 +60,7 @@ const SHORTCUT_GROUPS = () => ([
     },
 ] as const);
 
-export function CanvasTopBar(props: CanvasTopBarProps) {
+export const CanvasTopBar = memo(function CanvasTopBar(props: CanvasTopBarProps) {
     const translate = useTranslation();
     const theme = useCanvasTheme();
     const titleAreaRef = useRef<HTMLDivElement>(null);
@@ -153,4 +153,4 @@ export function CanvasTopBar(props: CanvasTopBarProps) {
             </Modal>
         </>
     );
-}
+});

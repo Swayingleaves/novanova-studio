@@ -10,6 +10,7 @@ import { type BatchImagePreview, useNodeActions } from "./node-action-context";
 import { CanvasConnectionHandles, CanvasNodeGenerationMeta, CanvasNodeTitle, NodeHoverSurface, NodeMediaLoading, NodeMediaUnavailable, TemporaryMediaBadge } from "./shared";
 import { isTemporaryMediaItem } from "@/features/storage/storage-quota-notice";
 import { useCanvasTheme } from "../components/canvas-theme-provider";
+import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
 import { acquireCanvasImageLoadSlot, isElementNearViewport, type CanvasMediaLoadSlotHandle } from "../utils/canvas-media-load-queue";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
 import { WatermarkBadge } from "@/features/watermark/components/watermark-badge";
@@ -17,6 +18,7 @@ import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-
 import { IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 
 const BATCH_COLLAPSE_TRANSITION_MS = 260;
+const EMPTY_BATCH_PREVIEWS: BatchImagePreview[] = [];
 
 export const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<Node<CanvasImageNode>>) {
     const translate = useTranslation();
@@ -28,9 +30,24 @@ export const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<N
     const isError = data.execution.phase === "failed";
     const borderColor = selected ? theme.node.activeStroke : isError ? "#ef4444" : theme.node.stroke;
     const batchRootId = data.grouping.rootId;
-    const batchAnimationPhase = batchRootId && (actions.batchOpeningRootIds?.has(batchRootId) ? "opening" : actions.batchCollapsingRootIds?.has(batchRootId) ? "collapsing" : null);
-    const batchCardStackTransform = actions.batchCardStackTransformsByNodeId?.get(data.id) || "scale(0.94)";
-    const isBatchTransitioning = data.grouping.isRoot && (actions.batchOpeningRootIds?.has(data.id) || actions.batchCollapsingRootIds?.has(data.id));
+    const batchAnimationPhase = useCanvasUiStore((state) =>
+        !batchRootId
+            ? null
+            : state.batchOpeningRootIds.has(batchRootId)
+              ? "opening"
+              : state.batchCollapsingRootIds.has(batchRootId)
+                ? "collapsing"
+                : null,
+    );
+    const batchCardStackTransform = useCanvasUiStore((state) =>
+        !batchRootId ? "scale(0.94)" : state.batchCardStackTransformsByNodeId.get(data.id) || "scale(0.94)",
+    );
+    const isBatchTransitioning = useCanvasUiStore((state) =>
+        data.grouping.isRoot ? state.batchOpeningRootIds.has(data.id) || state.batchCollapsingRootIds.has(data.id) : false,
+    );
+    const batchImagePreviews = useCanvasUiStore((state) =>
+        data.grouping.isRoot ? state.batchImagePreviewsByRootId.get(data.id) || EMPTY_BATCH_PREVIEWS : EMPTY_BATCH_PREVIEWS,
+    );
     const batchSurfaceRef = useRef<HTMLDivElement>(null);
     const imageContainerRef = useRef<HTMLDivElement>(null);
     const imageSlotRef = useRef<CanvasMediaLoadSlotHandle | null>(null);
@@ -142,7 +159,7 @@ export const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<N
         const totalCount = Math.max(1, data.generation.count);
         const progress = Math.max(0, Math.min(100, data.execution.progress || 0));
         const completedCount = Math.min(totalCount, Math.round((progress / 100) * totalCount));
-        const batchImagePreviews = actions.batchImagePreviewsByRootId?.get(data.id) || [];
+        const batchImagePreviewsList = batchImagePreviews;
         const statusText = isError ? data.execution.errorMessage || translate("canvas.generationFailed") : data.execution.phase === "succeeded" ? translate("canvas.completed_f0fecc", { value0: totalCount, value1: totalCount }) : translate("canvas.generating_b3e54f", { value0: completedCount, value1: totalCount });
 
         return (
@@ -242,7 +259,7 @@ export const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<N
                         </button>
                     ) : null}
                     <CanvasConnectionHandles />
-                    {!data.grouping.expanded && showCollapsedBatchStack && !isBatchTransitioning ? <CollapsedBatchImageStack previews={batchImagePreviews} theme={theme} /> : null}
+                    {!data.grouping.expanded && showCollapsedBatchStack && !isBatchTransitioning ? <CollapsedBatchImageStack previews={batchImagePreviewsList} theme={theme} /> : null}
                 </NodeHoverSurface>
             </>
         );
@@ -310,7 +327,7 @@ export const ImageNode = memo(function ImageNode({ data, selected }: NodeProps<N
                                             else setFailedSource(data.content.source);
                                         }}
                                     />
-                                    <WatermarkBadge size="md" />
+                                    <WatermarkBadge size="md" disableBlur />
                                     {isTemporaryExternalMedia ? <TemporaryMediaBadge /> : null}
                                 </div>
                             ) : (

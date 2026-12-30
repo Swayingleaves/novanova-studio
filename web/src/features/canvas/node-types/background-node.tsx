@@ -3,13 +3,14 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { NodeResizer, useViewport, type Node, type NodeProps } from "@xyflow/react";
+import { NodeResizer, useStoreApi, type Node, type NodeProps } from "@xyflow/react";
 import { Minus, Plus, Trash2 } from "lucide-react";
 
 import { CANVAS_BACKGROUND_LABEL_COLORS, CANVAS_BACKGROUND_LABEL_FONT_STEP, CANVAS_BACKGROUND_LABEL_MAX_FONT_SIZE, CANVAS_BACKGROUND_LABEL_MIN_FONT_SIZE, CANVAS_BACKGROUND_LABEL_PADDING, CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH } from "../constants";
 import { clampBackgroundLabelFontSize, clampBackgroundLabelPoint, resolveBackgroundLabelColor } from "../domain/canvas-page-node";
 import type { CanvasBackgroundLabel, CanvasBackgroundNode } from "../types";
 import { useCanvasTheme } from "../components/canvas-theme-provider";
+import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
 import { useNodeActions } from "./node-action-context";
 import { CanvasNodeTitle } from "./shared";
 
@@ -21,7 +22,7 @@ export const BackgroundNode = memo(function BackgroundNode({ data, selected }: N
     const actions = useNodeActions();
     const borderColor = selected ? theme.node.activeStroke : theme.node.stroke;
     const labels = board.labels ?? [];
-    const selection = actions.selectedBackgroundLabel?.boardId === board.id ? actions.selectedBackgroundLabel : null;
+    const selection = useCanvasUiStore((state) => (state.selectedBackgroundLabel?.boardId === board.id ? state.selectedBackgroundLabel : null));
     const selectionRef = useRef(selection);
     selectionRef.current = selection;
 
@@ -98,9 +99,7 @@ export const BackgroundNode = memo(function BackgroundNode({ data, selected }: N
 function BackgroundLabel({ label, boardWidth, boardHeight, selected, editing, onSelect, onFinishEditing, onChange, onDelete }: { label: CanvasBackgroundLabel; boardWidth: number; boardHeight: number; selected: boolean; editing: boolean; onSelect: (editing: boolean) => void; onFinishEditing: () => void; onChange: (label: CanvasBackgroundLabel) => void; onDelete: () => void }) {
     const translate = useTranslation();
     const theme = useCanvasTheme();
-    const { zoom } = useViewport();
-    const zoomRef = useRef(zoom);
-    zoomRef.current = zoom;
+    const store = useStoreApi();
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const dragRef = useRef<{ pointerId: number; startClientX: number; startClientY: number; originX: number; originY: number; x: number; y: number; moved: boolean } | null>(null);
     const [dragPoint, setDragPoint] = useState<{ x: number; y: number } | null>(null);
@@ -146,7 +145,7 @@ function BackgroundLabel({ label, boardWidth, boardHeight, selected, editing, on
     const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
         const drag = dragRef.current;
         if (!drag || drag.pointerId !== event.pointerId) return;
-        const scale = zoomRef.current || 1;
+        const scale = store.getState().transform[2] || 1;
         const offsetX = (event.clientX - drag.startClientX) / scale;
         const offsetY = (event.clientY - drag.startClientY) / scale;
         if (Math.abs(offsetX) > 3 || Math.abs(offsetY) > 3) drag.moved = true;

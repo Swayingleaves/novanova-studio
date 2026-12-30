@@ -1,5 +1,7 @@
 import { create } from "zustand";
 
+import type { BatchImagePreview } from "../node-types/node-action-context";
+import type { CanvasBackgroundLabelSelection, CanvasVideoNode, CanvasViewTransform } from "../types";
 import {
     normalizeCanvasDocumentIds,
     removeCanvasDocumentIds,
@@ -54,7 +56,43 @@ type CanvasRenameDraft = {
     title: string;
 };
 
+const DEFAULT_VIEWPORT: CanvasViewTransform = { x: 0, y: 0, k: 1 };
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const EMPTY_VIDEO_NODES_MAP: ReadonlyMap<string, CanvasVideoNode> = new Map();
+const EMPTY_BATCH_PREVIEWS_MAP: ReadonlyMap<string, BatchImagePreview[]> = new Map();
+const EMPTY_BATCH_TRANSFORMS_MAP: ReadonlyMap<string, string> = new Map();
+
+type CanvasBatchUiState = {
+    openingRootIds: ReadonlySet<string>;
+    collapsingRootIds: ReadonlySet<string>;
+    imagePreviewsByRootId: ReadonlyMap<string, BatchImagePreview[]>;
+    cardStackTransformsByNodeId: ReadonlyMap<string, string>;
+};
+
+type CanvasTextEditRequest = {
+    nodeId: string;
+    version: number;
+};
+
 type CanvasUiState = {
+    viewport: CanvasViewTransform;
+    setViewport: (viewport: CanvasViewTransform) => void;
+    toolbarNodeId: string | null;
+    setToolbarNodeId: (nodeId: string | null | ((current: string | null) => string | null)) => void;
+    edgeFlowEnabled: boolean;
+    setEdgeFlowEnabled: (enabled: boolean) => void;
+    textEditRequest: CanvasTextEditRequest | null;
+    setTextEditRequest: (request: CanvasTextEditRequest | null) => void;
+    selectedBackgroundLabel: CanvasBackgroundLabelSelection | null;
+    setSelectedBackgroundLabel: (selection: CanvasBackgroundLabelSelection | null) => void;
+    videoNodesById: ReadonlyMap<string, CanvasVideoNode>;
+    setVideoNodesById: (map: ReadonlyMap<string, CanvasVideoNode>) => void;
+    batchOpeningRootIds: ReadonlySet<string>;
+    batchCollapsingRootIds: ReadonlySet<string>;
+    batchImagePreviewsByRootId: ReadonlyMap<string, BatchImagePreview[]>;
+    batchCardStackTransformsByNodeId: ReadonlyMap<string, string>;
+    setBatchUiState: (state: Partial<CanvasBatchUiState>) => void;
+    resetCanvasRuntimeUi: () => void;
     uploadingNodeIds: Set<string>;
     beginNodeUpload: (nodeId: string) => boolean;
     finishNodeUpload: (nodeId: string) => void;
@@ -77,7 +115,91 @@ type CanvasUiState = {
     applyDeletedDocuments: (documentIds: readonly string[]) => void;
 };
 
+function isSameBackgroundLabelSelection(
+    left: CanvasBackgroundLabelSelection | null,
+    right: CanvasBackgroundLabelSelection | null,
+): boolean {
+    if (left === right) return true;
+    if (!left || !right) return false;
+    return left.boardId === right.boardId && left.labelId === right.labelId && left.editing === right.editing;
+}
+
 export const useCanvasUiStore = create<CanvasUiState>()((set, get) => ({
+    viewport: DEFAULT_VIEWPORT,
+    setViewport: (viewport) =>
+        set((state) => {
+            if (state.viewport.x === viewport.x && state.viewport.y === viewport.y && state.viewport.k === viewport.k) {
+                return state;
+            }
+            return { viewport };
+        }),
+    toolbarNodeId: null,
+    setToolbarNodeId: (updater) =>
+        set((state) => {
+            const next = typeof updater === "function" ? updater(state.toolbarNodeId) : updater;
+            return state.toolbarNodeId === next ? state : { toolbarNodeId: next };
+        }),
+    edgeFlowEnabled: false,
+    setEdgeFlowEnabled: (edgeFlowEnabled) =>
+        set((state) => (state.edgeFlowEnabled === edgeFlowEnabled ? state : { edgeFlowEnabled })),
+    textEditRequest: null,
+    setTextEditRequest: (textEditRequest) =>
+        set((state) => {
+            if (
+                state.textEditRequest?.nodeId === textEditRequest?.nodeId
+                && state.textEditRequest?.version === textEditRequest?.version
+            ) {
+                return state;
+            }
+            return { textEditRequest };
+        }),
+    selectedBackgroundLabel: null,
+    setSelectedBackgroundLabel: (selectedBackgroundLabel) =>
+        set((state) =>
+            isSameBackgroundLabelSelection(state.selectedBackgroundLabel, selectedBackgroundLabel)
+                ? state
+                : { selectedBackgroundLabel },
+        ),
+    videoNodesById: EMPTY_VIDEO_NODES_MAP,
+    setVideoNodesById: (videoNodesById) =>
+        set((state) => (state.videoNodesById === videoNodesById ? state : { videoNodesById })),
+    batchOpeningRootIds: EMPTY_STRING_SET,
+    batchCollapsingRootIds: EMPTY_STRING_SET,
+    batchImagePreviewsByRootId: EMPTY_BATCH_PREVIEWS_MAP,
+    batchCardStackTransformsByNodeId: EMPTY_BATCH_TRANSFORMS_MAP,
+    setBatchUiState: (patch) =>
+        set((state) => {
+            const nextOpening = patch.openingRootIds ?? state.batchOpeningRootIds;
+            const nextCollapsing = patch.collapsingRootIds ?? state.batchCollapsingRootIds;
+            const nextPreviews = patch.imagePreviewsByRootId ?? state.batchImagePreviewsByRootId;
+            const nextTransforms = patch.cardStackTransformsByNodeId ?? state.batchCardStackTransformsByNodeId;
+            if (
+                nextOpening === state.batchOpeningRootIds
+                && nextCollapsing === state.batchCollapsingRootIds
+                && nextPreviews === state.batchImagePreviewsByRootId
+                && nextTransforms === state.batchCardStackTransformsByNodeId
+            ) {
+                return state;
+            }
+            return {
+                batchOpeningRootIds: nextOpening,
+                batchCollapsingRootIds: nextCollapsing,
+                batchImagePreviewsByRootId: nextPreviews,
+                batchCardStackTransformsByNodeId: nextTransforms,
+            };
+        }),
+    resetCanvasRuntimeUi: () =>
+        set({
+            viewport: DEFAULT_VIEWPORT,
+            toolbarNodeId: null,
+            textEditRequest: null,
+            selectedBackgroundLabel: null,
+            videoNodesById: EMPTY_VIDEO_NODES_MAP,
+            batchOpeningRootIds: EMPTY_STRING_SET,
+            batchCollapsingRootIds: EMPTY_STRING_SET,
+            batchImagePreviewsByRootId: EMPTY_BATCH_PREVIEWS_MAP,
+            batchCardStackTransformsByNodeId: EMPTY_BATCH_TRANSFORMS_MAP,
+        }),
     uploadingNodeIds: new Set(),
     // 上传状态仅保存在内存中，避免写入画布文档或撤销历史。
     beginNodeUpload: (nodeId) => {

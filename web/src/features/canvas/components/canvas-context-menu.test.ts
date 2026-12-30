@@ -24,10 +24,14 @@ test("节点与连线右键处理器阻止事件冒泡", () => {
     );
 });
 
-test("handleViewportChange 在视口未变化时不关闭右键菜单", () => {
+test("handleViewportMove 在视口未变化时不触发更新且平移缩放开始才关闭右键菜单", () => {
     assert.match(
         canvasPageSource,
-        /const current = viewportRef\.current;\s*if \(current\.x === next\.x && current\.y === next\.y && current\.k === next\.zoom\) return;\s*viewportRef\.current = \{ x: next\.x, y: next\.y, k: next\.zoom \};\s*setViewport\(\{ x: next\.x, y: next\.y, k: next\.zoom \}\);\s*setContextMenu\(null\);/,
+        /const current = viewportRef\.current;\s*if \(current\.x === next\.x && current\.y === next\.y && current\.k === next\.zoom\) return;/,
+    );
+    assert.match(
+        canvasPageSource,
+        /const handleMoveStart = useCallback\(\(\) => \{\s*if \(contextMenuRef\.current\) setContextMenu\(null\);/,
     );
 });
 

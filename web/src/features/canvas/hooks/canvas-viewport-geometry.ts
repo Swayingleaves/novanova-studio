@@ -16,13 +16,14 @@ export function convertScreenPointToCanvas(point: CanvasPoint, offset: CanvasCon
 
 export function useCanvasViewportGeometry(
     containerRef: RefObject<HTMLDivElement | null>,
-    viewport: CanvasViewTransform,
-    setViewport: (viewport: CanvasViewTransform) => void,
+    viewportRef: RefObject<CanvasViewTransform>,
+    onInitialViewport?: (viewport: CanvasViewTransform) => void,
 ) {
-    const viewportRef = useRef(viewport);
     const initializedRef = useRef(false);
+    const sizeRef = useRef({ width: 1200, height: 720 });
     const [containerSize, setContainerSize] = useState({ width: 1200, height: 720 });
-    viewportRef.current = viewport;
+    const onInitialViewportRef = useRef(onInitialViewport);
+    onInitialViewportRef.current = onInitialViewport;
 
     useEffect(() => {
         const container = containerRef.current;
@@ -30,17 +31,20 @@ export function useCanvasViewportGeometry(
 
         const measure = () => {
             const bounds = container.getBoundingClientRect();
-            setContainerSize({ width: bounds.width, height: bounds.height });
+            sizeRef.current = { width: bounds.width, height: bounds.height };
+            setContainerSize((current) =>
+                current.width === bounds.width && current.height === bounds.height ? current : { width: bounds.width, height: bounds.height },
+            );
             if (initializedRef.current) return;
             initializedRef.current = true;
-            setViewport({ x: bounds.width / 2, y: bounds.height / 2, k: 1 });
+            onInitialViewportRef.current?.({ x: bounds.width / 2, y: bounds.height / 2, k: 1 });
         };
 
         measure();
         const observer = new ResizeObserver(measure);
         observer.observe(container);
         return () => observer.disconnect();
-    }, [containerRef, setViewport]);
+    }, [containerRef]);
 
     const screenToCanvas = useCallback(
         (clientX: number, clientY: number) => {
@@ -51,16 +55,16 @@ export function useCanvasViewportGeometry(
                 viewportRef.current,
             );
         },
-        [containerRef],
+        [containerRef, viewportRef],
     );
 
     const getCanvasCenter = useCallback(() => {
         const bounds = containerRef.current?.getBoundingClientRect();
         return screenToCanvas(
-            (bounds?.left || 0) + (bounds?.width || containerSize.width) / 2,
-            (bounds?.top || 0) + (bounds?.height || containerSize.height) / 2,
+            (bounds?.left || 0) + (bounds?.width || sizeRef.current.width) / 2,
+            (bounds?.top || 0) + (bounds?.height || sizeRef.current.height) / 2,
         );
-    }, [containerRef, containerSize.height, containerSize.width, screenToCanvas]);
+    }, [containerRef, screenToCanvas]);
 
     return { size: containerSize, screenToCanvas, getCanvasCenter };
 }

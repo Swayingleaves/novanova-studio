@@ -2,7 +2,7 @@
 
 import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { Button, Tooltip } from "antd";
 import { Box, Eraser, FolderOpen, Frame, Hand, Image as ImageIcon, LayoutGrid, Redo2, Settings, Trash2, Type, Undo2, Upload, AudioLines, Video, Waves } from "lucide-react";
 
@@ -54,7 +54,7 @@ type ToolbarAction = {
     dividerBefore?: boolean;
 };
 
-export function CanvasToolbar(props: CanvasToolbarProps) {
+export const CanvasToolbar = memo(function CanvasToolbar(props: CanvasToolbarProps) {
     const theme = useCanvasTheme();
     const toolActions = buildToolbarActions(props);
 
@@ -69,7 +69,7 @@ export function CanvasToolbar(props: CanvasToolbarProps) {
             ))}
         </div>
     );
-}
+});
 
 function BackgroundToolbarSettings({ node, onTitleChange, onColorChange }: { node: CanvasBackgroundNode; onTitleChange?: (nodeId: string, title: string) => void; onColorChange?: (nodeId: string, color: string) => void }) {
     const translate = useTranslation();

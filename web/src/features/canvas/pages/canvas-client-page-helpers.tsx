@@ -9,6 +9,7 @@ import { listSkills, type SkillOption } from "@/services/api/server-content";
 
 import type { CanvasTheme, CanvasBackgroundMode } from "@/shared/lib/canvas-theme";
 import { useCanvasTheme } from "../components/canvas-theme-provider";
+import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
 import { BrandLoader } from "@/shared/components/brand-loader";
 import { readCanvasLastUsedGenerationSettings } from "../services/canvas-last-used-generation-settings";
 import { formatGroupedGenerationStyleMessage } from "@/features/generation/lib/style-command";
@@ -503,13 +504,15 @@ function settingGraphDisabledReason(sourceNode: CanvasNode): string {
 export function PendingConnectionLine({
     pending,
     nodes,
-    viewport,
+    viewport: viewportProp,
 }: {
     pending: PendingConnectionCreate;
     nodes: CanvasNode[];
-    viewport: CanvasViewTransform;
+    viewport?: CanvasViewTransform;
 }) {
     const theme = useCanvasTheme();
+    const storeViewport = useCanvasUiStore((state) => state.viewport);
+    const viewport = viewportProp ?? storeViewport;
     const sourceNode = nodes.find((node) => node.id === pending.connection.nodeId);
     if (!sourceNode && !pending.startScreenPoint) return null;
 
@@ -537,10 +540,15 @@ export function PendingConnectionLine({
     );
 }
 
-export function isHiddenBatchChild(node: CanvasNode, nodes: CanvasNode[], collapsingBatchIds?: Set<string>) {
+export function isHiddenBatchChild(
+    node: CanvasNode,
+    nodes: CanvasNode[],
+    collapsingBatchIds?: Set<string>,
+    nodeById?: ReadonlyMap<string, CanvasNode>,
+) {
     const rootId = isImageNode(node) ? node.grouping.rootId : undefined;
     if (!rootId) return false;
-    const root = nodes.find((item) => item.id === rootId);
+    const root = nodeById ? nodeById.get(rootId) : nodes.find((item) => item.id === rootId);
     if (root && collapsingBatchIds?.has(rootId)) return false;
     return Boolean(root && isImageNode(root) && !root.grouping.expanded);
 }

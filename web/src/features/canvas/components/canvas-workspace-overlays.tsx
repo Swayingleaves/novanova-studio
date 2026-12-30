@@ -2,7 +2,7 @@
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import type { ChangeEvent, RefObject } from "react";
+import { memo, type ChangeEvent, type RefObject } from "react";
 import { Empty, Modal } from "antd";
 import { Copy } from "lucide-react";
 
@@ -75,7 +75,7 @@ type CanvasWorkspaceOverlaysProps = {
     onCloseCanvasAssetPicker: () => void;
 };
 
-export function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
+export const CanvasWorkspaceOverlays = memo(function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
     const translate = useTranslation();
     const theme = useCanvasTheme();
     const copyText = useCopyText();
@@ -266,4 +266,4 @@ export function CanvasWorkspaceOverlays(props: CanvasWorkspaceOverlaysProps) {
             </Modal>
         </>
     );
-}
+});

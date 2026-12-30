@@ -133,3 +133,48 @@ test("localStorage 异常与 SSR 环境均安全回退默认高度", (t) => {
     assert.doesNotThrow(() => useCanvasUiStore.getState().setPromptEditorHeight(300));
     assert.equal(useCanvasUiStore.getState().promptEditorHeight, 300);
 });
+
+test("runtime UI 状态等值短路与 resetCanvasRuntimeUi 重置", () => {
+    const state = useCanvasUiStore.getState();
+    state.resetCanvasRuntimeUi();
+
+    let viewportNotifications = 0;
+    let toolbarNotifications = 0;
+    let edgeFlowNotifications = 0;
+    const unsub = useCanvasUiStore.subscribe((next, prev) => {
+        if (next.viewport !== prev.viewport) viewportNotifications += 1;
+        if (next.toolbarNodeId !== prev.toolbarNodeId) toolbarNotifications += 1;
+        if (next.edgeFlowEnabled !== prev.edgeFlowEnabled) edgeFlowNotifications += 1;
+    });
+
+    try {
+        state.setViewport({ x: 10, y: 20, k: 1.5 });
+        state.setViewport({ x: 10, y: 20, k: 1.5 });
+        assert.equal(viewportNotifications, 1);
+
+        state.setToolbarNodeId("node-1");
+        state.setToolbarNodeId("node-1");
+        assert.equal(toolbarNotifications, 1);
+
+        state.setEdgeFlowEnabled(true);
+        state.setEdgeFlowEnabled(true);
+        assert.equal(edgeFlowNotifications, 1);
+
+        state.setTextEditRequest({ nodeId: "node-1", version: 2 });
+        state.setSelectedBackgroundLabel({ boardId: "b1", labelId: "l1", editing: false });
+        state.resetCanvasRuntimeUi();
+
+        const reset = useCanvasUiStore.getState();
+        assert.deepEqual(reset.viewport, { x: 0, y: 0, k: 1 });
+        assert.equal(reset.toolbarNodeId, null);
+        assert.equal(reset.textEditRequest, null);
+        assert.equal(reset.selectedBackgroundLabel, null);
+        assert.equal(reset.videoNodesById.size, 0);
+        assert.equal(reset.batchOpeningRootIds.size, 0);
+        assert.equal(reset.batchCollapsingRootIds.size, 0);
+    } finally {
+        unsub();
+        state.setEdgeFlowEnabled(false);
+        state.resetCanvasRuntimeUi();
+    }
+});

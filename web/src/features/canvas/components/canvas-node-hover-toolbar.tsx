@@ -3,7 +3,7 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Dropdown, Modal, Segmented, Tooltip } from "antd";
 import { ChevronDown, ChevronRight, Ellipsis, Eye, Maximize2, SkipBack, SkipForward, Box, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Mountain, Orbit, ScanLine, Paintbrush, Plus, RefreshCw, Scissors, Smile, Sparkles, Trash2, Upload, Video } from "lucide-react";
 
@@ -58,7 +58,7 @@ type ToolbarActionFactoryContext = {
 type CanvasNodeHoverToolbarProps = {
     onCaptureFrame: (node: CanvasVideoNode, frame: "first" | "last") => Promise<void>;
     node: CanvasNode | null;
-    viewport: CanvasViewTransform;
+    viewport?: CanvasViewTransform;
     onKeep: (nodeId: string) => void;
     onLeave: () => void;
     onInfo: (node: CanvasNode) => void;
@@ -89,18 +89,8 @@ type CanvasNodeHoverToolbarProps = {
     onUpscaleVideo?: (node: CanvasVideoNode) => void;
 };
 
-export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
-    const translate = useTranslation();
-    const { message } = App.useApp();
-    const copyText = useCopyText();
-    const theme = useCanvasTheme();
-    const uploading = useCanvasUiStore((state) => Boolean(props.node && state.uploadingNodeIds.has(props.node.id)));
-
+export const CanvasNodeHoverToolbar = memo(function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
     const [pendingCaptures, setPendingCaptures] = useState<ReadonlySet<string>>(() => new Set());
-    const toolbarRef = useRef<HTMLDivElement>(null);
-    const [splitMenuOpen, setSplitMenuOpen] = useState(false);
-    const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-    const [scriptActionOpen, setScriptActionOpen] = useState(false);
 
     const captureFrame = async (node: CanvasVideoNode, frame: "first" | "last", captureKey: string) => {
         setPendingCaptures((current) => new Set(current).add(captureKey));
@@ -116,7 +106,37 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
     };
 
     if (!props.node) return null;
+    return (
+        <CanvasNodeHoverToolbarContent
+            {...props}
+            node={props.node}
+            pendingCaptures={pendingCaptures}
+            onCaptureFrameKey={captureFrame}
+        />
+    );
+});
 
+function CanvasNodeHoverToolbarContent(
+    props: Omit<CanvasNodeHoverToolbarProps, "node"> & {
+        node: CanvasNode;
+        pendingCaptures: ReadonlySet<string>;
+        onCaptureFrameKey: (node: CanvasVideoNode, frame: "first" | "last", captureKey: string) => Promise<void>;
+    },
+) {
+    const translate = useTranslation();
+    const { message } = App.useApp();
+    const copyText = useCopyText();
+    const theme = useCanvasTheme();
+    const uploading = useCanvasUiStore((state) => state.uploadingNodeIds.has(props.node.id));
+    const storeViewport = useCanvasUiStore((state) => state.viewport);
+    const viewport = props.viewport ?? storeViewport;
+
+    const toolbarRef = useRef<HTMLDivElement>(null);
+    const [splitMenuOpen, setSplitMenuOpen] = useState(false);
+    const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+    const [scriptActionOpen, setScriptActionOpen] = useState(false);
+
+    const { pendingCaptures, onCaptureFrameKey: captureFrame } = props;
     const node = props.node;
     const hasImage = isImageNode(node) && Boolean(node.content.source);
     const hasVideo = isVideoNode(node) && Boolean(node.content.source);
@@ -252,9 +272,9 @@ export function CanvasNodeHoverToolbar(props: CanvasNodeHoverToolbarProps) {
         }
     }
 
-    const left = props.viewport.x + (node.frame.position.x + node.frame.width / 2) * props.viewport.k;
+    const left = viewport.x + (node.frame.position.x + node.frame.width / 2) * viewport.k;
     // 工具栏上移，为节点外侧左上角的浮动名称预留独立间距，避免两者重叠。
-    const top = props.viewport.y + node.frame.position.y * props.viewport.k - 42;
+    const top = viewport.y + node.frame.position.y * viewport.k - 42;
 
     return (
         <div

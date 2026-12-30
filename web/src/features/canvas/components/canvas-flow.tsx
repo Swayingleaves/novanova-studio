@@ -2,7 +2,7 @@
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
 import {
   ReactFlow,
   Background,
@@ -28,19 +28,29 @@ import {
   type OnConnectStart,
   type OnConnectEnd,
   type OnNodesChange,
+  type OnMove,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { Eye, EyeOff } from "lucide-react";
 
 import type { CanvasBackgroundMode } from "@/shared/lib/canvas-theme";
 import { CANVAS_CONNECTION_HANDLE_OFFSET, CANVAS_CONNECTION_RAIL_SIZE } from "../constants";
+import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
 import { getCanvasControlStyleVars } from "./canvas-flow-theme";
 import { useCanvasTheme } from "./canvas-theme-provider";
 
+export type CanvasFlowHandle = {
+  setViewport: (viewport: Viewport, options?: { duration?: number }) => void;
+  moveNodes: (positionsById: ReadonlyMap<string, { x: number; y: number }>) => void;
+  setLinkedMovingNodes: (nodeIds: ReadonlySet<string> | null) => void;
+};
+
 type CanvasFlowProps = {
-  viewport?: Viewport;
+  defaultViewport?: Viewport;
   backgroundMode?: CanvasBackgroundMode;
-  onViewportChange?: (viewport: Viewport) => void;
+  onViewportMove?: (viewport: Viewport) => void;
+  onViewportCommit?: (viewport: Viewport) => void;
+  onMoveStart?: () => void;
   nodes?: Node<any>[];
   edges?: Edge[];
   onNodesChange?: OnNodesChange;
@@ -52,8 +62,11 @@ type CanvasFlowProps = {
   onNodeMouseDown?: (event: React.MouseEvent, nodeId: string) => void;
   onNodeClick?: (event: React.MouseEvent, nodeId: string) => void;
   onNodeDoubleClick?: (event: React.MouseEvent, nodeId: string) => void;
+  onNodeDragStart?: OnNodeDrag;
   onNodeDragStop?: (event: MouseEvent | TouchEvent, node: Node, nodes: Node[]) => void;
   onNodeDrag?: OnNodeDrag;
+  onSelectionDragStart?: () => void;
+  onSelectionDragStop?: () => void;
   onNodeContextMenu?: (event: React.MouseEvent, nodeId: string) => void;
   onSelectionContextMenu?: (event: React.MouseEvent, nodeIds: string[]) => void;
   onEdgeClick?: (event: React.MouseEvent, edgeId: string) => void;
@@ -66,6 +79,7 @@ type CanvasFlowProps = {
 
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 5;
+const FAR_LOD_ZOOM_THRESHOLD = 0.35;
 const CANVAS_EDGE_STROKE_WIDTH = 2.5;
 // 使用归一化路径长度，让每条连线始终显示三段光带。
 const CANVAS_EDGE_FLOW_DURATION_SECONDS = 3.2;
@@ -87,9 +101,7 @@ const CANVAS_MINIMAP_VISIBLE_STORAGE_KEY = "novanova:canvas:minimap_visible";
 // React Flow 以热区外缘作为线端；收回热区半径与外移距离后，线条落到节点边缘上。
 const CANVAS_CONNECTION_HANDLE_RADIUS = CANVAS_CONNECTION_RAIL_SIZE / 2 + CANVAS_CONNECTION_HANDLE_OFFSET;
 
-const canvasEdgeTypes: EdgeTypes = { canvasConnection: CanvasConnectionEdge };
-
-function CanvasConnectionEdge({
+const CanvasConnectionEdge = memo(function CanvasConnectionEdge({
   id,
   sourceX,
   sourceY,
@@ -110,6 +122,7 @@ function CanvasConnectionEdge({
   interactionWidth,
 }: EdgeProps) {
   const theme = useCanvasTheme();
+  const edgeFlowEnabled = useCanvasUiStore((state) => state.edgeFlowEnabled);
   const source = moveConnectionAnchorToNodeEdge(sourceX, sourceY, sourcePosition);
   const target = moveConnectionAnchorToNodeEdge(targetX, targetY, targetPosition);
   const [path, labelX, labelY] = getBezierPath({
@@ -141,26 +154,30 @@ function CanvasConnectionEdge({
         markerStart={markerStart}
         interactionWidth={interactionWidth}
       />
-      <g className="canvas-edge-flow-group" pointerEvents="none" aria-hidden="true">
-        {CANVAS_EDGE_DROPLET_LAYERS.map((layer) => (
-          <path
-            key={layer.length}
-            d={path}
-            pathLength={1}
-            fill="none"
-            stroke={theme.node.activeStroke}
-            strokeOpacity={layer.opacity}
-            strokeWidth={layer.strokeWidth}
-            strokeLinecap="round"
-            strokeDasharray={`${layer.length} ${(CANVAS_EDGE_FLOW_PERIOD - layer.length).toFixed(4)}`}
-            style={{ animationDelay: `${-((CANVAS_EDGE_DROPLET_MAX_LENGTH - layer.length) * CANVAS_EDGE_FLOW_DURATION_SECONDS).toFixed(4)}s` }}
-            className="canvas-edge-flow"
-          />
-        ))}
-      </g>
+      {edgeFlowEnabled ? (
+        <g className="canvas-edge-flow-group" pointerEvents="none" aria-hidden="true">
+          {CANVAS_EDGE_DROPLET_LAYERS.map((layer) => (
+            <path
+              key={layer.length}
+              d={path}
+              pathLength={1}
+              fill="none"
+              stroke={theme.node.activeStroke}
+              strokeOpacity={layer.opacity}
+              strokeWidth={layer.strokeWidth}
+              strokeLinecap="round"
+              strokeDasharray={`${layer.length} ${(CANVAS_EDGE_FLOW_PERIOD - layer.length).toFixed(4)}`}
+              style={{ animationDelay: `${-((CANVAS_EDGE_DROPLET_MAX_LENGTH - layer.length) * CANVAS_EDGE_FLOW_DURATION_SECONDS).toFixed(4)}s` }}
+              className="canvas-edge-flow"
+            />
+          ))}
+        </g>
+      ) : null}
     </>
   );
-}
+});
+
+const canvasEdgeTypes: EdgeTypes = { canvasConnection: CanvasConnectionEdge };
 
 /** React Flow 默认以连接点外缘作为线端；收回半径后线条贴合节点边缘。 */
 function moveConnectionAnchorToNodeEdge(x: number, y: number, position: Position) {
@@ -198,10 +215,12 @@ function saveCanvasMiniMapVisible(visible: boolean) {
   }
 }
 
-export function CanvasFlow({
-  viewport = { x: 0, y: 0, zoom: 1 },
+export const CanvasFlow = memo(forwardRef<CanvasFlowHandle, CanvasFlowProps>(function CanvasFlow({
+  defaultViewport = { x: 0, y: 0, zoom: 1 },
   backgroundMode = "dots",
-  onViewportChange,
+  onViewportMove,
+  onViewportCommit,
+  onMoveStart,
   nodes = [],
   edges = [],
   onNodesChange,
@@ -213,8 +232,11 @@ export function CanvasFlow({
   onNodeMouseDown,
   onNodeClick,
   onNodeDoubleClick,
+  onNodeDragStart,
   onNodeDragStop,
   onNodeDrag,
+  onSelectionDragStart,
+  onSelectionDragStop,
   onNodeContextMenu,
   onSelectionContextMenu,
   onEdgeClick,
@@ -223,26 +245,72 @@ export function CanvasFlow({
   onPaneContextMenu,
   nodeTypes,
   children,
-}: CanvasFlowProps) {
-    const translate = useTranslation();
+}: CanvasFlowProps, ref: Ref<CanvasFlowHandle>) {
+  const translate = useTranslation();
   const theme = useCanvasTheme();
-  const controlStyles = getCanvasControlStyleVars(theme);
+  const controlStyles = useMemo(() => getCanvasControlStyleVars(theme), [theme]);
   const edgeStroke = theme.node.stroke;
-  const canvasEdgeStyle = { stroke: edgeStroke, strokeWidth: CANVAS_EDGE_STROKE_WIDTH };
-  const defaultEdgeOptions = { style: canvasEdgeStyle };
+  const canvasEdgeStyle = useMemo(() => ({ stroke: edgeStroke, strokeWidth: CANVAS_EDGE_STROKE_WIDTH }), [edgeStroke]);
+  const defaultEdgeOptions = useMemo(() => ({ style: canvasEdgeStyle }), [canvasEdgeStyle]);
+  const miniMapStyle = useMemo(() => ({ background: theme.canvas.background }), [theme.canvas.background]);
+  const miniMapMaskColor = `${theme.canvas.background}99`;
+  const wrapperStyle = useMemo(
+    () => ({ background: theme.canvas.backgroundGradient, "--canvas-edge-stroke": edgeStroke }) as CSSProperties,
+    [edgeStroke, theme.canvas.backgroundGradient],
+  );
   const wrapperRef = useRef<HTMLDivElement>(null);
   const initialNodesRef = useRef(nodes);
   const initialEdgesRef = useRef(edges);
+  const initialViewportRef = useRef(defaultViewport);
+  const lastLodFarRef = useRef<boolean | null>(null);
+  const interactingSourcesRef = useRef<Set<"move" | "nodeDrag" | "selectionDrag">>(new Set());
   const [showMiniMap, setShowMiniMap] = useState(true);
   const [nodesReadyForSelection, setNodesReadyForSelection] = useState(false);
   const rectangleSelectionInProgressRef = useRef(false);
   const pendingSelectionRef = useRef<{ nodeIds: string[]; edgeIds: string[] } | null>(null);
 
-  const handleViewportChange = useCallback(
-    (viewport: Viewport) => {
-      onViewportChange?.(viewport);
+  const syncLod = useCallback((zoom: number) => {
+    const isFar = zoom < FAR_LOD_ZOOM_THRESHOLD;
+    if (lastLodFarRef.current === isFar) return;
+    lastLodFarRef.current = isFar;
+    const el = wrapperRef.current;
+    if (el) el.dataset.canvasLod = isFar ? "far" : "normal";
+  }, []);
+
+  const setInteracting = useCallback((source: "move" | "nodeDrag" | "selectionDrag", active: boolean) => {
+    const sources = interactingSourcesRef.current;
+    if (active) sources.add(source);
+    else sources.delete(source);
+    const el = wrapperRef.current;
+    if (!el) return;
+    if (sources.size > 0) el.dataset.canvasInteracting = "true";
+    else delete el.dataset.canvasInteracting;
+  }, []);
+
+  useEffect(() => {
+    syncLod(initialViewportRef.current.zoom);
+  }, [syncLod]);
+
+  const handleMoveStart = useCallback(() => {
+    setInteracting("move", true);
+    onMoveStart?.();
+  }, [onMoveStart, setInteracting]);
+
+  const handleMove = useCallback<OnMove>(
+    (_event, nextViewport) => {
+      syncLod(nextViewport.zoom);
+      onViewportMove?.(nextViewport);
     },
-    [onViewportChange],
+    [onViewportMove, syncLod],
+  );
+
+  const handleMoveEnd = useCallback<OnMove>(
+    (_event, nextViewport) => {
+      setInteracting("move", false);
+      syncLod(nextViewport.zoom);
+      onViewportCommit?.(nextViewport);
+    },
+    [onViewportCommit, setInteracting, syncLod],
   );
 
   const handleSelectionChange = useCallback(
@@ -271,6 +339,16 @@ export function CanvasFlow({
     pendingSelectionRef.current = null;
     if (selection) onSelectionChange?.(selection.nodeIds, selection.edgeIds);
   }, [onSelectionChange]);
+
+  const handleSelectionDragStart = useCallback(() => {
+    setInteracting("selectionDrag", true);
+    onSelectionDragStart?.();
+  }, [onSelectionDragStart, setInteracting]);
+
+  const handleSelectionDragStop = useCallback(() => {
+    setInteracting("selectionDrag", false);
+    onSelectionDragStop?.();
+  }, [onSelectionDragStop, setInteracting]);
 
   const handleNodesInitializedChange = useCallback((nodesInitialized: boolean) => {
     setNodesReadyForSelection((current) => (current === nodesInitialized ? current : nodesInitialized));
@@ -358,11 +436,20 @@ export function CanvasFlow({
     });
   }, []);
 
+  const handleNodeDragStart = useCallback<OnNodeDrag>(
+    (event, node, nodes) => {
+      setInteracting("nodeDrag", true);
+      onNodeDragStart?.(event, node, nodes);
+    },
+    [onNodeDragStart, setInteracting],
+  );
+
   const handleNodeDragStop = useCallback<OnNodeDrag>(
     (event, node, nodes) => {
+      setInteracting("nodeDrag", false);
       onNodeDragStop?.(event, node, nodes);
     },
-    [onNodeDragStop],
+    [onNodeDragStop, setInteracting],
   );
 
   useEffect(() => {
@@ -387,11 +474,11 @@ export function CanvasFlow({
     <div
       ref={wrapperRef}
       className="h-full w-full"
-      style={{ background: theme.canvas.backgroundGradient, "--canvas-edge-stroke": edgeStroke } as CSSProperties}
+      style={wrapperStyle}
       onMouseDownCapture={handleNodeMouseDownCapture}
     >
       <ReactFlow
-        viewport={viewport}
+        defaultViewport={initialViewportRef.current}
         defaultNodes={initialNodesRef.current}
         defaultEdges={initialEdgesRef.current}
         onNodesChange={onNodesChange}
@@ -404,10 +491,14 @@ export function CanvasFlow({
         onConnectStart={onConnectStart}
         onConnectEnd={onConnectEnd}
         connectionMode={ConnectionMode.Loose}
-        onViewportChange={handleViewportChange}
+        onMoveStart={handleMoveStart}
+        onMove={handleMove}
+        onMoveEnd={handleMoveEnd}
         onSelectionChange={handleSelectionChange}
         onSelectionStart={handleSelectionStart}
         onSelectionEnd={handleSelectionEnd}
+        onSelectionDragStart={handleSelectionDragStart}
+        onSelectionDragStop={handleSelectionDragStop}
         onNodeClick={handleNodeClick}
         onNodeDoubleClick={handleNodeDoubleClick}
         onNodeContextMenu={handleNodeContextMenu}
@@ -416,6 +507,7 @@ export function CanvasFlow({
         onEdgeContextMenu={handleEdgeContextMenu}
         onPaneClick={handlePaneClick}
         onPaneContextMenu={handlePaneContextMenu}
+        onNodeDragStart={handleNodeDragStart}
         onNodeDragStop={handleNodeDragStop}
         onNodeDrag={onNodeDrag}
         nodeTypes={nodeTypes}
@@ -433,14 +525,20 @@ export function CanvasFlow({
         zoomOnDoubleClick={false}
         proOptions={CANVAS_PRO_OPTIONS}
       >
-        <CanvasFlowGraphSync nodes={nodes} edges={edges} onNodesInitializedChange={handleNodesInitializedChange} />
+        <CanvasFlowGraphSync
+          handleRef={ref}
+          nodes={nodes}
+          edges={edges}
+          onNodesInitializedChange={handleNodesInitializedChange}
+          onLodSync={syncLod}
+        />
         {backgroundMode !== "blank" ? (
           <Background variant={BackgroundVariant.Dots} color={theme.canvas.dot} gap={24} size={1.5} />
         ) : null}
         {showMiniMap ? (
           <MiniMap
-            style={{ background: theme.canvas.background }}
-            maskColor={`${theme.canvas.background}99`}
+            style={miniMapStyle}
+            maskColor={miniMapMaskColor}
             nodeColor={theme.node.fill}
             nodeStrokeColor={theme.node.stroke}
           />
@@ -458,11 +556,74 @@ export function CanvasFlow({
       </ReactFlow>
     </div>
   );
+}));
+
+function areEdgesEquivalent(previousEdges: Edge[], nextEdges: Edge[]): boolean {
+  if (previousEdges.length !== nextEdges.length) return false;
+  for (let index = 0; index < nextEdges.length; index += 1) {
+    const previous = previousEdges[index];
+    const next = nextEdges[index];
+    if (
+      previous.id !== next.id
+      || previous.source !== next.source
+      || previous.target !== next.target
+      || previous.sourceHandle !== next.sourceHandle
+      || previous.targetHandle !== next.targetHandle
+      || previous.hidden !== next.hidden
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
-function CanvasFlowGraphSync({ nodes, edges, onNodesInitializedChange }: { nodes: Node<any>[]; edges: Edge[]; onNodesInitializedChange: (nodesInitialized: boolean) => void }) {
-  const { getNodes, setNodes, setEdges } = useReactFlow();
+function CanvasFlowGraphSync({
+  handleRef,
+  nodes,
+  edges,
+  onNodesInitializedChange,
+  onLodSync,
+}: {
+  handleRef: Ref<CanvasFlowHandle>;
+  nodes: Node<any>[];
+  edges: Edge[];
+  onNodesInitializedChange: (nodesInitialized: boolean) => void;
+  onLodSync: (zoom: number) => void;
+}) {
+  const { getNodes, getEdges, setNodes, setEdges, setViewport } = useReactFlow();
   const nodesInitialized = useNodesInitialized();
+  const linkedMovingNodeIdsRef = useRef<ReadonlySet<string>>(new Set());
+
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      setViewport: (viewport, options) => {
+        // 带动画过渡时交由 onMove/onMoveEnd 随插值帧更新 LOD，避免首帧闪跳。
+        if (!(options?.duration && options.duration > 0)) {
+          onLodSync(viewport.zoom);
+        }
+        void setViewport(viewport, options);
+      },
+      moveNodes: (positionsById) => {
+        if (positionsById.size === 0) return;
+        setNodes((current) => {
+          let changed = false;
+          const next = current.map((node) => {
+            const targetPosition = positionsById.get(node.id);
+            if (!targetPosition) return node;
+            if (node.position.x === targetPosition.x && node.position.y === targetPosition.y) return node;
+            changed = true;
+            return { ...node, position: targetPosition };
+          });
+          return changed ? next : current;
+        });
+      },
+      setLinkedMovingNodes: (nodeIds) => {
+        linkedMovingNodeIdsRef.current = nodeIds ? new Set(nodeIds) : new Set();
+      },
+    }),
+    [onLodSync, setNodes, setViewport],
+  );
 
   useEffect(() => {
     onNodesInitializedChange(nodesInitialized);
@@ -470,30 +631,55 @@ function CanvasFlowGraphSync({ nodes, edges, onNodesInitializedChange }: { nodes
 
   useEffect(() => {
     // React Flow 只在节点对象引用不变时复用内部节点，整批替换会丢掉已测量尺寸和连接点范围，
-    // 导致节点短暂 visibility:hidden、连线锚点丢失而闪烁。这里复用未变化的节点并补回 measured。
-    const previousById = new Map(getNodes().map((node) => [node.id, node]));
-    setNodes(
-      nodes.map((node) => {
-        const previous = previousById.get(node.id);
-        if (!previous) return node;
-        // 拖动过程中 React Flow 已在内部逐帧更新 position；此时父组件的同步状态可能仍是上一帧，
-        // 直接替换节点对象会重置拖动节点的测量信息和 DOM 层，背景板拖动时会表现为整张画布闪烁。
-        if (previous.dragging) return previous;
-        if (
-          previous.data === node.data &&
-          previous.selected === node.selected &&
-          previous.hidden === node.hidden &&
-          previous.position.x === node.position.x &&
-          previous.position.y === node.position.y
-        ) return previous;
-        return previous.measured && !node.measured ? { ...node, measured: previous.measured } : node;
-      }),
-    );
+    // 导致节点短暂 visibility:hidden、连线锚点丢失而闪烁。若所有节点均无实质变化则跳过 setNodes。
+    const previousNodes = getNodes();
+    const previousById = new Map(previousNodes.map((node) => [node.id, node]));
+    const linkedMovingNodeIds = linkedMovingNodeIdsRef.current;
+    let hasChanges = previousNodes.length !== nodes.length;
+    const nextNodes = nodes.map((node) => {
+      const previous = previousById.get(node.id);
+      if (!previous) {
+        hasChanges = true;
+        return node;
+      }
+      // 拖动过程中 React Flow 已在内部逐帧更新 position；此时父组件的同步状态可能仍是上一帧，
+      // 直接替换节点对象会重置拖动节点的测量信息和 DOM 层，背景板拖动时会表现为整张画布闪烁。
+      if (previous.dragging) return previous;
+      const isLinkedMoving = linkedMovingNodeIds.has(node.id);
+      const metadataUnchanged =
+        previous.data === node.data
+        && previous.selected === node.selected
+        && previous.hidden === node.hidden
+        && previous.zIndex === node.zIndex
+        && previous.style?.width === node.style?.width
+        && previous.style?.height === node.style?.height;
+      if (isLinkedMoving) {
+        if (metadataUnchanged) return previous;
+        hasChanges = true;
+        return {
+          ...node,
+          position: previous.position,
+          ...(previous.measured && !node.measured ? { measured: previous.measured } : {}),
+        };
+      }
+      if (
+        metadataUnchanged
+        && previous.position.x === node.position.x
+        && previous.position.y === node.position.y
+      ) {
+        return previous;
+      }
+      hasChanges = true;
+      return previous.measured && !node.measured ? { ...node, measured: previous.measured } : node;
+    });
+    if (!hasChanges) return;
+    setNodes(nextNodes);
   }, [getNodes, nodes, setNodes]);
 
   useEffect(() => {
+    if (areEdgesEquivalent(getEdges(), edges)) return;
     setEdges(edges);
-  }, [edges, setEdges]);
+  }, [edges, getEdges, setEdges]);
 
   return null;
 }
