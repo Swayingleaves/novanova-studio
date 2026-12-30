@@ -228,6 +228,7 @@ export function UnifiedStudioStage({
     }, [fieldHighlight, setSelectedShotId, splitRightMode]);
     const [generationShotIds, setGenerationShotIds] = useState<string[]>([]);
     const [failedMediaDetail, setFailedMediaDetail] = useState<{ shot: ComicDramaShot; media: ComicDramaMediaResult } | null>(null);
+    const [videoPreviewShotId, setVideoPreviewShotId] = useState<string | null>(null);
     const [deleteTargetShot, setDeleteTargetShot] = useState<ComicDramaShot | null>(null);
     const [assetBatch, setAssetBatch] = useState<{ versionIds: string[]; types: ComicDramaAssetType[] } | null>(null);
     const [loadingAssetBatchId, setLoadingAssetBatchId] = useState<string | null>(null);
@@ -482,6 +483,32 @@ export function UnifiedStudioStage({
         }
         return episodeShots;
     }, [episodeShots, filter, shotMediaMap, adoptedPrompts, promptStaleByShotId]);
+
+    const previewableVideoShots = useMemo(() => {
+        const hasValidVideo = (shot: ComicDramaShot) => {
+            const m = shotMediaMap.get(shot.id);
+            return Boolean(m && m.mediaType === "video" && readComicDramaMediaUrl(m.resultData));
+        };
+        const fromFiltered = filteredShots.filter(hasValidVideo);
+        if (!videoPreviewShotId || fromFiltered.some((shot) => shot.id === videoPreviewShotId)) {
+            return fromFiltered;
+        }
+        return episodeShots.filter(hasValidVideo);
+    }, [filteredShots, episodeShots, shotMediaMap, videoPreviewShotId]);
+    const videoPreviewIndex = videoPreviewShotId
+        ? previewableVideoShots.findIndex((shot) => shot.id === videoPreviewShotId)
+        : -1;
+    const videoPreviewShot = videoPreviewShotId
+        ? previewableVideoShots[videoPreviewIndex] || episodeShots.find((shot) => shot.id === videoPreviewShotId) || null
+        : null;
+    const videoPreviewMedia = videoPreviewShot ? shotMediaMap.get(videoPreviewShot.id) : undefined;
+    const videoPreviewUrl = videoPreviewMedia?.mediaType === "video"
+        ? readComicDramaMediaUrl(videoPreviewMedia.resultData)
+        : "";
+    const prevPreviewShot = videoPreviewIndex > 0 ? previewableVideoShots[videoPreviewIndex - 1] : null;
+    const nextPreviewShot = videoPreviewIndex >= 0 && videoPreviewIndex < previewableVideoShots.length - 1
+        ? previewableVideoShots[videoPreviewIndex + 1]
+        : null;
 
     const stats = useMemo(() => {
         let missingVideo = 0;
@@ -1418,8 +1445,7 @@ export function UnifiedStudioStage({
                     onClick={(e) => {
                         e.stopPropagation();
                         setSelectedShotId(shot.id);
-                        setViewMode("preview");
-                        setPreviewPlaying(true);
+                        setVideoPreviewShotId(shot.id);
                     }}
                 >
                     <video
@@ -2661,6 +2687,112 @@ export function UnifiedStudioStage({
                 onInsert={(payload) => void handlePickLibraryAsset(payload)}
                 onClose={() => setAssetPickerTarget(null)}
             />
+            <Modal
+                title={
+                    videoPreviewShot ? (
+                        <div className="flex flex-wrap items-center gap-2 pr-6">
+                            <span className="font-mono text-sm font-semibold text-[var(--studio-ink)]">
+                                #{String(videoPreviewShot.shotNumber).padStart(2, "0")}
+                            </span>
+                            <Tag className="!m-0 text-[11px]">{videoPreviewShot.shotSize || "中景"}</Tag>
+                            <span className="font-mono text-xs font-normal text-[var(--studio-muted)] tabular-nums">
+                                {(() => {
+                                    const actual = videoPreviewMedia ? actualVideoDurations[videoPreviewMedia.id] : undefined;
+                                    const planned = Number(videoPreviewShot.durationSeconds || 0);
+                                    return actual !== undefined
+                                        ? `${actual.toFixed(1)}s`
+                                        : planned > 0
+                                            ? `${planned.toFixed(1)}s`
+                                            : "";
+                                })()}
+                            </span>
+                        </div>
+                    ) : null
+                }
+                open={Boolean(videoPreviewShot && videoPreviewUrl)}
+                onCancel={() => setVideoPreviewShotId(null)}
+                width={760}
+                centered
+                mask={{ closable: true }}
+                destroyOnHidden
+                footer={
+                    videoPreviewShot ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                                <Button
+                                    icon={<SkipBack className="size-3.5" />}
+                                    disabled={!prevPreviewShot}
+                                    onClick={() => {
+                                        if (!prevPreviewShot) return;
+                                        setSelectedShotId(prevPreviewShot.id);
+                                        setVideoPreviewShotId(prevPreviewShot.id);
+                                    }}
+                                >
+                                    上一镜
+                                </Button>
+                                <Button
+                                    icon={<SkipForward className="size-3.5" />}
+                                    disabled={!nextPreviewShot}
+                                    onClick={() => {
+                                        if (!nextPreviewShot) return;
+                                        setSelectedShotId(nextPreviewShot.id);
+                                        setVideoPreviewShotId(nextPreviewShot.id);
+                                    }}
+                                >
+                                    下一镜
+                                </Button>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <Button
+                                    icon={<RefreshCw className="size-3.5" />}
+                                    onClick={() => {
+                                        const shotId = videoPreviewShot.id;
+                                        setVideoPreviewShotId(null);
+                                        setGenerationShotIds([shotId]);
+                                    }}
+                                >
+                                    重新生成
+                                </Button>
+                                <Button type="primary" onClick={() => setVideoPreviewShotId(null)}>
+                                    关闭
+                                </Button>
+                            </div>
+                        </div>
+                    ) : null
+                }
+            >
+                {videoPreviewShot && videoPreviewUrl ? (
+                    <div className="space-y-3 pt-1">
+                        <div className="flex items-center justify-center overflow-hidden rounded-lg border border-[var(--studio-line)] bg-black">
+                            <video
+                                key={videoPreviewUrl}
+                                src={videoPreviewUrl}
+                                controls
+                                autoPlay
+                                playsInline
+                                onLoadedMetadata={(e) => {
+                                    if (videoPreviewMedia) {
+                                        recordVideoDuration(videoPreviewMedia.id, e.currentTarget.duration);
+                                    }
+                                }}
+                                className="max-h-[68vh] w-full object-contain"
+                            />
+                        </div>
+                        {(videoPreviewShot.visualDescription || videoPreviewShot.dialogueVoiceover) ? (
+                            <div className="space-y-1.5 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] px-3 py-2 text-xs leading-relaxed text-[var(--studio-text)]">
+                                {videoPreviewShot.visualDescription ? (
+                                    <p className="m-0">{videoPreviewShot.visualDescription}</p>
+                                ) : null}
+                                {videoPreviewShot.dialogueVoiceover ? (
+                                    <p className="m-0 text-[var(--studio-muted)]">
+                                        对白：{videoPreviewShot.dialogueVoiceover}
+                                    </p>
+                                ) : null}
+                            </div>
+                        ) : null}
+                    </div>
+                ) : null}
+            </Modal>
             <Modal
                 title={
                     failedMediaDetail ? (

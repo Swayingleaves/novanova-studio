@@ -486,13 +486,16 @@ export function StageStoryboard({
     // Real probed video durations (cached by shotId)
     const [realVideoDurations, setRealVideoDurations] = useState<Record<string, number>>({});
 
-    // 查找镜头当前媒体：媒体列表按创建时间倒序，视频始终取最新任务，确保重新生成完成后能立即替换预览。
+    // 查找镜头当前媒体：优先进行中的最新视频任务，其次最新带有效 URL 的完成视频，再回退最新视频记录避免失败覆盖已有成片。
     const getShotMedia = useCallback((shotId: string): ComicDramaMediaResult | undefined => {
+        const shotMedia = mediaList.filter((m) => m.targetType === "shot" && m.targetId === shotId);
         return (
-            mediaList.find((m) => m.targetType === "shot" && m.targetId === shotId && m.mediaType === "video") ||
-            mediaList.find((m) => m.targetType === "shot" && m.targetId === shotId && m.adopted) ||
-            mediaList.find((m) => m.targetType === "shot" && m.targetId === shotId && m.status === "completed") ||
-            mediaList.find((m) => m.targetType === "shot" && m.targetId === shotId)
+            shotMedia.find((m) => m.mediaType === "video" && (m.status === "queued" || m.status === "processing")) ||
+            shotMedia.find((m) => m.mediaType === "video" && (m.status === "completed" || m.status === "needsUpdate") && Boolean(readComicDramaMediaUrl(m.resultData))) ||
+            shotMedia.find((m) => m.mediaType === "video") ||
+            shotMedia.find((m) => m.adopted) ||
+            shotMedia.find((m) => m.status === "completed") ||
+            shotMedia[0]
         );
     }, [mediaList]);
 
@@ -550,7 +553,62 @@ export function StageStoryboard({
     const totalDuration = useMemo(() => {
         return timelineShots.reduce((acc, shot) => acc + getShotDuration(shot), 0);
     }, [timelineShots, getShotDuration]);
+    const filteredDuration = useMemo(() => {
+        return filteredShots.reduce((acc, shot) => acc + getShotDuration(shot), 0);
+    }, [filteredShots, getShotDuration]);
     const shotIntervals = useMemo(() => buildShotIntervals(timelineShots, getShotDuration), [timelineShots, getShotDuration]);
+    const selectedEpisodeFirstInterval = useMemo(() => {
+        if (selectedEpisodeId === "all") return null;
+        return shotIntervals.find(({ shot }) => shot.sourceEpisodeId === selectedEpisodeId) || null;
+    }, [selectedEpisodeId, shotIntervals]);
+    const lastFocusedEpisodeKeyRef = useRef<string>("");
+
+    /** 将底部时间轴横向滚动到目标秒数附近，确保切换分集或首次进入时目标镜头进入可视区。 */
+    const scrollTimelineToTime = useCallback((timeSec: number) => {
+        window.requestAnimationFrame(() => {
+            if (!tlBodyRef.current) return;
+            tlBodyRef.current.scrollLeft = Math.max(0, timeSec * pps - 24);
+        });
+    }, [pps]);
+
+    /** 将播放头与底部轨道定位到指定分集首镜（全集则回到起点）。 */
+    const focusEpisodeOnTimeline = useCallback((episodeId: string) => {
+        setIsPlaying(false);
+        setSelectedShotId(null);
+        setSelectedPreviewTextId(null);
+        setSelectedTimelineNode(null);
+        if (episodeId === "all") {
+            setCurrentTime(0);
+            scrollTimelineToTime(0);
+            return;
+        }
+        const target = shotIntervals.find(({ shot }) => shot.sourceEpisodeId === episodeId);
+        if (target) {
+            const targetSec = target.startMs / 1000;
+            setCurrentTime(targetSec);
+            scrollTimelineToTime(targetSec);
+        }
+    }, [shotIntervals, scrollTimelineToTime]);
+
+    // 首次进入多轨精剪或外部切换分集时自动跳到本集首镜，避免停在更早的其它分集或孤儿未生成镜头上。
+    useEffect(() => {
+        const focusKey = `${projectId || ""}:${selectedEpisodeId}`;
+        if (selectedEpisodeId === "all") {
+            lastFocusedEpisodeKeyRef.current = focusKey;
+            return;
+        }
+        if (!selectedEpisodeFirstInterval || lastFocusedEpisodeKeyRef.current === focusKey) {
+            return;
+        }
+        lastFocusedEpisodeKeyRef.current = focusKey;
+        const targetSec = selectedEpisodeFirstInterval.startMs / 1000;
+        setIsPlaying(false);
+        setSelectedShotId(null);
+        setSelectedPreviewTextId(null);
+        setSelectedTimelineNode(null);
+        setCurrentTime(targetSec);
+        scrollTimelineToTime(targetSec);
+    }, [projectId, selectedEpisodeId, selectedEpisodeFirstInterval, scrollTimelineToTime]);
 
     // Locate active shot and local offset at time t
     const locate = useCallback(
@@ -1402,7 +1460,11 @@ export function StageStoryboard({
                     <div>
                         <div className="text-sm font-semibold tracking-wide text-[var(--studio-ink)]">
                             {translate("comicDrama.visualStoryboardWorkspace")}</div>
-                        <div className="text-[11px] text-[var(--studio-muted)]">{translate("comicDrama.countCountShots_575e68", { value0: workspace.scriptProject.overview.title || translate("comicDrama.comicDramaProject"), value1: viewMode === "timeline" ? timelineShots.length : filteredShots.length })}</div>
+                        <div className="text-[11px] text-[var(--studio-muted)]">
+                            {selectedEpisodeId !== "all"
+                                ? `${workspace.scriptProject.overview.title || translate("comicDrama.comicDramaProject")} · 本集 ${filteredShots.length} 个镜头${filteredShots.length !== timelineShots.length ? `（全片 ${timelineShots.length}）` : ""}`
+                                : translate("comicDrama.countCountShots_575e68", { value0: workspace.scriptProject.overview.title || translate("comicDrama.comicDramaProject"), value1: viewMode === "timeline" ? timelineShots.length : filteredShots.length })}
+                        </div>
                     </div>
                 </div>
 
@@ -1411,12 +1473,9 @@ export function StageStoryboard({
                         className="w-36 [&_.ant-select-selector]:!bg-[var(--studio-surface)] [&_.ant-select-selector]:!border-[var(--studio-line)] [&_.ant-select-selection-item]:!text-[var(--studio-ink)]"
                         value={selectedEpisodeId}
                         onChange={(episodeId) => {
+                            lastFocusedEpisodeKeyRef.current = `${projectId || ""}:${episodeId}`;
                             setSelectedEpisodeId(episodeId);
-                            setSelectedShotId(null);
-                            setSelectedPreviewTextId(null);
-                            setSelectedTimelineNode(null);
-                            const firstIndex = episodeId === "all" ? 0 : shotIntervals.findIndex(({ shot }) => shot.sourceEpisodeId === episodeId);
-                            if (firstIndex >= 0) setCurrentTime(shotIntervals[firstIndex].startMs / 1000);
+                            focusEpisodeOnTimeline(episodeId);
                         }}
                         options={[
                             { value: "all", label: translate("comicDrama.allEpisodes") },
@@ -2324,8 +2383,22 @@ export function StageStoryboard({
                 <footer className="z-20 flex shrink-0 flex-col border-t border-[var(--studio-line)] bg-[var(--studio-panel-solid)] pb-2 select-none" style={{ height: 286 + (textTrackCount - 1) * 48 }}>
                     {/* Timeline Head Bar */}
                     <div className="flex shrink-0 items-center justify-between px-5 py-2.5">
-                        <div className="text-xs font-semibold text-[var(--studio-ink)]">
-                            {translate("comicDrama.storyboardTrack")}<span className="ml-2 font-normal text-[var(--studio-muted)]">{translate("comicDrama.countShotsTotalDurationCounts_f9932c", { value0: timelineShots.length, value1: totalDuration.toFixed(1) })}</span>
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[var(--studio-ink)]">
+                            <span>{translate("comicDrama.storyboardTrack")}</span>
+                            <span className="font-normal text-[var(--studio-muted)]">
+                                {selectedEpisodeId !== "all"
+                                    ? `本集 ${filteredShots.length} 个镜头 · ${filteredDuration.toFixed(1)}s${filteredShots.length !== timelineShots.length ? ` · 全片 ${timelineShots.length} 镜` : ""}`
+                                    : translate("comicDrama.countShotsTotalDurationCounts_f9932c", { value0: timelineShots.length, value1: totalDuration.toFixed(1) })}
+                            </span>
+                            {selectedEpisodeFirstInterval && selectedEpisodeFirstInterval.startMs > 0 ? (
+                                <button
+                                    type="button"
+                                    onClick={() => focusEpisodeOnTimeline(selectedEpisodeId)}
+                                    className="cursor-pointer rounded border border-[var(--studio-line-strong)] bg-[var(--studio-surface-soft)] px-2 py-0.5 text-[11px]! font-medium leading-none text-[var(--studio-ink)]! transition-colors hover:border-[var(--studio-action)] hover:text-[var(--studio-action)]!"
+                                >
+                                    定位本集首镜
+                                </button>
+                            ) : null}
                         </div>
 
                         <div className="flex items-center gap-3 text-xs text-[var(--studio-muted)]">
