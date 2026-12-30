@@ -20,6 +20,9 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class AgentScopeAgentFactory {
 
+    /** 分镜 Agent 无状态流式旁路观测中间件。 */
+    private static final StoryboardStreamMiddleware STORYBOARD_STREAM_MIDDLEWARE = new StoryboardStreamMiddleware();
+
     /** Prompt模板服务 */
     private final SystemPromptTemplateService promptService;
     /** 主Agent思考事件中间件 */
@@ -94,7 +97,53 @@ public class AgentScopeAgentFactory {
      */
     public ReActAgent storyboardAgent(Model model) {
         return build("storyboard-agent", promptService.get(PromptTemplateType.AGENT_STORYBOARD), model,
-                "只能通过框架要求的结构化输出提交当前请求对应的分镜结果；除该机制外不得调用业务工具、不得解释或输出额外文本。", false);
+                "只能通过框架要求的结构化输出提交当前请求对应的分镜结果；除该机制外不得调用业务工具、不得解释或输出额外文本。",
+                false, STORYBOARD_STREAM_MIDDLEWARE);
+    }
+
+    /**
+     * 创建专职分镜拆分 Agent（剥离提示词合成章节以减少无关系统 Token 并消除规则冲突）。
+     *
+     * @param model Model 用户明确选择的文本模型
+     * @return ReActAgent 拆镜专用 Agent
+     */
+    public ReActAgent storyboardSplitAgent(Model model) {
+        String raw = promptService.get(PromptTemplateType.AGENT_STORYBOARD);
+        int composeIdx = raw.indexOf("\n合成提示词时：");
+        String splitPrompt = composeIdx > 0 ? raw.substring(0, composeIdx).trim() : raw;
+        return build("storyboard-split-agent", splitPrompt, model,
+                "只能通过框架要求的结构化输出提交拆镜结果；除该机制外不得调用业务工具、不得解释或输出额外文本。",
+                false, STORYBOARD_STREAM_MIDDLEWARE);
+    }
+
+    /**
+     * 创建专职最终视频提示词合成 Agent（仅保留提示词合成规则，补充批内短序号、邻镜衔接、画幅/时代及微调模式规范）。
+     *
+     * @param model Model 用户明确选择的文本模型
+     * @return ReActAgent 提示词合成专用 Agent
+     */
+    public ReActAgent storyboardPromptAgent(Model model) {
+        String raw = promptService.get(PromptTemplateType.AGENT_STORYBOARD);
+        int splitIdx = raw.indexOf("\n生成分镜时：");
+        int composeIdx = raw.indexOf("\n合成提示词时：");
+        String header = splitIdx > 0 ? raw.substring(0, splitIdx).trim() : "";
+        String composeSection = composeIdx >= 0 ? raw.substring(composeIdx + 1).trim() : raw;
+        String extra = """
+
+                补充执行约定：
+                - 输入 `shots[].id` 可能是批内短序号（如 `s1`、`s2`），返回 `prompts[].shotId` 时请原样回填对应短序号，绝不要编造 UUID。
+                - 若输入包含 `aspectRatio`（如 9:16 竖屏 / 16:9 横屏）或 `eraAtmosphere`（时代氛围），请在构图调度与环境光影中自然贯彻。
+                - 若输入包含 `actionDescription` 或 `composition`，请将其动作细节与构图意图融入时间轴，不可忽略。
+                - 若输入包含 `adjacentContext`（上一镜/下一镜摘要），请合理衔接人物站位、视线、动作起落点与光影基调，但不得将邻镜剧情搬入当前镜头。
+                - 若输入 `mode` 为 `refine` 且提供了 `existingPrompt`，请以 `existingPrompt` 为底稿，仅按 `instruction` 中的导演修改意见做定向微调，保留满意的其余段落与参考图引用。
+                - 若输入 `audioStrategy` 为 `silentWithLipSync`，表示项目已配置独立配音轨，请在 `【声音设计】` 中写明「无背景音乐，保留低环境音，无需生成人声」；仅画面内可见角色开口对白时保留自然口型表演，若为 OS/内心独白/旁白/画外音则明确人物闭口不张嘴、不做口型表演。
+                - 若输入 `retryHint` 非空，说明上一轮输出未通过校验，请严格按照该提示修正后再提交。
+                - 建议字数预算：≤10 秒镜头控制在 250~500 字，10~15 秒控制在 450~800 字，避免冗长堆砌稀释模型注意力。
+                """;
+        String prompt = (header.isEmpty() ? "" : header + "\n\n") + composeSection + extra;
+        return build("storyboard-prompt-agent", prompt, model,
+                "只能通过框架要求的结构化输出提交 prompts 结果；除该机制外不得调用业务工具、不得解释或输出额外文本。",
+                false, STORYBOARD_STREAM_MIDDLEWARE);
     }
 
     /**
@@ -104,9 +153,79 @@ public class AgentScopeAgentFactory {
      * @return ReActAgent 剧本创作Agent
      */
     public ReActAgent scriptAgent(Model model) {
-        return build("script-agent", promptService.get(PromptTemplateType.AGENT_SCRIPT), model,
+        return scriptAgentWithExtra(model, "script-agent", "");
+    }
+
+    /**
+     * 创建剧本架构师 Agent（概览、大纲、世界观、分集规划、全书策略与取舍）。
+     *
+     * @param model Model 文本模型
+     * @param craftPrompt String 角色工艺提示词
+     * @param skillPrompt String 可选技能提示词
+     * @return ReActAgent 架构师 Agent
+     */
+    public ReActAgent scriptArchitectAgent(Model model, String craftPrompt, String skillPrompt) {
+        return scriptAgentWithExtra(model, "script-architect-agent", mergePromptSections(craftPrompt, skillPrompt));
+    }
+
+    /**
+     * 创建剧本人物设计师 Agent（人物与关系）。
+     *
+     * @param model Model 文本模型
+     * @param craftPrompt String 角色工艺提示词
+     * @param skillPrompt String 可选技能提示词
+     * @return ReActAgent 人物设计师 Agent
+     */
+    public ReActAgent scriptCharacterAgent(Model model, String craftPrompt, String skillPrompt) {
+        return scriptAgentWithExtra(model, "script-character-agent", mergePromptSections(craftPrompt, skillPrompt));
+    }
+
+    /**
+     * 创建剧本主笔编剧 Agent（单集与逐集正文）。
+     *
+     * @param model Model 文本模型
+     * @param craftPrompt String 角色工艺提示词
+     * @param skillPrompt String 可选技能提示词
+     * @return ReActAgent 主笔编剧 Agent
+     */
+    public ReActAgent scriptWriterAgent(Model model, String craftPrompt, String skillPrompt) {
+        return scriptAgentWithExtra(model, "script-writer-agent", mergePromptSections(craftPrompt, skillPrompt));
+    }
+
+    /**
+     * 创建剧本局部精修 Agent（14 项优化动作专属技法）。
+     *
+     * @param model Model 文本模型
+     * @param actionGuide String 当前动作精修技法
+     * @param skillPrompt String 可选技能提示词
+     * @return ReActAgent 精修 Agent
+     */
+    public ReActAgent scriptRefinerAgent(Model model, String actionGuide, String skillPrompt) {
+        return scriptAgentWithExtra(model, "script-refiner-agent", mergePromptSections(actionGuide, skillPrompt));
+    }
+
+    /** 以可配置的 agent-script.md 为底座叠加角色工艺与技能提示词，兼容管理员自定义文件。 */
+    private ReActAgent scriptAgentWithExtra(Model model, String agentName, String extraPrompt) {
+        String base = promptService.get(PromptTemplateType.AGENT_SCRIPT);
+        String combined = (extraPrompt == null || extraPrompt.isBlank()) ? base : base + "\n\n" + extraPrompt.trim();
+        return build(agentName, combined, model,
                 "若当前请求提供 generate_response 工具，必须通过该工具提交剧本结构化结果，并将结果对象放入 response 参数。"
                         + "未提供该工具时，按请求指定的原生结构化输出模式提交。不得调用其他工具、输出解释或额外文本。", false);
+    }
+
+    /** 合并可选提示词段落，跳过空白段。 */
+    private String mergePromptSections(String primary, String secondary) {
+        StringBuilder builder = new StringBuilder();
+        if (primary != null && !primary.isBlank()) {
+            builder.append(primary.trim());
+        }
+        if (secondary != null && !secondary.isBlank()) {
+            if (!builder.isEmpty()) {
+                builder.append("\n\n");
+            }
+            builder.append(secondary.trim());
+        }
+        return builder.toString();
     }
 
     /**
@@ -155,7 +274,7 @@ public class AgentScopeAgentFactory {
                 - locationName：仅 scene 填写地点名称，其余留空；
                 - speaker：仅 dialogue 填写说话人姓名（不包含括号情绪或OS/VO标记），其余留空。
                 分类规则：
-                1. 带角色名的 OS / VO / 画外音 / 电话台词（如「林知夏（OS）：……」）必须标为 dialogue，speaker 填「林知夏」，以便下游配音保留说话人；
+                1. 带角色名的 OS / VO / 画外音 / 电话台词（如「林知夏（OS）：……」）必须标为 dialogue，speaker 填「林知夏」，以便下游配音保留说话人（入库时会自动从括号修饰提取 deliveryType 与 emotionCue）；
                 2. 没有具体说话人的「旁白：……」「画外音：……」标为 narration，speaker 留空；
                 3. 「【本集结束】」「[本集完]」「剧名：…」「集数：…」「本集标题：…」「出场人物：…」等边界/元信息行标为 meta；
                 4. 同一角色连续跨行的对白可合并为一个 dialogue 片段，但不要跨越场次或说话人；
@@ -177,8 +296,9 @@ public class AgentScopeAgentFactory {
                 核心规则：
                 1. 所有引用必须逐字使用输入给出的批内短序号（人物 c1..cN，地点 l1..lN，分集 ep1..epN），禁止编造或输出数据库 UUID；
                 2. 只提炼输入剧本中能核实的信息，不要凭空编造未出现的关键设定或情节；没有依据的字段留空字符串；
-                3. 不得修改或重写任何剧本文本；
-                4. 仅返回结构化结果，字段保持简明中文、可直接用于剧本工作台和漫剧下游。
+                3. characters[].gender 必须从 male（男）、female（女）、masculine（偏男性特征）、feminine（偏女性特征）、androgynous（中性）、none（无性别）中选择，依据称谓、代词与剧本线索推断，完全无法判断时填空字符串；
+                4. 不得修改或重写任何剧本文本；
+                5. 仅返回结构化结果，字段保持简明中文、可直接用于剧本工作台和漫剧下游。
                 """;
         return build("script-direct-import-enrich-agent", prompt, model,
                 "只能返回 ScriptDirectImportDtos.AiEnrichOutput 结构化结果，不得调用工具、不得解释或输出额外文本。", false);

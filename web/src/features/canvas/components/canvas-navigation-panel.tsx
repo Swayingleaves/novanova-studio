@@ -3,7 +3,7 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 import type { MenuProps } from "antd";
 import { Button, Dropdown, Empty, Input, Modal, Tag, Tooltip } from "antd";
@@ -36,7 +36,7 @@ type CanvasNavigationPanelProps = {
     onHide: () => void;
 };
 
-export function CanvasNavigationPanel(props: CanvasNavigationPanelProps) {
+export const CanvasNavigationPanel = memo(function CanvasNavigationPanel(props: CanvasNavigationPanelProps) {
     const translate = useTranslation();
     const theme = useCanvasTheme();
     const [nodeQuery, setNodeQuery] = useState<NavigationQueryState<CanvasNavigationNodeCategory>>({ searchOpen: false, keyword: "", category: "all" });
@@ -101,7 +101,7 @@ export function CanvasNavigationPanel(props: CanvasNavigationPanelProps) {
             </div>
         </aside>
     );
-}
+});
 
 function NavigationIconButton({ label, active = false, onClick, children }: { label: string; active?: boolean; onClick: () => void; children: ReactNode }) {
     const theme = useCanvasTheme();
@@ -231,7 +231,7 @@ function NodeList({ nodes, results, selectedNodeIds, onLocateNode, onClearQuery 
     );
 }
 
-function BackgroundBoardGroup({ board, members, collapsed, onToggle, selectedNodeIds, onLocateNode }: { board: CanvasBackgroundNode; members: CanvasNode[]; collapsed: boolean; onToggle: () => void; selectedNodeIds: Set<string>; onLocateNode: (nodeId: string) => void }) {
+const BackgroundBoardGroup = memo(function BackgroundBoardGroup({ board, members, collapsed, onToggle, selectedNodeIds, onLocateNode }: { board: CanvasBackgroundNode; members: CanvasNode[]; collapsed: boolean; onToggle: () => void; selectedNodeIds: Set<string>; onLocateNode: (nodeId: string) => void }) {
     const translate = useTranslation();
     const theme = useCanvasTheme();
     return (
@@ -262,9 +262,9 @@ function BackgroundBoardGroup({ board, members, collapsed, onToggle, selectedNod
             ) : null}
         </div>
     );
-}
+});
 
-function NodeRow({ node, selected, onLocateNode }: { node: CanvasNode; selected: boolean; onLocateNode: (nodeId: string) => void }) {
+const NodeRow = memo(function NodeRow({ node, selected, onLocateNode }: { node: CanvasNode; selected: boolean; onLocateNode: (nodeId: string) => void }) {
     const translate = useTranslation();
     const theme = useCanvasTheme();
     const batchCount = isImageNode(node) && node.grouping.isRoot ? node.grouping.childIds.length : 0;
@@ -273,7 +273,13 @@ function NodeRow({ node, selected, onLocateNode }: { node: CanvasNode; selected:
             type="button"
             aria-pressed={selected}
             className="flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left transition-colors motion-reduce:transition-none"
-            style={{ background: selected ? theme.toolbar.itemHover : "transparent", borderColor: selected ? theme.node.activeStroke : "transparent", color: theme.node.text }}
+            style={{
+                background: selected ? theme.toolbar.itemHover : "transparent",
+                borderColor: selected ? theme.node.activeStroke : "transparent",
+                color: theme.node.text,
+                contentVisibility: "auto",
+                containIntrinsicSize: "0 52px",
+            }}
             onMouseEnter={(event) => {
                 if (!selected) event.currentTarget.style.background = theme.toolbar.itemHover;
             }}
@@ -290,7 +296,7 @@ function NodeRow({ node, selected, onLocateNode }: { node: CanvasNode; selected:
             {batchCount > 0 ? <span className="shrink-0 text-[11px]" style={{ color: theme.node.muted }}>{batchCount} {translate("canvas.images_f56a04")}</span> : null}
         </button>
     );
-}
+});
 function PanelEmpty({ description }: { description: string }) {
     return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={description} className="py-12" />;
 }

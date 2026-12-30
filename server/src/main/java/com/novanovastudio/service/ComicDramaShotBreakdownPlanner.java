@@ -9,8 +9,12 @@ import com.novanovastudio.dto.ScriptDtos;
 import com.novanovastudio.dto.StoryboardDtos;
 import com.novanovastudio.repository.ComicDramaRepository;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -48,9 +52,15 @@ final class ComicDramaShotBreakdownPlanner {
                        StoryboardDtos.GenerateStoryboardRequest agentRequest) {
     }
 
-    /** 完整拆分计划，包含分片列表、草稿展示指令、来源分集与剧本修订号。 */
+    /** 完整拆分计划，包含分片列表、草稿展示指令、来源分集、剧本修订号与作用域内容指纹。 */
     record BreakdownPlan(List<SegmentPlan> segments, String summaryInstruction, String resolvedEpisodeId,
-                         String resolvedSceneId, String fullScriptExcerpt, long scriptRevision) {
+                         String resolvedSceneId, String fullScriptExcerpt, long scriptRevision,
+                         String scopeDigest) {
+        /** 兼容不包含 scopeDigest 的既有 6 参数构造调用。 */
+        BreakdownPlan(List<SegmentPlan> segments, String summaryInstruction, String resolvedEpisodeId,
+                      String resolvedSceneId, String fullScriptExcerpt, long scriptRevision) {
+            this(segments, summaryInstruction, resolvedEpisodeId, resolvedSceneId, fullScriptExcerpt, scriptRevision, "");
+        }
     }
 
     /** 单个待入库镜头的来源归属。 */
@@ -87,6 +97,10 @@ final class ComicDramaShotBreakdownPlanner {
         String resolvedEpisodeId = !requestedEpisodeId.isEmpty() ? requestedEpisodeId
                 : targetScenes.stream().map(ComicDramaRepository.SceneGenerationSource::episodeId)
                         .distinct().count() == 1 ? targetScenes.getFirst().episodeId() : "";
+        String scopeDigest = computeScopeDigest(
+                !requestedSceneId.isEmpty() ? "scene" : (!requestedEpisodeId.isEmpty() ? "episode" : "project"),
+                !requestedSceneId.isEmpty() ? requestedSceneId : resolvedEpisodeId,
+                targetScenes);
         String fullExcerpt = targetScenes.stream()
                 .map(ComicDramaShotBreakdownPlanner::formatSceneScript)
                 .collect(Collectors.joining("\n\n"));
@@ -98,9 +112,13 @@ final class ComicDramaShotBreakdownPlanner {
                     : estimateSceneShotCount(targetScenes.getFirst(), nonEmptyScenes, request.shotDuration());
             String singleSceneId = targetScenes.size() == 1 ? targetScenes.getFirst().sceneId() : requestedSceneId;
             String instruction = buildSegmentInstruction(targetShots, request);
+            String enhancedInput = targetScenes.stream()
+                    .map(ComicDramaShotBreakdownPlanner::formatEnhancedAgentScript)
+                    .collect(Collectors.joining("\n\n"));
             SegmentPlan segment = new SegmentPlan(resolvedEpisodeId, singleSceneId, fullExcerpt, targetShots,
-                    new StoryboardDtos.GenerateStoryboardRequest(fullExcerpt, instruction, visualStyle, request.model()));
-            return new BreakdownPlan(List.of(segment), instruction, resolvedEpisodeId, singleSceneId, fullExcerpt, scriptRevision);
+                    new StoryboardDtos.GenerateStoryboardRequest(enhancedInput, instruction, visualStyle, request.model()));
+            return new BreakdownPlan(List.of(segment), instruction, resolvedEpisodeId, singleSceneId, fullExcerpt,
+                    scriptRevision, scopeDigest);
         }
 
         // 多场次拆分：按分集目标时长或加权表演时长计算总镜头数，再按场次比重分配到各场并发生成。
@@ -112,15 +130,17 @@ final class ComicDramaShotBreakdownPlanner {
         for (int index = 0; index < targetScenes.size(); index++) {
             ComicDramaRepository.SceneGenerationSource scene = targetScenes.get(index);
             int sceneShots = allocated.get(index);
-            String sceneScript = formatSceneScript(scene);
+            String cleanExcerpt = formatSceneScript(scene);
+            String enhancedInput = formatEnhancedAgentScript(scene);
             String sceneInstruction = buildSegmentInstruction(sceneShots, request);
-            segments.add(new SegmentPlan(scene.episodeId(), scene.sceneId(), sceneScript, sceneShots,
-                    new StoryboardDtos.GenerateStoryboardRequest(sceneScript, sceneInstruction, scene.visualStyle(), request.model())));
+            segments.add(new SegmentPlan(scene.episodeId(), scene.sceneId(), cleanExcerpt, sceneShots,
+                    new StoryboardDtos.GenerateStoryboardRequest(enhancedInput, sceneInstruction, scene.visualStyle(), request.model())));
         }
         String summaryInstruction = "按 " + targetScenes.size() + " 个场次拆分共约 "
                 + allocated.stream().mapToInt(Integer::intValue).sum() + " 个镜头"
                 + buildCommonInstructionSuffix(request);
-        return new BreakdownPlan(segments, summaryInstruction, resolvedEpisodeId, requestedSceneId, fullExcerpt, scriptRevision);
+        return new BreakdownPlan(segments, summaryInstruction, resolvedEpisodeId, requestedSceneId, fullExcerpt,
+                scriptRevision, scopeDigest);
     }
 
     /**
@@ -472,6 +492,123 @@ final class ComicDramaShotBreakdownPlanner {
         }
         header.append("】\n").append(scene.bodyContent().trim());
         return header.toString();
+    }
+
+    /**
+     * 构建仅供分镜 Agent 消费的增强脚本输入（辅助设定头硬裁剪 ≤2500 字，绝不写入 {@code source_script_excerpt}）。
+     *
+     * @param scene 结构化场次源数据
+     * @return 带剧情与视觉参考头的完整拆镜输入
+     */
+    static String formatEnhancedAgentScript(ComicDramaRepository.SceneGenerationSource scene) {
+        StringBuilder ref = new StringBuilder();
+        if (StringUtils.hasText(scene.aspectRatio())) {
+            ref.append("画幅比例：").append(scene.aspectRatio().trim()).append('\n');
+        }
+        List<String> worldParts = new ArrayList<>();
+        if (StringUtils.hasText(scene.worldEra())) worldParts.add(clipText(scene.worldEra(), 80));
+        if (StringUtils.hasText(scene.worldRegion())) worldParts.add(clipText(scene.worldRegion(), 80));
+        if (StringUtils.hasText(scene.worldOverallTone())) worldParts.add(clipText(scene.worldOverallTone(), 120));
+        if (!worldParts.isEmpty()) {
+            ref.append("世界观基调：").append(clipText(String.join(" · ", worldParts), 300)).append('\n');
+        }
+        List<String> epParts = new ArrayList<>();
+        if (StringUtils.hasText(scene.openingHook())) epParts.add("开场钩子：" + clipText(scene.openingHook(), 100));
+        if (StringUtils.hasText(scene.climax())) epParts.add("高潮：" + clipText(scene.climax(), 100));
+        if (StringUtils.hasText(scene.endingHook())) epParts.add("集尾钩子：" + clipText(scene.endingHook(), 100));
+        if (!epParts.isEmpty()) {
+            ref.append("本集关键节拍：").append(clipText(String.join("；", epParts), 320)).append('\n');
+        }
+        if (StringUtils.hasText(scene.sceneGoal())) {
+            ref.append("本场意图：").append(clipText(scene.sceneGoal(), 200)).append('\n');
+        }
+        List<String> relationParts = new ArrayList<>();
+        if (StringUtils.hasText(scene.previousRelation())) {
+            relationParts.add("承接上场：" + clipText(scene.previousRelation(), 120));
+        }
+        if (StringUtils.hasText(scene.nextRelation())) {
+            relationParts.add("引出下场：" + clipText(scene.nextRelation(), 120));
+        }
+        if (!relationParts.isEmpty()) {
+            ref.append("场次衔接：").append(clipText(String.join("；", relationParts), 260)).append('\n');
+        }
+        if (StringUtils.hasText(scene.transitionDescription())) {
+            ref.append("转场提示：").append(clipText(scene.transitionDescription(), 120)).append('\n');
+        }
+        List<String> locParts = new ArrayList<>();
+        if (StringUtils.hasText(scene.locationWeather())) locParts.add("天气：" + clipText(scene.locationWeather(), 40));
+        if (StringUtils.hasText(scene.locationAtmosphere())) locParts.add("氛围：" + clipText(scene.locationAtmosphere(), 100));
+        if (StringUtils.hasText(scene.locationKeyObjects())) locParts.add("关键物件：" + clipText(scene.locationKeyObjects(), 80));
+        if (!locParts.isEmpty()) {
+            ref.append("场景视觉参考：").append(clipText(String.join("；", locParts), 240)).append('\n');
+        }
+        if (StringUtils.hasText(scene.characterBriefs())) {
+            ref.append("出场人物外观参考：").append(clipText(scene.characterBriefs(), 900)).append('\n');
+        }
+        String cleanScript = formatSceneScript(scene);
+        if (ref.isEmpty()) {
+            return cleanScript;
+        }
+        String headerRef = clipText(ref.toString().trim(), 2_500);
+        return "【剧情与视觉设定参考（仅供分镜规划，勿原样照抄为对白）】\n"
+                + headerRef + "\n\n【本场剧本正文】\n" + cleanScript;
+    }
+
+    /**
+     * 计算拆分作用域的内容指纹（SHA-256 前 32 位）：改本范围必变、改其他分集/无关人物不变。
+     *
+     * @param scopeType project / episode / scene
+     * @param scopeId 目标分集或场次 ID
+     * @param targetScenes 范围内的有序场次（须已填充出场人物 digestFragment）
+     * @return 32 位十六进制指纹
+     */
+    static String computeScopeDigest(String scopeType, String scopeId,
+                                     List<ComicDramaRepository.SceneGenerationSource> targetScenes) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("scope=").append(trimToEmpty(scopeType)).append('|').append(trimToEmpty(scopeId)).append('\n');
+        if (targetScenes != null) {
+            for (ComicDramaRepository.SceneGenerationSource sc : targetScenes) {
+                int effSec = effectiveEpisodeSeconds(sc);
+                sb.append("ep=").append(trimToEmpty(sc.episodeId()))
+                        .append('|').append(sc.episodeNumber())
+                        .append('|').append(effSec)
+                        .append('|').append(trimToEmpty(sc.openingHook()))
+                        .append('|').append(trimToEmpty(sc.climax()))
+                        .append('|').append(trimToEmpty(sc.endingHook())).append('\n');
+                sb.append("sc=").append(trimToEmpty(sc.sceneId()))
+                        .append('|').append(sc.sceneNumber())
+                        .append('|').append(trimToEmpty(sc.sceneTitle()))
+                        .append('|').append(trimToEmpty(sc.locationName()))
+                        .append('|').append(trimToEmpty(sc.interiorExterior()))
+                        .append('|').append(trimToEmpty(sc.timeDescription()))
+                        .append('|').append(trimToEmpty(sc.sceneGoal()))
+                        .append('|').append(trimToEmpty(sc.actionSummary()))
+                        .append('|').append(trimToEmpty(sc.transitionDescription()))
+                        .append('|').append(trimToEmpty(sc.previousRelation()))
+                        .append('|').append(trimToEmpty(sc.nextRelation()))
+                        .append('|').append(trimToEmpty(sc.locationAtmosphere()))
+                        .append('|').append(trimToEmpty(sc.locationWeather()))
+                        .append('|').append(trimToEmpty(sc.locationKeyObjects()))
+                        .append('|').append(trimToEmpty(sc.visualStyle()))
+                        .append('|').append(trimToEmpty(sc.aspectRatio()))
+                        .append('|').append(trimToEmpty(sc.worldEra()))
+                        .append('|').append(trimToEmpty(sc.worldRegion()))
+                        .append('|').append(trimToEmpty(sc.worldOverallTone())).append('\n');
+                sb.append("body=").append(trimToEmpty(sc.bodyContent())).append('\n');
+                sb.append("chars=").append(trimToEmpty(sc.scopeDigestFragment())).append('\n');
+            }
+        }
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(md.digest(sb.toString().getBytes(StandardCharsets.UTF_8))).substring(0, 32);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private static String clipText(String value, int maxChars) {
+        String trimmed = trimToEmpty(value);
+        return trimmed.length() <= maxChars ? trimmed : trimmed.substring(0, maxChars);
     }
 
     /**

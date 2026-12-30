@@ -170,6 +170,8 @@ export function useComicDramaErrorGuide() {
             details: [guide.hint],
             confirmLabel: guide.buttonText,
             cancelLabel: "稍后再说",
+            missingTarget: guide.target,
+            missingActionLabel: guide.buttonText,
             onConfirm: () => {
                 navigateToGuide(guide);
             },

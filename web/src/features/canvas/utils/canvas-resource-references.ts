@@ -31,7 +31,7 @@ export type CanvasResourceReference = {
     active: boolean;
 };
 
-type GraphIndex = {
+export type GraphIndex = {
     nodeById: Map<string, CanvasNode>;
     parentNodesById: Map<string, CanvasNode[]>;
     childNodesById: Map<string, CanvasNode[]>;
@@ -193,6 +193,10 @@ export function getGenerationResourceNodes(nodeId: string, nodes: CanvasNode[], 
     return resolveContextResourceNodes(nodeId, buildGraphIndex(nodes, connections), false, assets);
 }
 
+export function getGenerationResourceNodesFromIndex(nodeId: string, graph: GraphIndex, assets?: readonly Asset[]): CanvasNode[] {
+    return resolveContextResourceNodes(nodeId, graph, false, assets);
+}
+
 export function labelForKind(kind: CanvasResourceKind, index: number) {
     if (kind === "audio") return translate("canvas.audio_770332", { value0: index + 1 });
     if (kind === "image") return imageReferenceLabel(index);
@@ -325,7 +329,7 @@ function mapReferences(
     return references;
 }
 
-function buildGraphIndex(nodes: CanvasNode[], connections: CanvasConnection[]): GraphIndex {
+export function buildGraphIndex(nodes: CanvasNode[], connections: CanvasConnection[]): GraphIndex {
     const nodeById = new Map(nodes.map((node) => [node.id, node]));
     const parentNodesById = new Map<string, CanvasNode[]>();
     const childNodesById = new Map<string, CanvasNode[]>();

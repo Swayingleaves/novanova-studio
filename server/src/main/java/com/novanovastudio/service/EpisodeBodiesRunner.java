@@ -15,6 +15,8 @@ import com.novanovastudio.repository.WholeBookAdaptationRepository;
 import com.novanovastudio.security.CurrentUser;
 import com.novanovastudio.security.CurrentUserProvider;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -188,21 +190,46 @@ public class EpisodeBodiesRunner {
                                                 WholeBookAdaptationService.PHASE_PLANNING, "assignment")
                                         .collectList()
                                         .map(EpisodeBodiesPlanner::episodeFacts)
-                                        .flatMap(assignments -> Flux
-                                                .fromIterable(pending)
-                                                .flatMapDelayError(unit -> {
-                                                    if (batchFailed.get()) {
-                                                        return Mono.empty();
-                                                    }
-                                                    return prepareUnit(job, unit, factIndex, assignments, known,
-                                                                    jobAccumulator, billingReference)
-                                                            .doOnError(ignored -> batchFailed.set(true));
-                                                }, DEFAULT_CONCURRENCY, DEFAULT_CONCURRENCY)
-                                                .concatMap(prepared -> commitUnit(job, prepared, apply)
-                                                        .doOnError(ignored -> batchFailed.set(true))
-                                                        .then(Mono.defer(() -> jobRepository.progress(jobId,
-                                                                processed.incrementAndGet(), bodies.size()))))
-                                                .then(Mono.defer(() -> completeJob(job, bodies.size()))));
+                                        .flatMap(assignments -> {
+                                            // 黄金前 3 集决定漫剧留存，强制按集号升序串行执行并落库，确保 Ep2/Ep3 能读到前集终场正文；
+                                            // 第 4 集起维持并发吞吐。
+                                            List<WholeBookAdaptationRepository.Unit> sortedPending = new ArrayList<>(pending);
+                                            sortedPending.sort(Comparator.comparingInt(u -> u.input().getIntValue("episodeNumber", Integer.MAX_VALUE)));
+                                            List<WholeBookAdaptationRepository.Unit> headSerial = sortedPending.stream()
+                                                    .filter(u -> u.input().getIntValue("episodeNumber", Integer.MAX_VALUE) <= 3)
+                                                    .toList();
+                                            List<WholeBookAdaptationRepository.Unit> tailConcurrent = sortedPending.stream()
+                                                    .filter(u -> u.input().getIntValue("episodeNumber", Integer.MAX_VALUE) > 3)
+                                                    .toList();
+                                            Flux<Void> headFlux = Flux.fromIterable(headSerial)
+                                                    .concatMap(unit -> {
+                                                        if (batchFailed.get()) {
+                                                            return Mono.empty();
+                                                        }
+                                                        return prepareUnit(job, unit, factIndex, assignments, known,
+                                                                        jobAccumulator, billingReference)
+                                                                .doOnError(ignored -> batchFailed.set(true))
+                                                                .flatMap(prepared -> commitUnit(job, prepared, apply)
+                                                                        .doOnError(ignored -> batchFailed.set(true))
+                                                                        .then(Mono.defer(() -> jobRepository.progress(jobId,
+                                                                                processed.incrementAndGet(), bodies.size()))));
+                                                    });
+                                            Flux<Void> tailFlux = Flux.fromIterable(tailConcurrent)
+                                                    .flatMapDelayError(unit -> {
+                                                        if (batchFailed.get()) {
+                                                            return Mono.empty();
+                                                        }
+                                                        return prepareUnit(job, unit, factIndex, assignments, known,
+                                                                        jobAccumulator, billingReference)
+                                                                .doOnError(ignored -> batchFailed.set(true));
+                                                    }, DEFAULT_CONCURRENCY, DEFAULT_CONCURRENCY)
+                                                    .concatMap(prepared -> commitUnit(job, prepared, apply)
+                                                            .doOnError(ignored -> batchFailed.set(true))
+                                                            .then(Mono.defer(() -> jobRepository.progress(jobId,
+                                                                    processed.incrementAndGet(), bodies.size()))));
+                                            return headFlux.thenMany(tailFlux)
+                                                    .then(Mono.defer(() -> completeJob(job, bodies.size())));
+                                        });
                             });
                 });
     }
@@ -238,13 +265,48 @@ public class EpisodeBodiesRunner {
                             .flatMap(project -> scriptService.getSnapshotForUser(
                                     job.userId(), job.projectId(), project.revision()))
                             .flatMap(snapshot -> {
-                                JSONObject sourceSnapshot = scriptService.targetSnapshot(snapshot, "episode", episodeId);
-                                Map<String, Object> bodyInput = service.bodyInput(job, snapshot, episodeId,
-                                        service.factScope(assignments, known, episodeId), factIndex);
-                                return service.generateBodyData(job, episodeId, bodyInput,
-                                                unitAccumulator, billingReference)
-                                        .map(data -> new PreparedUnit(unit, episodeId, null, data,
-                                                sourceSnapshot, unitAccumulator));
+                                List<String> factIds = service.factScope(assignments, known, episodeId);
+                                com.novanovastudio.dto.ScriptDtos.EpisodeSummary[] adj =
+                                        EpisodeWritingContextBuilder.findAdjacentSummaries(
+                                                snapshot.project().episodes(), episodeId);
+                                com.novanovastudio.dto.ScriptDtos.EpisodeDetail previousDetail = adj[0] == null
+                                        ? null
+                                        : snapshot.episodeDetails().stream()
+                                                .filter(ep -> ep.episode().id().equals(adj[0].id()))
+                                                .findFirst().orElse(null);
+                                // 仅对本集前 12 条有依据事实拉取最多 3 条原著引文，控制查询耗时与上下文体量。
+                                List<String> evidenceTargetIds = factIds.stream().limit(12).toList();
+                                Mono<Map<String, List<com.novanovastudio.dto.StoryBibleDtos.Evidence>>> evidencesMono =
+                                        evidenceTargetIds.isEmpty()
+                                                ? Mono.just(Map.of())
+                                                : Flux.fromIterable(evidenceTargetIds)
+                                                        .concatMap(fid -> {
+                                                            StoryBibleRepository.Item item = factIndex.get(fid);
+                                                            String name = item == null ? "" : item.name();
+                                                            return storyBibleRepository.listEvidences(fid, 3)
+                                                                    .collectList()
+                                                                    .map(list -> Map.entry(name, list));
+                                                        })
+                                                        .collectList()
+                                                        .map(entries -> {
+                                                            Map<String, List<com.novanovastudio.dto.StoryBibleDtos.Evidence>> map = new LinkedHashMap<>();
+                                                            for (var entry : entries) {
+                                                                if (!entry.getKey().isEmpty() && !entry.getValue().isEmpty()) {
+                                                                    map.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>())
+                                                                            .addAll(entry.getValue());
+                                                                }
+                                                            }
+                                                            return map;
+                                                        });
+                                return evidencesMono.flatMap(evidences -> {
+                                    JSONObject sourceSnapshot = scriptService.targetSnapshot(snapshot, "episode", episodeId);
+                                    Map<String, Object> bodyInput = service.bodyInput(job, snapshot, episodeId,
+                                            factIds, factIndex, previousDetail, evidences);
+                                    return service.generateBodyData(job, episodeId, bodyInput,
+                                                    unitAccumulator, billingReference)
+                                            .map(data -> new PreparedUnit(unit, episodeId, null, data,
+                                                    sourceSnapshot, unitAccumulator));
+                                });
                             })
                             .doOnError(ignored -> unmarkRunningUnit(job.id(), unit.key()))
                             .doOnCancel(() -> unmarkRunningUnit(job.id(), unit.key()));

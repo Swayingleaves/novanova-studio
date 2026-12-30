@@ -24,10 +24,12 @@ import com.novanovastudio.service.PersistenceService;
 import com.novanovastudio.service.TimeoutSettingsService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.codec.multipart.FilePart;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -35,6 +37,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
@@ -529,19 +532,46 @@ public class PersistenceController {
     }
 
     /**
-     * 下载当前用户的媒体文件。
+     * 流式下载当前用户的媒体文件。
      *
      * @param request MediaInfoRequest 媒体存储键请求
-     * @return Mono<ResponseEntity<byte[]>> 带附件响应头的媒体二进制内容
+     * @return Mono<ResponseEntity<Flux<DataBuffer>>> 带附件响应头的流式媒体内容
      */
     @PostMapping("/media/downloadMedia")
-    public Mono<ResponseEntity<byte[]>> downloadMedia(@Valid @RequestBody PersistenceDtos.MediaInfoRequest request) {
-        return persistenceService.downloadMedia(request.storageKey())
-                .map(media -> ResponseEntity.ok()
-                        .contentType(MediaType.parseMediaType(media.mimeType()))
-                        .contentLength(media.data().length)
-                        .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + media.fileName() + "\"")
-                        .body(media.data()));
+    public Mono<ResponseEntity<Flux<DataBuffer>>> downloadMedia(@Valid @RequestBody PersistenceDtos.MediaInfoRequest request) {
+        return persistenceService.streamMedia(request.storageKey())
+                .map(media -> {
+                    try {
+                        ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
+                                .contentType(parseMediaTypeOrOctetStream(media.mimeType()))
+                                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + media.fileName() + "\"");
+                        if (media.contentLength() != null && media.contentLength() >= 0) {
+                            builder.contentLength(media.contentLength());
+                        }
+                        return builder.body(media.content());
+                    } catch (RuntimeException error) {
+                        media.closeIfUnconsumed().run();
+                        throw error;
+                    }
+                });
+    }
+
+    /**
+     * 解析响应媒体类型；值缺失、格式非法或包含通配符时回退为二进制流类型。
+     *
+     * @param mimeType String 原始媒体类型字符串
+     * @return MediaType 解析后的具体媒体类型
+     */
+    private MediaType parseMediaTypeOrOctetStream(String mimeType) {
+        if (!StringUtils.hasText(mimeType)) {
+            return MediaType.APPLICATION_OCTET_STREAM;
+        }
+        try {
+            MediaType parsed = MediaType.parseMediaType(mimeType.trim());
+            return parsed.isConcrete() ? parsed : MediaType.APPLICATION_OCTET_STREAM;
+        } catch (IllegalArgumentException ignored) {
+            return MediaType.APPLICATION_OCTET_STREAM;
+        }
     }
 
     /**

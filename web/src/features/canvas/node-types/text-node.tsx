@@ -11,6 +11,7 @@ import type { CanvasTextNode } from "../types";
 import { useNodeActions } from "./node-action-context";
 import { CanvasConnectionHandles, CanvasNodeTitle, NodeError, NodeHoverSurface, NodeLoading } from "./shared";
 import { useCanvasTheme } from "../components/canvas-theme-provider";
+import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
 
 type MarkdownComponents = NonNullable<ComponentProps<typeof ReactMarkdown>["components"]>;
 
@@ -179,10 +180,12 @@ export const TextNode = memo(function TextNode({ data, selected }: NodeProps<Nod
         }
     }, [editing]);
 
+    const textEditRequestVersion = useCanvasUiStore((state) => (state.textEditRequest?.nodeId === data.id ? state.textEditRequest.version : 0));
+
     useEffect(() => {
-        if (!actions.textEditRequestVersion || actions.textEditingNodeId !== data.id) return;
+        if (!textEditRequestVersion) return;
         setEditing(true);
-    }, [actions.textEditingNodeId, actions.textEditRequestVersion, data.id]);
+    }, [textEditRequestVersion]);
 
     // Click outside to stop editing
     useEffect(() => {

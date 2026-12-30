@@ -10,8 +10,6 @@ export type BatchImagePreview = {
 
 /** 画布节点操作回调集合，由 canvas-client-page 提供 */
 export type NodeActions = {
-    textEditingNodeId?: string | null;
-    textEditRequestVersion?: number;
     onInfo: (node: CanvasNode) => void;
     onTitleChange?: (nodeId: string, title: string) => void;
     onEditText: (node: CanvasNode) => void;
@@ -44,15 +42,10 @@ export type NodeActions = {
     onStoryboardVisualStyleChange?: (nodeId: string, visualStyle: string) => void;
     onStoryboardModelChange?: (nodeId: string, model: string) => void;
     onGenerateStoryboard?: (node: CanvasStoryboardNode) => void;
-    videoNodesById?: Map<string, CanvasVideoNode>;
     onVideoCompositionInputOrderChange?: (nodeId: string, inputVideoNodeIds: string[]) => void;
     onComposeVideo?: (node: CanvasVideoCompositionNode) => void;
     onMissingTextModelConfig?: () => void;
     onToggleBatch?: (nodeId: string) => void;
-    batchOpeningRootIds?: Set<string>;
-    batchCollapsingRootIds?: Set<string>;
-    batchImagePreviewsByRootId?: Map<string, BatchImagePreview[]>;
-    batchCardStackTransformsByNodeId?: Map<string, string>;
     onToggleFreeResize: (node: CanvasNode) => void;
     onDelete: (node: CanvasNode) => void;
     onKeepToolbar?: (nodeId: string) => void;
@@ -61,7 +54,6 @@ export type NodeActions = {
     onResize?: (nodeId: string, width: number, height: number, position?: CanvasPoint) => void;
     onBackgroundTitleChange?: (node: CanvasBackgroundNode, title: string) => void;
     onBackgroundColorChange?: (node: CanvasBackgroundNode, color: string) => void;
-    selectedBackgroundLabel?: CanvasBackgroundLabelSelection | null;
     onSelectBackgroundLabel?: (selection: CanvasBackgroundLabelSelection | null) => void;
     onBackgroundLabelsChange?: (nodeId: string, labels: CanvasBackgroundLabel[]) => void;
 };

@@ -101,6 +101,48 @@ class AgentScopeAgentFactoryTest {
         }
     }
 
+    /** 验证提示词合成 Agent 包含 OS 闭口约定，且与拆镜 Agent 正确隔离。 */
+    @Test
+    void shouldIsolateStoryboardSplitAndPromptAgentsWithOffscreenLipSyncRule() {
+        String template = """
+                通用头部规则
+
+                生成分镜时：
+                拆镜专属规则
+
+                合成提示词时：
+                提示词专属规则
+                """;
+        SystemPromptTemplateService promptService = mock(SystemPromptTemplateService.class);
+        when(promptService.get(PromptTemplateType.AGENT_STORYBOARD)).thenReturn(template);
+        AgentScopeAgentFactory factory = new AgentScopeAgentFactory(promptService, null, null);
+        Model model = mock(Model.class);
+        when(model.getModelName()).thenReturn("test-model");
+
+        try (ReActAgent splitAgent = factory.storyboardSplitAgent(model);
+             ReActAgent promptAgent = factory.storyboardPromptAgent(model)) {
+            Assertions.assertTrue(splitAgent.getSysPrompt().contains("拆镜专属规则"));
+            Assertions.assertFalse(splitAgent.getSysPrompt().contains("提示词专属规则"));
+            Assertions.assertTrue(promptAgent.getSysPrompt().contains("提示词专属规则"));
+            Assertions.assertFalse(promptAgent.getSysPrompt().contains("拆镜专属规则"));
+            Assertions.assertTrue(promptAgent.getSysPrompt().contains("若为 OS/内心独白/旁白/画外音则明确人物闭口不张嘴、不做口型表演"));
+        }
+
+        // 同时验证真实系统提示词模板文件未破坏两个切分标题
+        java.nio.file.Path templatePath = java.nio.file.Path.of("config/prompts/agent-storyboard.md");
+        if (!java.nio.file.Files.exists(templatePath)) {
+            templatePath = java.nio.file.Path.of("server/config/prompts/agent-storyboard.md");
+        }
+        Assertions.assertTrue(java.nio.file.Files.exists(templatePath), "未找到 agent-storyboard.md");
+        try {
+            String realTemplate = java.nio.file.Files.readString(templatePath, java.nio.charset.StandardCharsets.UTF_8);
+            Assertions.assertTrue(realTemplate.contains("\n生成分镜时："));
+            Assertions.assertTrue(realTemplate.contains("\n合成提示词时："));
+        } catch (java.io.IOException exception) {
+            Assertions.fail("读取 agent-storyboard.md 失败: " + exception.getMessage());
+        }
+    }
+
     /**
      * 读取AgentScope Agent已注册的中间件。
      *

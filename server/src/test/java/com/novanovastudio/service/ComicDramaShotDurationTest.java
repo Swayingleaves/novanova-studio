@@ -20,10 +20,12 @@ class ComicDramaShotDurationTest {
         assertEquals("每个镜头时长控制在 5 秒左右，只使用 4、5 或 6 秒，并以 5 秒为主",
                 ComicDramaService.shotDurationInstruction("short"));
         assertEquals("每个镜头时长控制在 5 到 8 秒", ComicDramaService.shotDurationInstruction("medium"));
-        assertEquals("每个镜头时长控制在 10 到 15 秒，不要短于 10 秒，也不要超过 15 秒",
+        assertEquals("每个镜头时长控制在 10 到 15 秒，不要短于 10 秒，也不要超过 15 秒；此类长片段应包含 2 到 4 个切镜或运镜节拍，shotSize 优先填写「多景别」，cameraMovement 填写多段调度走向（如：全景缓推至中景 → 硬切特写 → 切回近景）",
                 ComicDramaService.shotDurationInstruction("long"));
-        assertEquals("每个镜头时长固定为 30 秒，所有镜头的 durationSeconds 统一填写 30",
+        assertEquals("每个镜头时长固定为 30 秒，所有镜头的 durationSeconds 统一填写 30；此类超长片段应包含 4 到 7 个连续切镜节拍，shotSize 优先填写「多景别」，cameraMovement 填写整段多镜头调度走向",
                 ComicDramaService.shotDurationInstruction("extraLong"));
+        assertEquals("每个镜头时长固定为 45 秒，所有镜头的 durationSeconds 统一填写 45；此类超长片段应包含 7 到 10 个连续切镜节拍，shotSize 优先填写「多景别」，cameraMovement 填写整段多镜头调度走向",
+                ComicDramaService.shotDurationInstruction("ultraLong"));
         assertThrows(BusinessException.class, () -> ComicDramaService.shotDurationInstruction("tiny"));
     }
 
@@ -41,6 +43,9 @@ class ComicDramaShotDurationTest {
         assertEquals(30, ComicDramaService.alignShotDuration("extraLong", 12));
         assertEquals(30, ComicDramaService.alignShotDuration("extraLong", 30));
         assertEquals(30, ComicDramaService.alignShotDuration("extraLong", 45));
+        assertEquals(45, ComicDramaService.alignShotDuration("ultraLong", 12));
+        assertEquals(45, ComicDramaService.alignShotDuration("ultraLong", 45));
+        assertEquals(45, ComicDramaService.alignShotDuration("ultraLong", 60));
         assertThrows(BusinessException.class, () -> ComicDramaService.alignShotDuration("tiny", 5));
     }
 
@@ -53,8 +58,9 @@ class ComicDramaShotDurationTest {
         int mediumCount = ComicDramaService.estimateShotCount("medium", script);
         int longCount = ComicDramaService.estimateShotCount("long", script);
         int extraLongCount = ComicDramaService.estimateShotCount("extraLong", script);
+        int ultraLongCount = ComicDramaService.estimateShotCount("ultraLong", script);
 
-        assertTrue(shortCount > mediumCount && mediumCount > longCount && longCount > extraLongCount);
+        assertTrue(shortCount > mediumCount && mediumCount > longCount && longCount > extraLongCount && extraLongCount >= ultraLongCount);
         assertEquals("请拆分为约8个镜头", ComicDramaService.shotPlanInstruction(8, "long", script));
         assertTrue(ComicDramaService.shotPlanInstruction(null, "long", script).contains("约" + longCount + "个镜头"));
         assertEquals(1, ComicDramaService.estimateShotCount("long", "……"));

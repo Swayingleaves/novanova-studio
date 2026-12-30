@@ -107,10 +107,12 @@ export function EpisodeBodiesPanel({ onJobChange }: { onJobChange?: (job: Episod
         const selectedModel = useScriptStore.getState().assistantModel || config.textModel;
         if (!ensureModelConfiguration("text", selectedModel)) return;
         if (!episodeIds.length) return message.warning(translate("script.selectAtLeastOneEpisodeToGenerate"));
-        if (!["saved", "idle"].includes(saveStatus)) return message.warning(translate("script.saveYourScriptChangesBeforeGenerating"));
+        const savedOk = await useScriptStore.getState().ensureSaved();
+        if (!savedOk) return message.warning(useScriptStore.getState().saveError || translate("script.saveYourScriptChangesBeforeGenerating"));
+        const latestProject = useScriptStore.getState().project || project;
         setJobBusy(true);
         try {
-            const quote = await quoteEpisodeBodies({ projectId, expectedRevision: project.revision, model: selectedModel, mode, episodeIds });
+            const quote = await quoteEpisodeBodies({ projectId, expectedRevision: latestProject.revision, model: selectedModel, mode, episodeIds });
             const rateText = formatTextBillingRate(
                 quote.billingConfiguration ?? resolveModelTextBillingConfiguration(config.modelCosts, selectedModel),
             );

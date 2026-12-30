@@ -193,6 +193,9 @@ public final class WholeBookAdaptationPlanner {
                 "storyTimeStatus", fact.storyTimeStatus());
     }
 
+    /** 逐集规划里 assignments 序列化总字符硬上限，避免长幕撑爆 120K 上下文。 */
+    public static final int ASSIGNMENT_VIEW_CHAR_LIMIT = 60_000;
+
     /**
      * 把已落库的事件分配翻译成逐集规划可直接引用的分集序号视图。
      * <p>
@@ -204,22 +207,133 @@ public final class WholeBookAdaptationPlanner {
      * @return List&lt;JSONObject&gt; 分集标识为批内序号的分配视图
      */
     public static List<JSONObject> modelAssignments(List<JSONObject> assignments, List<Slot> arcSlots) {
-        Map<String, String> ordinals = new HashMap<>();
+        return modelAssignments(assignments, arcSlots, Map.of());
+    }
+
+    /**
+     * 将已解包的事件取舍结果翻译为批内短序号（{@code e1..eN}/{@code ep1..epN}）并关联事实语义。
+     * <p>
+     * 为严格控制 120K 总上下文预算：{@code omit} 事件仅保留极简字段；{@code retain/merge} 事件按总数动态裁剪
+     * 摘要长度，并在整个数组达到 {@link #ASSIGNMENT_VIEW_CHAR_LIMIT} 上限时继续收紧或截断摘要。
+     *
+     * @param assignments 本阶段已展开的事件分配列表
+     * @param arcSlots 本阶段固定分集，顺序即 {@code ep1..epN} 序号顺序
+     * @param facts 故事事实索引（真实 ID → 事实记录）
+     * @return 紧凑且带事件语义的分配视图
+     */
+    public static List<JSONObject> modelAssignments(List<JSONObject> assignments,
+                                                    List<Slot> arcSlots,
+                                                    Map<String, StoryBibleRepository.Item> facts) {
+        Map<String, String> episodeOrdinals = new HashMap<>();
         for (int index = 0; index < arcSlots.size(); index++) {
-            ordinals.put(arcSlots.get(index).id(), EPISODE_PREFIX + (index + 1));
+            episodeOrdinals.put(arcSlots.get(index).id(), EPISODE_PREFIX + (index + 1));
         }
-        List<JSONObject> views = new ArrayList<>();
-        for (JSONObject assignment : assignments) {
+        // 兼容未解包的外层 Assignment 对象（{"events":[...]}）
+        List<JSONObject> flattened = new ArrayList<>();
+        for (JSONObject raw : assignments) {
+            if (raw == null) {
+                continue;
+            }
+            if (raw.containsKey("events") && raw.get("events") instanceof List<?> rawList) {
+                for (Object elem : rawList) {
+                    if (elem instanceof JSONObject item) {
+                        flattened.add(item);
+                    } else if (elem != null) {
+                        flattened.add(JSON.parseObject(JSON.toJSONString(elem)));
+                    }
+                }
+            } else if (raw.containsKey("factId") || raw.containsKey("treatment")) {
+                flattened.add(raw);
+            }
+        }
+        long activeCount = flattened.stream()
+                .filter(item -> !"omit".equals(item.getString("treatment")))
+                .count();
+        int summaryLimit = activeCount <= 100 ? 160 : (activeCount <= 250 ? 90 : 50);
+
+        List<JSONObject> views = new ArrayList<>(flattened.size());
+        int eventSeq = 0;
+        for (JSONObject assignment : flattened) {
+            eventSeq++;
+            String realFactId = assignment.getString("factId");
+            String treatment = assignment.getString("treatment");
+            String reason = assignment.getString("reason");
+            StoryBibleRepository.Item fact = (facts != null && text(realFactId)) ? facts.get(realFactId) : null;
+
             JSONObject view = new JSONObject();
-            for (String field : List.of("factId", "treatment", "reason")) {
-                if (assignment.containsKey(field)) view.put(field, assignment.getString(field));
+            view.put("factId", EVENT_PREFIX + eventSeq);
+            if (text(treatment)) {
+                view.put("treatment", treatment);
+            }
+            if ("omit".equals(treatment)) {
+                if (fact != null && text(fact.name())) {
+                    view.put("name", clip(fact.name(), 30));
+                }
+                if (text(reason)) {
+                    view.put("reason", clip(reason, 60));
+                }
+                views.add(view);
+                continue;
+            }
+            if (fact != null) {
+                if (text(fact.name())) {
+                    view.put("name", clip(fact.name(), 60));
+                }
+                if (text(fact.summary())) {
+                    view.put("summary", clip(fact.summary(), summaryLimit));
+                }
+                JSONObject attributes = fact.attributes();
+                if (attributes != null) {
+                    if (attributes.get("participants") != null) {
+                        view.put("participants", attributes.get("participants"));
+                    }
+                    String location = attributes.getString("location");
+                    if (text(location)) {
+                        view.put("location", clip(location, 40));
+                    }
+                }
+                if (text(fact.storyTime())) {
+                    view.put("storyTime", clip(fact.storyTime(), 40));
+                }
+            }
+            if (text(reason)) {
+                view.put("reason", clip(reason, 80));
             }
             String episodeId = assignment.getString("episodeId");
-            // 阶段级保留没有分集标识，此时不输出该字段，与"省略留空"语义一致。
-            if (text(episodeId)) view.put("episodeId", ordinals.getOrDefault(episodeId, episodeId));
+            if (text(episodeId)) {
+                view.put("episodeId", episodeOrdinals.getOrDefault(episodeId, episodeId));
+            }
             views.add(view);
         }
+
+        // 容量硬封顶：先压缩所有条目的 summary，再移除非核心字段，确保绝不撞破 120K 上限。
+        int serializedLen = JSON.toJSONString(views).length();
+        if (serializedLen > ASSIGNMENT_VIEW_CHAR_LIMIT) {
+            for (JSONObject view : views) {
+                String summary = view.getString("summary");
+                if (text(summary) && summary.length() > 30) {
+                    view.put("summary", clip(summary, 30));
+                }
+                view.remove("reason");
+            }
+            serializedLen = JSON.toJSONString(views).length();
+        }
+        if (serializedLen > ASSIGNMENT_VIEW_CHAR_LIMIT) {
+            for (JSONObject view : views) {
+                view.remove("summary");
+                view.remove("participants");
+                view.remove("storyTime");
+            }
+        }
         return views;
+    }
+
+    private static String clip(String value, int maxChars) {
+        if (value == null) {
+            return "";
+        }
+        String trimmed = value.trim();
+        return trimmed.length() <= maxChars ? trimmed : trimmed.substring(0, maxChars);
     }
 
     /**
@@ -327,7 +441,7 @@ public final class WholeBookAdaptationPlanner {
             Slot target = arcSlots.get(slot);
             episodes.add(new ScriptDtos.EpisodeSummary(target.id(), target.episodeNumber(), episode.title(),
                     episode.summary(), episode.keyEvents(), episode.mainConflict(), episode.climax(),
-                    episode.endingHook(), duration, episode.completionStatus(), target.sortOrder()));
+                    episode.endingHook(), episode.openingHook(), duration, episode.completionStatus(), target.sortOrder()));
         }
         return List.copyOf(episodes);
     }

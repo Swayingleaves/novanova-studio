@@ -15,6 +15,9 @@ const readinessMessageKeys: Record<string, { title: TranslationKey; description:
 /** 两个工作台共享同一组生产检查的展示翻译。 */
 export function readinessItemText(item: ReadinessItem, translate = translateMessage) {
     const keys = readinessMessageKeys[item.key];
+    if (!keys) {
+        return { title: item.title, description: item.description };
+    }
     return {
         title: translate(keys.title),
         description: translate(item.key === "pendingAiDrafts" && item.status === "ready" ? "script.readinessNoPendingAiDrafts" : keys.description),

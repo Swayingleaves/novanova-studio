@@ -5,6 +5,7 @@ import com.novanovastudio.common.ApiResponse;
 import com.novanovastudio.dto.ComicDramaDtos;
 import com.novanovastudio.dto.VideoCompositionDtos;
 import com.novanovastudio.service.ComicDramaAgentService;
+import com.novanovastudio.service.ComicDramaOperationService;
 import com.novanovastudio.service.ComicDramaPipelineService;
 import com.novanovastudio.service.ComicDramaService;
 import com.novanovastudio.service.VideoCompositionTaskService;
@@ -52,6 +53,9 @@ public class ComicDramaController {
 
     /** 漫剧制片助手Agent服务。 */
     private final ComicDramaAgentService agentService;
+
+    /** 漫剧异步耗时操作服务。 */
+    private final ComicDramaOperationService operationService;
 
     /** 漫剧单集一键出集流水线服务。 */
     private final ComicDramaPipelineService pipelineService;
@@ -155,6 +159,13 @@ public class ComicDramaController {
         return execute("初始化漫剧项目", httpRequest, request, service.initializeProject(request));
     }
 
+    /** 幂等从共享剧本补齐尚未承接的人物与场景基础视觉资产。 */
+    @PostMapping("/syncAssetsFromScript")
+    public Mono<ApiResponse<ComicDramaDtos.Workspace>> syncAssetsFromScript(
+            @Valid @RequestBody ComicDramaDtos.ProjectIdRequest request, ServerHttpRequest httpRequest) {
+        return execute("从剧本同步基础资产", httpRequest, request, service.syncAssetsFromScript(request.projectId()));
+    }
+
     /** 更新项目生产设置。 */
     @PostMapping("/updateSettings")
     public Mono<ApiResponse<ComicDramaDtos.MutationResult>> updateSettings(
@@ -209,6 +220,27 @@ public class ComicDramaController {
     public Mono<ApiResponse<ComicDramaDtos.ShotDraft>> generateShotDraft(
             @Valid @RequestBody ComicDramaDtos.GenerateShotDraftRequest request, ServerHttpRequest httpRequest) {
         return execute("生成漫剧镜头草稿", httpRequest, request, service.generateShotDraft(request));
+    }
+
+    /** 异步启动 AI 拆镜头并实时推送逐场进度。 */
+    @PostMapping("/generateShotDraftAsync")
+    public Mono<ApiResponse<ComicDramaDtos.AsyncOperationStartResponse>> generateShotDraftAsync(
+            @Valid @RequestBody ComicDramaDtos.GenerateShotDraftRequest request, ServerHttpRequest httpRequest) {
+        return execute("异步生成漫剧镜头草稿", httpRequest, request, operationService.startGenerateShotDraft(request));
+    }
+
+    /** 异步启动批量或单镜最终提示词合成并实时推送逐镜进度。 */
+    @PostMapping("/composePromptsAsync")
+    public Mono<ApiResponse<ComicDramaDtos.AsyncOperationStartResponse>> composePromptsAsync(
+            @Valid @RequestBody ComicDramaDtos.ComposePromptsRequest request, ServerHttpRequest httpRequest) {
+        return execute("异步合成漫剧提示词", httpRequest, request, operationService.startComposePrompts(request));
+    }
+
+    /** 取消正在运行的漫剧异步操作。 */
+    @PostMapping("/operation/cancel")
+    public Mono<ApiResponse<Boolean>> cancelOperation(
+            @Valid @RequestBody ComicDramaDtos.CancelOperationRequest request, ServerHttpRequest httpRequest) {
+        return execute("取消漫剧异步操作", httpRequest, request, operationService.cancelOperation(request));
     }
 
     /** 确认镜头草稿并覆盖替换对应范围的正式镜头。 */
@@ -486,6 +518,13 @@ public class ComicDramaController {
     public Mono<ApiResponse<Void>> cancelAgentChat(
             @Valid @RequestBody ComicDramaDtos.CancelAgentChatRequest request, ServerHttpRequest httpRequest) {
         return execute("取消漫剧制片助手对话", httpRequest, request, agentService.cancelChat(request));
+    }
+
+    /** 向漫剧制片助手会话追加一条前端产生的对话记录（如确认卡片、缺项引导、任务结果）。 */
+    @PostMapping("/agent/appendMessage")
+    public Mono<ApiResponse<Void>> appendAgentMessage(
+            @Valid @RequestBody ComicDramaDtos.AppendAgentMessageRequest request, ServerHttpRequest httpRequest) {
+        return execute("追加漫剧制片助手对话记录", httpRequest, request, agentService.appendMessage(request));
     }
 
     /** 重置当前项目的制片助手会话。 */

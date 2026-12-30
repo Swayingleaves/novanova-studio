@@ -1,5 +1,5 @@
 import type { CanvasConnection, CanvasNode, CanvasPoint } from "../types.ts";
-import { isImageNode, isVideoNode } from "./canvas-node.ts";
+import { isAudioNode, isImageNode, isVideoNode } from "./canvas-node.ts";
 import { createCanvasConnection } from "./canvas-page-node.ts";
 
 export type BatchNodesToVideoPlan = {
@@ -21,8 +21,13 @@ export type BatchNodesToVideoPlanInput = {
     createConnectionId: () => string;
 };
 
+/** 判断节点是否可作为多选批量引用/连线的来源节点（图片、视频、音频）。 */
+export function isBatchConnectionSourceNode(node: CanvasNode): boolean {
+    return isImageNode(node) || isVideoNode(node) || isAudioNode(node);
+}
+
 /**
- * 规划把选区中的图片/视频节点连接到视频节点的结果。
+ * 规划把选区中的图片/视频/音频节点连接到视频节点的结果。
  *
  * @param input 来源节点集合、目标视频节点和当前画布数据
  * @return 批量连线计划；返回 null 表示不满足批量条件
@@ -37,7 +42,7 @@ export function planBatchNodesToVideoConnections(input: BatchNodesToVideoPlanInp
     const sourceNodes = nodes
         .filter((node) => node.id !== targetNodeId
             && sourceIdSet.has(node.id)
-            && (isImageNode(node) || isVideoNode(node))
+            && isBatchConnectionSourceNode(node)
             && !hiddenNodeIds?.has(node.id))
         .sort(compareCanvasNodes);
     if (sourceNodes.length < 2) return null;

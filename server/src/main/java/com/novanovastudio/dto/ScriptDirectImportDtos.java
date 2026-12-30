@@ -20,6 +20,8 @@ public final class ScriptDirectImportDtos {
             String id,
             /** 人物名称。 */
             String name,
+            /** 性别/视觉性别特征。 */
+            String gender,
             /** 身份标签。 */
             String identity,
             /** 年龄描述。 */
@@ -35,7 +37,22 @@ public final class ScriptDirectImportDtos {
             /** 背景故事或原稿小传。 */
             String backgroundStory,
             /** 语言风格。 */
-            String speechStyle) { }
+            String speechStyle) {
+        /** 规范构造器并归一化性别。 */
+        @com.alibaba.fastjson2.annotation.JSONCreator
+        public CharacterDraft {
+            gender = ScriptDtos.Character.normalizeGender(gender);
+        }
+
+        /** 兼容不包含 gender 的既有 10 参数构造调用。 */
+        public CharacterDraft(
+                String id, String name, String identity, String age, String occupation,
+                String roleType, String personality, String appearanceDescription,
+                String backgroundStory, String speechStyle) {
+            this(id, name, "", identity, age, occupation, roleType, personality,
+                    appearanceDescription, backgroundStory, speechStyle);
+        }
+    }
 
     /** 预览中的地点条目。 */
     public record LocationDraft(
@@ -222,6 +239,8 @@ public final class ScriptDirectImportDtos {
     public record EnrichedCharacter(
             /** 批内短序号（c1、c2...）。 */
             String ref,
+            /** 性别/视觉性别特征（male/female/masculine/feminine/androgynous/none 或空串）。 */
+            String gender,
             /** 身份。 */
             String identity,
             /** 年龄。 */
@@ -237,7 +256,21 @@ public final class ScriptDirectImportDtos {
             /** 背景故事。 */
             String backgroundStory,
             /** 语言风格。 */
-            String speechStyle) { }
+            String speechStyle) {
+        /** 规范构造器并归一化性别。 */
+        @com.alibaba.fastjson2.annotation.JSONCreator
+        public EnrichedCharacter {
+            gender = ScriptDtos.Character.normalizeGender(gender);
+        }
+
+        /** 兼容不包含 gender 的既有 9 参数构造调用。 */
+        public EnrichedCharacter(
+                String ref, String identity, String age, String occupation, String roleType,
+                String personality, String appearanceDescription, String backgroundStory, String speechStyle) {
+            this(ref, "", identity, age, occupation, roleType, personality,
+                    appearanceDescription, backgroundStory, speechStyle);
+        }
+    }
 
     /** AI 补全设定返回的单个地点补全。 */
     public record EnrichedLocation(

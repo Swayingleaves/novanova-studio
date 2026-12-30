@@ -465,16 +465,19 @@ public class ScriptChatAgentService {
             }
             JSONObject obj = new JSONObject();
             obj.put("name", name);
+            obj.put("gender", ScriptDtos.Character.normalizeGender(ch.gender()));
             obj.put("roleType", clipRaw(ch.roleType(), 80));
             obj.put("identity", clipRaw(ch.identity(), 4000));
             obj.put("age", clipRaw(ch.age(), 40));
             obj.put("occupation", clipRaw(ch.occupation(), 120));
             obj.put("personality", clipRaw(ch.personality(), 8000));
+            obj.put("valuesDescription", clipRaw(ch.valuesDescription(), 8000));
             obj.put("goal", clipRaw(ch.goal(), 8000));
             obj.put("desire", clipRaw(ch.desire(), 8000));
             obj.put("fear", clipRaw(ch.fear(), 8000));
             obj.put("motivation", clipRaw(ch.motivation(), 8000));
             obj.put("appearanceDescription", clipRaw(ch.appearanceDescription(), 12000));
+            obj.put("habits", clipRaw(ch.habits(), 8000));
             obj.put("speechStyle", clipRaw(ch.speechStyle(), 8000));
             obj.put("backgroundStory", clipRaw(ch.backgroundStory(), 16000));
             obj.put("characterArc", clipRaw(ch.characterArc(), 16000));
@@ -771,6 +774,9 @@ public class ScriptChatAgentService {
                 item.put("name", safe(ch.name()));
                 item.put("roleType", safe(ch.roleType()));
                 item.put("identity", clip(ch.identity(), 160));
+                item.put("personality", clip(ch.personality(), 160));
+                item.put("speechStyle", clip(ch.speechStyle(), 160));
+                item.put("habits", clip(ch.habits(), 120));
                 item.put("goal", clip(ch.goal(), 160));
                 charArr.add(item);
             }
@@ -852,10 +858,10 @@ public class ScriptChatAgentService {
         return root;
     }
 
-    /** 拼接单个场次的简短正文摘要供模型理解上下文。 */
+    /** 拼接单个场次带块类型标签的正文内容供模型理解上下文。 */
     private String buildSceneExcerpt(ScriptDtos.Scene scene) {
         if (scene.blocks() == null || scene.blocks().isEmpty()) {
-            return clip(scene.actionSummary(), 260);
+            return clip(scene.actionSummary(), 320);
         }
         StringBuilder sb = new StringBuilder();
         for (ScriptDtos.ScriptBlock block : scene.blocks()) {
@@ -863,14 +869,25 @@ public class ScriptChatAgentService {
                 continue;
             }
             if (!sb.isEmpty()) {
-                sb.append(" / ");
+                sb.append('\n');
             }
-            sb.append(block.content().trim());
-            if (sb.length() >= 320) {
+            String prefix = switch (safe(block.blockType())) {
+                case "dialogue" -> {
+                    String delivery = ScriptDtos.ScriptBlock.normalizeDeliveryType(block.deliveryType());
+                    String tag = "normal".equals(delivery) ? "" : "/" + delivery.toUpperCase(java.util.Locale.ROOT);
+                    String cue = StringUtils.hasText(block.emotionCue()) ? "/" + block.emotionCue().trim() : "";
+                    yield "[对白" + tag + cue + "] ";
+                }
+                case "narration" -> "[旁白] ";
+                case "transition" -> "[转场] ";
+                default -> "[动作] ";
+            };
+            sb.append(prefix).append(block.content().trim());
+            if (sb.length() >= 1200) {
                 break;
             }
         }
-        return clip(sb.toString(), 320);
+        return clip(sb.toString(), 1200);
     }
 
     private ScriptDtos.EpisodeSummary findEpisode(ScriptDtos.ProjectDetail project, String episodeId) {

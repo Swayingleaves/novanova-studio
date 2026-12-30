@@ -52,9 +52,6 @@ class VideoCompositionTaskServiceTest {
     /** 剧本服务。 */
     private ScriptService scriptService;
 
-    /** 导出开关服务。 */
-    private VideoExportSettingsService videoExportSettingsService;
-
     /** 被测服务。 */
     private VideoCompositionTaskService service;
 
@@ -68,7 +65,6 @@ class VideoCompositionTaskServiceTest {
         persistenceService = mock(PersistenceService.class);
         comicDramaRepository = mock(ComicDramaRepository.class);
         scriptService = mock(ScriptService.class);
-        videoExportSettingsService = mock(VideoExportSettingsService.class);
         service = new VideoCompositionTaskService(
                 repository,
                 currentUserProvider,
@@ -77,9 +73,7 @@ class VideoCompositionTaskServiceTest {
                 scriptService,
                 mock(ComicDramaService.class),
                 new NovanovaProperties(),
-                MediaAccessTestSupport.echo(),
-                videoExportSettingsService);
-        when(videoExportSettingsService.requireVideoExportEnabled()).thenReturn(Mono.empty());
+                MediaAccessTestSupport.echo());
         when(currentUserProvider.currentUserId()).thenReturn(Mono.just(9L));
         when(persistenceService.requireStorageWritable(9L)).thenReturn(Mono.empty());
     }

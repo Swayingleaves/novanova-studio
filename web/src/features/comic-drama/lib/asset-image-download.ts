@@ -3,6 +3,7 @@ import type {
     ComicDramaAssetVersion,
     ComicDramaMediaResult,
 } from "../types";
+import { resolvePrimaryAssetVersion } from "./asset-primary-version";
 
 /** 资产图片下载所需的可定位来源信息。 */
 export type AssetImageSource = {
@@ -75,12 +76,19 @@ export function resolveAssetVersionImageSource(
     return null;
 }
 
-/** 按版本顺序读取资产当前主展示图对应的可下载条目，确保与卡片缩略图一致。 */
+/** 按主载体优先级读取资产当前主展示图对应的可下载条目，确保与卡片缩略图一致。 */
 export function resolveAssetPrimaryImage(
     asset: ComicDramaAsset,
     versions: ComicDramaAssetVersion[],
     media: ComicDramaMediaResult[],
 ): DownloadableAssetImage | null {
+    const primary = resolvePrimaryAssetVersion(versions, media);
+    if (primary) {
+        const primarySource = resolveAssetVersionImageSource(primary, media);
+        if (primarySource) {
+            return { asset, version: primary, source: primarySource };
+        }
+    }
     for (const version of versions) {
         const source = resolveAssetVersionImageSource(version, media);
         if (source) {
@@ -90,7 +98,7 @@ export function resolveAssetPrimaryImage(
     return null;
 }
 
-/** 收集指定资产列表下所有具备有效图片的资产版本条目。 */
+/** 收集指定资产列表下每个资产的主展示图条目（每项资产最多 1 张）。 */
 export function collectDownloadableAssetImages(
     assets: ComicDramaAsset[],
     versionsByAsset: Record<string, ComicDramaAssetVersion[]>,
@@ -98,11 +106,9 @@ export function collectDownloadableAssetImages(
 ): DownloadableAssetImage[] {
     const collected: DownloadableAssetImage[] = [];
     for (const asset of assets) {
-        for (const version of versionsByAsset[asset.id] || []) {
-            const source = resolveAssetVersionImageSource(version, media);
-            if (source) {
-                collected.push({ asset, version, source });
-            }
+        const primary = resolveAssetPrimaryImage(asset, versionsByAsset[asset.id] || [], media);
+        if (primary) {
+            collected.push(primary);
         }
     }
     return collected;
@@ -140,19 +146,15 @@ export function inferImageExtension(mimeType?: string, url?: string): string {
     return "png";
 }
 
-/** 构造安全的资产图片下载文件名；版本名为空或与资产名一致时省略版本段。 */
+/** 构造安全的资产图片下载文件名（默认仅使用纯资产名）。 */
 export function buildAssetImageFileName(
     assetName: string,
-    versionName: string | undefined,
+    _versionName: string | undefined,
     mimeType?: string,
     url?: string,
 ): string {
     const safeAssetName = sanitizeFileNameSegment(assetName, "asset");
-    const safeVersionName = versionName ? sanitizeFileNameSegment(versionName, "") : "";
-    const baseName = !safeVersionName || safeVersionName === safeAssetName
-        ? safeAssetName
-        : `${safeAssetName}-${safeVersionName}`;
-    return `${baseName}.${inferImageExtension(mimeType, url)}`;
+    return `${safeAssetName}.${inferImageExtension(mimeType, url)}`;
 }
 
 /** 为 ZIP 包内重名路径追加递增序号后缀，避免条目互相覆盖。 */

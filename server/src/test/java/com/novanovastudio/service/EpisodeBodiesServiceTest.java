@@ -1,6 +1,7 @@
 package com.novanovastudio.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -145,7 +146,8 @@ class EpisodeBodiesServiceTest {
         assertTrue(sentInput.getString("referenceRules").contains("character1"));
         assertEquals("character1", sentContext.getJSONArray("characters").getJSONObject(0).getString("id"));
         assertEquals("location1", sentContext.getJSONArray("locations").getJSONObject(0).getString("id"));
-        assertEquals(factUuid, sentContext.getJSONArray("confirmedFacts").getJSONObject(0).getString("id"));
+        assertEquals("f1", sentContext.getJSONArray("confirmedFacts").getJSONObject(0).getString("factRef"));
+        assertFalse(sentContext.getJSONArray("confirmedFacts").getJSONObject(0).containsKey("id"));
 
         JSONObject scene = result.getJSONArray("scenes").getJSONObject(0);
         assertEquals(locUuid, scene.getString("locationId"));

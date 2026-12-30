@@ -11,8 +11,11 @@ import io.r2dbc.spi.Row;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
@@ -42,12 +45,47 @@ public class ComicDramaRepository {
     public record ShotGenerationSource(String scriptContent, String visualStyle, long scriptRevision) {
     }
 
-    /** 按场次拆分镜头所需的结构化场次正文、所属分集目标时长与项目视觉风格。 */
+    /** 按场次拆分镜头所需的结构化场次正文、所属分集目标时长、剧本元数据与项目视觉风格。 */
     public record SceneGenerationSource(String episodeId, int episodeNumber, int episodeDurationSeconds,
                                         String sceneId, int sceneNumber, String sceneTitle, String locationName,
                                         String interiorExterior, String timeDescription, String bodyContent,
                                         String spokenContent, String actionContent, String visualStyle,
-                                        int projectEpisodeDurationSeconds, long scriptRevision) {
+                                        int projectEpisodeDurationSeconds, long scriptRevision,
+                                        String sceneGoal, String actionSummary, String transitionDescription,
+                                        String previousRelation, String nextRelation,
+                                        String openingHook, String climax, String endingHook,
+                                        String locationAtmosphere, String locationWeather, String locationKeyObjects,
+                                        String aspectRatio, String worldEra, String worldRegion, String worldOverallTone,
+                                        String characterBriefs, String scopeDigestFragment) {
+        /** 兼容不包含扩展元数据的既有 15 参数构造调用。 */
+        public SceneGenerationSource(String episodeId, int episodeNumber, int episodeDurationSeconds,
+                                     String sceneId, int sceneNumber, String sceneTitle, String locationName,
+                                     String interiorExterior, String timeDescription, String bodyContent,
+                                     String spokenContent, String actionContent, String visualStyle,
+                                     int projectEpisodeDurationSeconds, long scriptRevision) {
+            this(episodeId, episodeNumber, episodeDurationSeconds, sceneId, sceneNumber, sceneTitle, locationName,
+                    interiorExterior, timeDescription, bodyContent, spokenContent, actionContent, visualStyle,
+                    projectEpisodeDurationSeconds, scriptRevision,
+                    "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "");
+        }
+
+        /** 附加独立批量查询得到的本场出场人物外观摘要。 */
+        public SceneGenerationSource withCharacters(String briefs, String digestFragment) {
+            return new SceneGenerationSource(episodeId, episodeNumber, episodeDurationSeconds, sceneId, sceneNumber,
+                    sceneTitle, locationName, interiorExterior, timeDescription, bodyContent, spokenContent, actionContent,
+                    visualStyle, projectEpisodeDurationSeconds, scriptRevision, sceneGoal, actionSummary,
+                    transitionDescription, previousRelation, nextRelation, openingHook, climax, endingHook,
+                    locationAtmosphere, locationWeather, locationKeyObjects, aspectRatio, worldEra, worldRegion,
+                    worldOverallTone, briefs == null ? "" : briefs, digestFragment == null ? "" : digestFragment);
+        }
+    }
+
+    /** 场次关联人物的视觉摘要记录。 */
+    public record SceneCharacterBrief(String sceneId, String characterId, String name, String gender, String appearanceDescription) {
+        /** 兼容不包含 gender 的既有 4 参数构造调用。 */
+        public SceneCharacterBrief(String sceneId, String characterId, String name, String appearanceDescription) {
+            this(sceneId, characterId, name, "", appearanceDescription);
+        }
     }
 
     /**
@@ -120,24 +158,57 @@ public class ComicDramaRepository {
      * @param userId 当前用户ID
      * @param projectId 共享剧本项目ID
      * @param projectType 项目类型
-     * @return 初始化完成信号
+     * @return Mono&lt;Boolean&gt; 是否为首次创建（首次创建为 true，已存在为 false）
      */
-    public Mono<Void> initializeProject(Long userId, String projectId, String projectType) {
+    public Mono<Boolean> initializeProject(Long userId, String projectId, String projectType) {
+        return initializeProject(userId, projectId, projectType, null, null, null);
+    }
+
+    /**
+     * 初始化共享剧本项目，使用 LEFT JOIN 预填世界观时代氛围及可选视觉风格、画幅与方向。
+     *
+     * @param userId 当前用户ID
+     * @param projectId 共享剧本项目ID
+     * @param projectType 项目类型
+     * @param visualStyle 可选视觉风格
+     * @param aspectRatio 可选画幅比例
+     * @param orientation 由画幅比例自动推导的画面方向
+     * @return Mono&lt;Boolean&gt; 是否首次创建
+     */
+    public Mono<Boolean> initializeProject(Long userId, String projectId, String projectType,
+                                           String visualStyle, String aspectRatio, String orientation) {
         Mono<Long> projectInsert = databaseClient.sql("""
                 INSERT INTO comic_drama_projects(script_project_id, user_id)
                 SELECT id, user_id FROM script_projects WHERE id=:projectId AND user_id=:userId AND status=1
                 ON CONFLICT (script_project_id) DO NOTHING
                 """).bind("projectId", projectId).bind("userId", userId).fetch().rowsUpdated();
+        String safeStyle = text(visualStyle);
+        String safeRatio = StringUtils.hasText(aspectRatio) ? aspectRatio.trim() : "9:16";
+        String safeOrientation = StringUtils.hasText(orientation) ? orientation.trim() : "portrait";
         Mono<Long> settingsInsert = databaseClient.sql("""
-                INSERT INTO comic_drama_project_settings(script_project_id, project_type, target_episode_count,
-                    total_duration_seconds, episode_duration_seconds)
-                SELECT p.id, :projectType, p.target_episode_count, p.target_duration_seconds,
+                INSERT INTO comic_drama_project_settings(script_project_id, project_type, visual_style, orientation, aspect_ratio,
+                    period_atmosphere, target_episode_count, total_duration_seconds, episode_duration_seconds)
+                SELECT p.id, :projectType, :visualStyle, :orientation, :aspectRatio,
+                       LEFT(CONCAT_WS(' · ',
+                           NULLIF(BTRIM(ws.era), ''),
+                           NULLIF(BTRIM(ws.region), ''),
+                           NULLIF(BTRIM(ws.overall_tone), '')), 500),
+                       p.target_episode_count, p.target_duration_seconds,
                        CASE WHEN p.target_episode_count > 0 THEN p.target_duration_seconds / p.target_episode_count ELSE 0 END
-                FROM script_projects p JOIN comic_drama_projects c ON c.script_project_id=p.id
+                FROM script_projects p
+                JOIN comic_drama_projects c ON c.script_project_id=p.id
+                LEFT JOIN script_world_settings ws ON ws.project_id=p.id
                 WHERE p.id=:projectId AND c.user_id=:userId
                 ON CONFLICT (script_project_id) DO NOTHING
-                """).bind("projectType", projectType).bind("projectId", projectId).bind("userId", userId).fetch().rowsUpdated();
-        return projectInsert.then(settingsInsert).then();
+                """)
+                .bind("projectType", projectType)
+                .bind("visualStyle", safeStyle)
+                .bind("orientation", safeOrientation)
+                .bind("aspectRatio", safeRatio)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .fetch().rowsUpdated();
+        return projectInsert.flatMap(inserted -> settingsInsert.thenReturn(inserted != null && inserted > 0));
     }
 
     /**
@@ -381,7 +452,7 @@ public class ComicDramaRepository {
         }
         return databaseClient.sql("""
                 SELECT v.id AS version_id,
-                       a.name || '-' || v.version_name AS name,
+                       a.name AS name,
                        m.result_data
                 FROM comic_drama_asset_versions v
                 JOIN comic_drama_assets a ON a.id = v.asset_id
@@ -413,6 +484,155 @@ public class ComicDramaRepository {
                 WHERE a.script_project_id=:projectId AND v.id=:versionId
                 """).bind("projectId", projectId).bind("versionId", versionId)
                 .map((row, metadata) -> mapAssetVersion(row)).one();
+    }
+
+    /**
+     * 更新指定主载体的外观描述（单资产模式下编辑主资产描述即同步主载体生图描述）。
+     */
+    public Mono<Long> syncPrimaryAssetVersionDescription(String projectId, String assetId, String versionId,
+                                                         String newDescription) {
+        return databaseClient.sql("""
+                UPDATE comic_drama_asset_versions v
+                SET appearance_description=:newDescription, updated_at=CURRENT_TIMESTAMP
+                FROM comic_drama_assets a
+                WHERE v.asset_id=a.id
+                  AND a.script_project_id=:projectId
+                  AND v.asset_id=:assetId
+                  AND v.id=:versionId
+                """)
+                .bind("projectId", projectId)
+                .bind("assetId", assetId)
+                .bind("versionId", versionId)
+                .bind("newDescription", text(newDescription))
+                .fetch().rowsUpdated();
+    }
+
+    /**
+     * 查询关联剧本角色的最新性别枚举（用于存量无性别角色资产生图前兜底注入）。
+     */
+    public Mono<String> findScriptCharacterGender(String projectId, String sourceEntityId, String assetName) {
+        if (StringUtils.hasText(sourceEntityId)) {
+            return databaseClient.sql("""
+                    SELECT c.gender
+                    FROM script_characters c
+                    WHERE c.project_id=:projectId AND c.id=:sourceEntityId
+                    LIMIT 1
+                    """)
+                    .bind("projectId", projectId)
+                    .bind("sourceEntityId", sourceEntityId.trim())
+                    .map((row, metadata) -> com.novanovastudio.dto.ScriptDtos.Character.normalizeGender(
+                            row.get("gender", String.class)))
+                    .one()
+                    .filter(StringUtils::hasText)
+                    .switchIfEmpty(findScriptCharacterGenderByUniqueName(projectId, assetName));
+        }
+        return findScriptCharacterGenderByUniqueName(projectId, assetName);
+    }
+
+    private Mono<String> findScriptCharacterGenderByUniqueName(String projectId, String assetName) {
+        if (!StringUtils.hasText(assetName)) {
+            return Mono.empty();
+        }
+        String trimmedName = assetName.trim();
+        return databaseClient.sql("""
+                SELECT c.gender
+                FROM script_characters c
+                WHERE c.project_id=:projectId AND LOWER(BTRIM(c.name))=LOWER(BTRIM(:assetName))
+                ORDER BY c.sort_order, c.id
+                LIMIT 2
+                """)
+                .bind("projectId", projectId)
+                .bind("assetName", trimmedName)
+                .map((row, metadata) -> com.novanovastudio.dto.ScriptDtos.Character.normalizeGender(
+                        row.get("gender", String.class)))
+                .all()
+                .collectList()
+                .flatMap(list -> {
+                    if (list.size() == 1 && StringUtils.hasText(list.getFirst())) {
+                        return Mono.just(list.getFirst());
+                    }
+                    // 精确同名已命中（但性别为空或重名）时，主名集合必为超集，不再重复查库。
+                    if (!list.isEmpty()) {
+                        return Mono.empty();
+                    }
+                    // 精确同名无结果时，按全/半角斜杠前的主名唯一匹配兜底（如「陈钥」匹配「陈钥／第164号」）。
+                    String primaryName = trimmedName.replace('／', '/').split("/", 2)[0].trim();
+                    if (!StringUtils.hasText(primaryName)) {
+                        return Mono.empty();
+                    }
+                    return databaseClient.sql("""
+                            SELECT c.gender
+                            FROM script_characters c
+                            WHERE c.project_id=:projectId
+                              AND BTRIM(SPLIT_PART(REPLACE(c.name, '／', '/'), '/', 1)) <> ''
+                              AND LOWER(BTRIM(SPLIT_PART(REPLACE(c.name, '／', '/'), '/', 1))) = LOWER(BTRIM(:primaryName))
+                            ORDER BY c.sort_order, c.id
+                            LIMIT 2
+                            """)
+                            .bind("projectId", projectId)
+                            .bind("primaryName", primaryName)
+                            .map((row, metadata) -> com.novanovastudio.dto.ScriptDtos.Character.normalizeGender(
+                                    row.get("gender", String.class)))
+                            .all()
+                            .collectList()
+                            .flatMap(primaryList -> primaryList.size() == 1 && StringUtils.hasText(primaryList.getFirst())
+                                    ? Mono.just(primaryList.getFirst()) : Mono.empty());
+                });
+    }
+
+    /**
+     * 更新主资产描述时，仅同步尚未分叉的默认版本（variant_type='default' 且描述为空或仍等于旧主资产描述）。
+     */
+    public Mono<Long> syncDefaultAssetVersionDescription(String projectId, String assetId,
+                                                         String oldDescription, String newDescription) {
+        return databaseClient.sql("""
+                UPDATE comic_drama_asset_versions v
+                SET appearance_description=:newDescription, updated_at=CURRENT_TIMESTAMP
+                FROM comic_drama_assets a
+                WHERE v.asset_id=a.id
+                  AND a.script_project_id=:projectId
+                  AND v.asset_id=:assetId
+                  AND v.variant_type='default'
+                  AND (BTRIM(COALESCE(v.appearance_description, ''))='' OR v.appearance_description=:oldDescription)
+                """)
+                .bind("projectId", projectId)
+                .bind("assetId", assetId)
+                .bind("oldDescription", text(oldDescription))
+                .bind("newDescription", text(newDescription))
+                .fetch().rowsUpdated();
+    }
+
+    /** 仅为未绑定来源的存量资产补绑剧本实体 ID，不修改描述或版本。 */
+    public Mono<Long> bindAssetSourceEntity(String projectId, String assetId, String sourceEntityId) {
+        return databaseClient.sql("""
+                UPDATE comic_drama_assets
+                SET source_entity_id=:sourceEntityId, updated_at=CURRENT_TIMESTAMP
+                WHERE script_project_id=:projectId AND id=:assetId AND source_entity_id IS NULL
+                """)
+                .bind("projectId", projectId)
+                .bind("assetId", assetId)
+                .bind("sourceEntityId", sourceEntityId)
+                .fetch().rowsUpdated();
+    }
+
+    /** 幂等插入从剧本继承的基础视觉资产（配合部分唯一索引避免并发重复创建）。 */
+    public Mono<Long> insertBaseAssetFromScript(String projectId, ComicDramaDtos.Asset asset) {
+        return databaseClient.sql("""
+                INSERT INTO comic_drama_assets(id, script_project_id, asset_type, source_entity_id, name,
+                    description, voice_preference, usage_status)
+                VALUES (:id, :projectId, :type, :sourceEntityId, :name, :description, CAST(:voice AS jsonb), 'active')
+                ON CONFLICT (script_project_id, asset_type, source_entity_id)
+                    WHERE source_entity_id IS NOT NULL AND asset_type IN ('character', 'scene')
+                DO NOTHING
+                """)
+                .bind("id", asset.id())
+                .bind("projectId", projectId)
+                .bind("type", asset.assetType())
+                .bind("sourceEntityId", asset.sourceEntityId())
+                .bind("name", asset.name())
+                .bind("description", text(asset.description()))
+                .bind("voice", json(asset.voicePreference()))
+                .fetch().rowsUpdated();
     }
 
     /** 新增或按实体修订号更新资产版本。 */
@@ -485,26 +705,60 @@ public class ComicDramaRepository {
                 SELECT e.id AS episode_id,
                        e.episode_number,
                        e.target_duration_seconds AS episode_duration_seconds,
+                       e.opening_hook,
+                       e.climax,
+                       e.ending_hook,
                        sc.id AS scene_id,
                        sc.scene_number,
                        sc.title AS scene_title,
+                       sc.scene_goal,
+                       sc.action_summary,
+                       sc.transition_description,
+                       sc.previous_relation,
+                       sc.next_relation,
                        COALESCE(loc.name, '') AS location_name,
+                       COALESCE(loc.atmosphere, '') AS location_atmosphere,
+                       COALESCE(loc.weather, '') AS location_weather,
+                       COALESCE(loc.key_objects, '') AS location_key_objects,
                        sc.interior_exterior,
                        sc.time_description,
-                       COALESCE(string_agg(CASE WHEN b.block_type='dialogue' THEN COALESCE(ch.name || '：','') || b.content
-                            ELSE b.content END, E'\n' ORDER BY b.sort_order), '') AS body_content,
+                       COALESCE(string_agg(
+                           CASE
+                               WHEN b.block_type='dialogue' THEN
+                                   COALESCE(ch.name, '')
+                                   || CASE
+                                       WHEN NULLIF(CONCAT_WS('·',
+                                           CASE WHEN COALESCE(b.delivery_type, 'normal')='normal' THEN NULL
+                                                ELSE UPPER(b.delivery_type) END,
+                                           NULLIF(BTRIM(COALESCE(b.emotion_cue, '')), '')), '') IS NOT NULL
+                                       THEN '（' || CONCAT_WS('·',
+                                           CASE WHEN COALESCE(b.delivery_type, 'normal')='normal' THEN NULL
+                                                ELSE UPPER(b.delivery_type) END,
+                                           NULLIF(BTRIM(COALESCE(b.emotion_cue, '')), '')) || '）'
+                                       ELSE ''
+                                   END
+                                   || CASE WHEN ch.name IS NOT NULL OR COALESCE(b.delivery_type, 'normal')<>'normal'
+                                                OR BTRIM(COALESCE(b.emotion_cue, ''))<>'' THEN '：' ELSE '' END
+                                   || b.content
+                               ELSE b.content
+                           END, E'\n' ORDER BY b.sort_order), '') AS body_content,
                        COALESCE(string_agg(CASE WHEN b.block_type IN ('dialogue','narration')
                             THEN b.content END, E'\n' ORDER BY b.sort_order), '') AS spoken_content,
                        COALESCE(string_agg(CASE WHEN b.block_type NOT IN ('dialogue','narration')
                             THEN b.content END, E'\n' ORDER BY b.sort_order), '') AS action_content,
                        st.visual_style,
+                       st.aspect_ratio,
                        st.episode_duration_seconds AS project_episode_duration_seconds,
+                       COALESCE(ws.era, '') AS world_era,
+                       COALESCE(ws.region, '') AS world_region,
+                       COALESCE(ws.overall_tone, '') AS world_overall_tone,
                        p.revision AS script_revision
                 FROM comic_drama_project_settings st
                 JOIN script_projects p ON p.id=st.script_project_id AND p.status=1
                 JOIN script_episodes e ON e.project_id=p.id
                 JOIN script_scenes sc ON sc.episode_id=e.id
                 LEFT JOIN script_locations loc ON loc.id=sc.location_id
+                LEFT JOIN script_world_settings ws ON ws.project_id=p.id
                 LEFT JOIN script_blocks b ON b.scene_id=sc.id
                 LEFT JOIN script_characters ch ON ch.id=b.character_id
                 WHERE st.script_project_id=:projectId
@@ -514,8 +768,13 @@ public class ComicDramaRepository {
                       JOIN script_episodes e2 ON e2.id=s2.episode_id
                       WHERE e2.project_id=:projectId AND s2.id=:sceneId))
                 GROUP BY e.id, e.episode_number, e.sort_order, e.target_duration_seconds,
-                         sc.id, sc.scene_number, sc.sort_order, sc.title, loc.name, sc.interior_exterior, sc.time_description,
-                         st.visual_style, st.episode_duration_seconds, p.revision
+                         e.opening_hook, e.climax, e.ending_hook,
+                         sc.id, sc.scene_number, sc.sort_order, sc.title,
+                         sc.scene_goal, sc.action_summary, sc.transition_description, sc.previous_relation, sc.next_relation,
+                         loc.name, loc.atmosphere, loc.weather, loc.key_objects,
+                         sc.interior_exterior, sc.time_description,
+                         st.visual_style, st.aspect_ratio, st.episode_duration_seconds,
+                         ws.era, ws.region, ws.overall_tone, p.revision
                 ORDER BY e.sort_order, sc.sort_order
                 """).bind("projectId", projectId);
         spec = bindNullable(spec, "episodeId", episodeId, String.class);
@@ -535,26 +794,78 @@ public class ComicDramaRepository {
                 text(row.get("action_content", String.class)),
                 text(row.get("visual_style", String.class)),
                 value(row, "project_episode_duration_seconds", Integer.class, 0),
-                value(row, "script_revision", Long.class, 0L))).all();
+                value(row, "script_revision", Long.class, 0L),
+                text(row.get("scene_goal", String.class)),
+                text(row.get("action_summary", String.class)),
+                text(row.get("transition_description", String.class)),
+                text(row.get("previous_relation", String.class)),
+                text(row.get("next_relation", String.class)),
+                text(row.get("opening_hook", String.class)),
+                text(row.get("climax", String.class)),
+                text(row.get("ending_hook", String.class)),
+                text(row.get("location_atmosphere", String.class)),
+                text(row.get("location_weather", String.class)),
+                text(row.get("location_key_objects", String.class)),
+                text(row.get("aspect_ratio", String.class)),
+                text(row.get("world_era", String.class)),
+                text(row.get("world_region", String.class)),
+                text(row.get("world_overall_tone", String.class)),
+                "", "")).all();
+    }
+
+    /** 独立批量查询指定场次的出场人物视觉摘要，避免与 script_blocks JOIN 导致笛卡尔积重复。 */
+    public Flux<SceneCharacterBrief> listSceneCharactersForScenes(String projectId, List<String> sceneIds) {
+        if (sceneIds == null || sceneIds.isEmpty()) {
+            return Flux.empty();
+        }
+        String[] idArray = sceneIds.toArray(String[]::new);
+        return databaseClient.sql("""
+                SELECT sc.scene_id, ch.id AS character_id, ch.name, ch.gender, ch.appearance_description
+                FROM script_scene_characters sc
+                JOIN script_characters ch ON ch.id=sc.character_id AND ch.project_id=:projectId
+                WHERE sc.scene_id = ANY(:sceneIds)
+                ORDER BY sc.scene_id, sc.sort_order, ch.id
+                """)
+                .bind("projectId", projectId)
+                .bind("sceneIds", idArray)
+                .map((row, metadata) -> new SceneCharacterBrief(
+                        row.get("scene_id", String.class),
+                        row.get("character_id", String.class),
+                        text(row.get("name", String.class)),
+                        text(row.get("gender", String.class)),
+                        text(row.get("appearance_description", String.class))))
+                .all();
     }
 
     /** 查询镜头实际引用的资产版本并转换为分镜Agent资产输入（清洗默认版本后缀并注入人物声线配置）。 */
     public Flux<StoryboardDtos.StoryboardAsset> listShotStoryboardAssets(String projectId, String shotId) {
         return databaseClient.sql("""
-                SELECT v.id, a.asset_type, a.name, v.version_name, v.appearance_description,
-                       a.voice_preference, ch.age AS character_age, ch.speech_style AS character_speech_style
+                SELECT v.id, a.asset_type, a.name, v.version_name,
+                       COALESCE(NULLIF(BTRIM(v.appearance_description), ''), a.description) AS appearance_description,
+                       a.voice_preference, ch.gender AS character_gender, ch.age AS character_age, ch.speech_style AS character_speech_style
                 FROM comic_drama_shot_asset_versions sav
                 JOIN comic_drama_asset_versions v ON v.id=sav.asset_version_id
                 JOIN comic_drama_assets a ON a.id=v.asset_id
                 JOIN comic_drama_shots sh ON sh.id=sav.shot_id
                 LEFT JOIN LATERAL (
-                    SELECT c.age, c.speech_style
+                    SELECT c.gender, c.age, c.speech_style
                     FROM script_characters c
                     WHERE a.asset_type='character'
                       AND c.project_id=a.script_project_id
-                      AND (c.id=a.source_entity_id OR LOWER(TRIM(c.name))=LOWER(TRIM(a.name)))
-                    ORDER BY CASE WHEN a.source_entity_id IS NOT NULL AND c.id=a.source_entity_id THEN 0 ELSE 1 END,
-                             c.sort_order, c.id
+                      AND (
+                          c.id=a.source_entity_id
+                          OR LOWER(TRIM(c.name))=LOWER(TRIM(a.name))
+                          OR (
+                              BTRIM(SPLIT_PART(REPLACE(a.name, '／', '/'), '/', 1)) <> ''
+                              AND LOWER(BTRIM(SPLIT_PART(REPLACE(c.name, '／', '/'), '/', 1)))
+                                  = LOWER(BTRIM(SPLIT_PART(REPLACE(a.name, '／', '/'), '/', 1)))
+                          )
+                      )
+                    ORDER BY CASE
+                        WHEN a.source_entity_id IS NOT NULL AND c.id=a.source_entity_id THEN 0
+                        WHEN LOWER(TRIM(c.name))=LOWER(TRIM(a.name)) THEN 1
+                        ELSE 2
+                    END, c.sort_order, c.id
                     LIMIT 1
                 ) ch ON TRUE
                 WHERE sh.script_project_id=:projectId AND sh.id=:shotId ORDER BY sav.sort_order, v.id
@@ -565,6 +876,7 @@ public class ComicDramaRepository {
                             row.get("name", String.class), row.get("version_name", String.class));
                     String voiceProfile = resolveCharacterVoiceProfile(assetType,
                             object(row, "voice_preference"),
+                            row.get("character_gender", String.class),
                             row.get("character_age", String.class),
                             row.get("character_speech_style", String.class));
                     return new StoryboardDtos.StoryboardAsset(
@@ -576,21 +888,29 @@ public class ComicDramaRepository {
                 }).all();
     }
 
-    /** 解析角色资产声线提示：优先读取资产自定义声线，其次回退剧本人物年龄与说话风格。 */
+    /** 解析角色资产声线提示：优先读取资产自定义声线，其次回退剧本人物性别、年龄与说话风格。 */
     private String resolveCharacterVoiceProfile(String assetType, JSONObject voicePreference,
-                                                String characterAge, String speechStyle) {
+                                                String characterGender, String characterAge, String speechStyle) {
         if (!"character".equals(assetType)) {
             return null;
         }
+        String genderVoice = com.novanovastudio.dto.ScriptDtos.Character.genderVoiceLabel(characterGender);
         if (voicePreference != null) {
             for (String key : List.of("voiceDescription", "timbre", "tone", "description")) {
                 String value = voicePreference.getString(key);
                 if (StringUtils.hasText(value)) {
-                    return value.trim();
+                    String trimmed = value.trim();
+                    if (StringUtils.hasText(genderVoice) && !trimmed.contains(genderVoice) && !trimmed.contains("性别")) {
+                        return genderVoice + "；" + trimmed;
+                    }
+                    return trimmed;
                 }
             }
         }
         List<String> fallback = new ArrayList<>();
+        if (StringUtils.hasText(genderVoice)) {
+            fallback.add(genderVoice);
+        }
         if (StringUtils.hasText(characterAge)) {
             fallback.add("年龄：" + characterAge.trim());
         }
@@ -608,14 +928,15 @@ public class ComicDramaRepository {
                 """).bind("projectId", draft.projectId()).bind("userId", userId).fetch().rowsUpdated();
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                 INSERT INTO comic_drama_shot_drafts(id,script_project_id,user_id,scope_type,scope_id,
-                    base_project_revision,base_script_revision,instruction,model,draft_data,charged_credits)
-                VALUES (:id,:projectId,:userId,:scopeType,:scopeId,:baseRevision,:baseScriptRevision,:instruction,:model,
+                    base_project_revision,base_script_revision,base_scope_digest,instruction,model,draft_data,charged_credits)
+                VALUES (:id,:projectId,:userId,:scopeType,:scopeId,:baseRevision,:baseScriptRevision,:baseScopeDigest,:instruction,:model,
                     CAST(:draftData AS jsonb),:chargedCredits)
                 """).bind("id", draft.id()).bind("projectId", draft.projectId()).bind("userId", userId)
                 .bind("scopeType", draft.scopeType());
         spec = bindNullable(spec, "scopeId", draft.scopeId(), String.class);
         Mono<Long> insertCurrent = spec.bind("baseRevision", draft.baseProjectRevision())
                 .bind("baseScriptRevision", draft.baseScriptRevision())
+                .bind("baseScopeDigest", text(draft.baseScopeDigest()))
                 .bind("instruction", text(draft.instruction()))
                 .bind("model", draft.model()).bind("draftData", json(draft.draftData()))
                 .bind("chargedCredits", draft.chargedCredits()).fetch().rowsUpdated();
@@ -637,13 +958,11 @@ public class ComicDramaRepository {
                 .bind("projectId", projectId).map((row, metadata) -> mapShotDraft(row)).all();
     }
 
-    /** 标记镜头草稿已确认，并清理同项目其他遗留的待确认草稿。 */
+    /** 标记镜头草稿已确认（仅校作用域内容指纹匹配，不因其他分集修改误杀），并清理同项目其他遗留待确认草稿。 */
     public Mono<Long> confirmShotDraft(String projectId, String draftId) {
         return databaseClient.sql("""
                 UPDATE comic_drama_shot_drafts SET status='confirmed', confirmed_at=CURRENT_TIMESTAMP
                 WHERE script_project_id=:projectId AND id=:draftId AND status='pending'
-                  AND base_project_revision=(SELECT revision FROM comic_drama_projects WHERE script_project_id=:projectId)
-                  AND base_script_revision=(SELECT revision FROM script_projects WHERE id=:projectId AND status=1)
                 """).bind("projectId", projectId).bind("draftId", draftId).fetch().rowsUpdated()
                 .flatMap(updated -> updated == 0 ? Mono.just(0L) : databaseClient.sql("""
                         UPDATE comic_drama_shot_drafts SET status='discarded'
@@ -651,28 +970,23 @@ public class ComicDramaRepository {
                         """).bind("projectId", projectId).bind("draftId", draftId).fetch().rowsUpdated().thenReturn(updated));
     }
 
-    /** 在剧本与漫剧修订均未变化时保存镜头草稿编辑结果。 */
+    /** 在作用域内容指纹未变化时保存镜头草稿编辑结果（移除全项目 script_projects.revision 硬锁）。 */
     public Mono<Long> updateShotDraft(String projectId, String draftId, long expectedRevision, JSONObject draftData) {
         return databaseClient.sql("""
                 UPDATE comic_drama_shot_drafts
                 SET draft_data=CAST(:draftData AS jsonb),base_project_revision=:nextRevision
                 WHERE script_project_id=:projectId AND id=:draftId AND status='pending'
-                  AND base_project_revision=:expectedRevision
-                  AND base_script_revision=(SELECT revision FROM script_projects WHERE id=:projectId AND status=1)
                 """).bind("projectId", projectId).bind("draftId", draftId)
-                .bind("expectedRevision", expectedRevision).bind("nextRevision", expectedRevision + 1)
+                .bind("nextRevision", expectedRevision + 1)
                 .bind("draftData", json(draftData)).fetch().rowsUpdated();
     }
 
-    /** 标记待确认镜头草稿已放弃。 */
+    /** 标记待确认镜头草稿已放弃（即使剧本已变化也允许用户放弃旧草稿）。 */
     public Mono<Long> discardShotDraft(String projectId, String draftId, long expectedRevision) {
         return databaseClient.sql("""
                 UPDATE comic_drama_shot_drafts SET status='discarded'
                 WHERE script_project_id=:projectId AND id=:draftId AND status='pending'
-                  AND base_project_revision=:expectedRevision
-                  AND base_script_revision=(SELECT revision FROM script_projects WHERE id=:projectId AND status=1)
-                """).bind("projectId", projectId).bind("draftId", draftId)
-                .bind("expectedRevision", expectedRevision).fetch().rowsUpdated();
+                """).bind("projectId", projectId).bind("draftId", draftId).fetch().rowsUpdated();
     }
 
     /** 查询镜头列表。 */
@@ -1230,6 +1544,191 @@ public class ComicDramaRepository {
         });
     }
 
+    /**
+     * 批量预加载多个镜头的关联资产（按镜头与 sort_order 排序），避免批量合成提示词时 N+1 查库。
+     */
+    public Mono<Map<String, List<StoryboardDtos.StoryboardAsset>>> listShotStoryboardAssetsByShotIds(
+            String projectId, List<String> shotIds) {
+        if (shotIds == null || shotIds.isEmpty()) {
+            return Mono.just(Map.of());
+        }
+        String[] idArray = shotIds.toArray(String[]::new);
+        return databaseClient.sql("""
+                SELECT sh.id AS shot_id, v.id, a.asset_type, a.name, v.version_name,
+                       COALESCE(NULLIF(BTRIM(v.appearance_description), ''), a.description) AS appearance_description,
+                       a.voice_preference, ch.gender AS character_gender, ch.age AS character_age, ch.speech_style AS character_speech_style
+                FROM comic_drama_shot_asset_versions sav
+                JOIN comic_drama_asset_versions v ON v.id=sav.asset_version_id
+                JOIN comic_drama_assets a ON a.id=v.asset_id
+                JOIN comic_drama_shots sh ON sh.id=sav.shot_id
+                LEFT JOIN LATERAL (
+                    SELECT c.gender, c.age, c.speech_style
+                    FROM script_characters c
+                    WHERE a.asset_type='character'
+                      AND c.project_id=a.script_project_id
+                      AND (
+                          c.id=a.source_entity_id
+                          OR LOWER(TRIM(c.name))=LOWER(TRIM(a.name))
+                          OR (
+                              BTRIM(SPLIT_PART(REPLACE(a.name, '／', '/'), '/', 1)) <> ''
+                              AND LOWER(BTRIM(SPLIT_PART(REPLACE(c.name, '／', '/'), '/', 1)))
+                                  = LOWER(BTRIM(SPLIT_PART(REPLACE(a.name, '／', '/'), '/', 1)))
+                          )
+                      )
+                    ORDER BY CASE
+                        WHEN a.source_entity_id IS NOT NULL AND c.id=a.source_entity_id THEN 0
+                        WHEN LOWER(TRIM(c.name))=LOWER(TRIM(a.name)) THEN 1
+                        ELSE 2
+                    END, c.sort_order, c.id
+                    LIMIT 1
+                ) ch ON TRUE
+                WHERE sh.script_project_id=:projectId AND sh.id = ANY(:shotIds)
+                ORDER BY sh.id, sav.sort_order, v.id
+                """).bind("projectId", projectId).bind("shotIds", idArray)
+                .map((row, metadata) -> {
+                    String shotId = row.get("shot_id", String.class);
+                    String assetType = row.get("asset_type", String.class);
+                    String displayName = ComicDramaPromptReferences.formatAssetDisplayName(
+                            row.get("name", String.class), row.get("version_name", String.class));
+                    String voiceProfile = resolveCharacterVoiceProfile(assetType,
+                            object(row, "voice_preference"),
+                            row.get("character_gender", String.class),
+                            row.get("character_age", String.class),
+                            row.get("character_speech_style", String.class));
+                    return Map.entry(shotId, new StoryboardDtos.StoryboardAsset(
+                            row.get("id", String.class), assetType, displayName,
+                            row.get("appearance_description", String.class), voiceProfile));
+                }).all().collectList().map(entries -> {
+                    Map<String, List<StoryboardDtos.StoryboardAsset>> map = new LinkedHashMap<>();
+                    for (String sid : shotIds) {
+                        map.put(sid, new ArrayList<>());
+                    }
+                    for (var entry : entries) {
+                        map.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>()).add(entry.getValue());
+                    }
+                    return map;
+                });
+    }
+
+    /**
+     * 批量预加载多个镜头视频生成所需的全部参考图（分镜图优先置首，后接关联资产图）。
+     */
+    public Mono<Map<String, List<ShotReferenceImage>>> listShotReferencesForVideoByShotIds(
+            String projectId, List<String> shotIds) {
+        if (shotIds == null || shotIds.isEmpty()) {
+            return Mono.just(Map.of());
+        }
+        String[] idArray = shotIds.toArray(String[]::new);
+        Mono<Map<String, ShotReferenceImage>> storyboardMono = databaseClient.sql("""
+                SELECT DISTINCT ON (target_id) target_id AS shot_id, id, result_data
+                FROM comic_drama_media_results
+                WHERE script_project_id = :projectId AND target_type = 'shot' AND target_id = ANY(:shotIds)
+                  AND media_type = 'image' AND status IN ('completed','needsUpdate')
+                ORDER BY target_id, adopted DESC, created_at DESC, id
+                """).bind("projectId", projectId).bind("shotIds", idArray)
+                .map((row, metadata) -> {
+                    String shotId = row.get("shot_id", String.class);
+                    String mediaId = row.get("id", String.class);
+                    JSONObject resultData = object(row, "result_data");
+                    AiTaskDtos.AiTaskMediaReference reference = extractMediaReference(mediaId, "分镜画面", "first_frame", resultData, null);
+                    return Optional.ofNullable(reference == null ? null
+                            : Map.entry(shotId, new ShotReferenceImage("shot", shotId, "storyboard", mediaId, reference)));
+                }).all().filter(Optional::isPresent).map(Optional::get)
+                .collectMap(Map.Entry::getKey, Map.Entry::getValue);
+
+        Mono<Map<String, List<ShotReferenceImage>>> assetsMono = databaseClient.sql("""
+                WITH shot_assets AS (
+                    SELECT sav.shot_id,
+                           v.id AS version_id,
+                           v.version_name,
+                           a.name AS asset_name,
+                           a.asset_type,
+                           v.reference_media,
+                           sav.sort_order,
+                           sav.reference_role
+                    FROM comic_drama_shot_asset_versions sav
+                    JOIN comic_drama_asset_versions v ON v.id = sav.asset_version_id
+                    JOIN comic_drama_assets a ON a.id = v.asset_id
+                    WHERE sav.shot_id = ANY(:shotIds) AND a.script_project_id = :projectId
+                )
+                SELECT sa.shot_id,
+                       sa.version_id,
+                       sa.asset_type,
+                       sa.asset_name,
+                       sa.version_name,
+                       sa.reference_role,
+                       sa.reference_media,
+                       m.result_data, m.id AS media_id
+                FROM shot_assets sa
+                LEFT JOIN LATERAL (
+                    SELECT mr.id, mr.result_data
+                    FROM comic_drama_media_results mr
+                    WHERE mr.script_project_id = :projectId
+                      AND mr.target_type = 'assetVersion'
+                      AND mr.target_id = sa.version_id
+                      AND mr.media_type = 'image'
+                      AND mr.status IN ('completed','needsUpdate')
+                    ORDER BY mr.adopted DESC, mr.created_at DESC, mr.id
+                    LIMIT 1
+                ) m ON TRUE
+                ORDER BY sa.shot_id, sa.sort_order, sa.version_id
+                """).bind("projectId", projectId).bind("shotIds", idArray)
+                .map((row, metadata) -> {
+                    String shotId = row.get("shot_id", String.class);
+                    String versionId = row.get("version_id", String.class);
+                    String name = ComicDramaPromptReferences.formatAssetDisplayName(
+                            row.get("asset_name", String.class), row.get("version_name", String.class));
+                    String role = row.get("reference_role", String.class);
+                    JSONObject resultData = object(row, "result_data");
+                    JSONArray refMediaArray = array(row, "reference_media");
+                    AiTaskDtos.AiTaskMediaReference reference = extractMediaReference(versionId, name, role, resultData, refMediaArray);
+                    boolean generated = extractMediaReference(versionId, name, role, resultData, null) != null;
+                    return Optional.ofNullable(reference == null ? null
+                            : Map.entry(shotId, new ShotReferenceImage(
+                                    "assetVersion", versionId, row.get("asset_type", String.class),
+                                    generated ? row.get("media_id", String.class) : reference.id(), reference)));
+                }).all().filter(Optional::isPresent).map(Optional::get).collectList()
+                .map(entries -> {
+                    Map<String, List<ShotReferenceImage>> map = new LinkedHashMap<>();
+                    for (var entry : entries) {
+                        map.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>()).add(entry.getValue());
+                    }
+                    return map;
+                });
+
+        return Mono.zip(storyboardMono, assetsMono).map(tuple -> {
+            Map<String, List<ShotReferenceImage>> merged = new LinkedHashMap<>();
+            for (String sid : shotIds) {
+                List<ShotReferenceImage> list = new ArrayList<>();
+                ShotReferenceImage sb = tuple.getT1().get(sid);
+                if (sb != null) {
+                    list.add(sb);
+                }
+                List<ShotReferenceImage> assetList = tuple.getT2().get(sid);
+                if (assetList != null) {
+                    list.addAll(assetList);
+                }
+                merged.put(sid, list);
+            }
+            return merged;
+        });
+    }
+
+    /** 批量查询已配置独立配音轨的镜头集合（用于提示词音频策略感知）。 */
+    public Mono<Set<String>> listShotIdsWithVoiceTracks(String projectId, List<String> shotIds) {
+        if (shotIds == null || shotIds.isEmpty()) {
+            return Mono.just(Set.of());
+        }
+        String[] idArray = shotIds.toArray(String[]::new);
+        return databaseClient.sql("""
+                SELECT DISTINCT shot_id FROM comic_drama_voice_tracks
+                WHERE script_project_id = :projectId AND shot_id = ANY(:shotIds)
+                  AND status <> 'failed'
+                """).bind("projectId", projectId).bind("shotIds", idArray)
+                .map((row, metadata) -> row.get("shot_id", String.class))
+                .all().collect(java.util.stream.Collectors.toSet());
+    }
+
     /** 漫剧参考图片及其业务来源，媒体角色继续沿用渠道协议。 */
     public record ShotReferenceImage(String sourceType, String sourceId, String assetType, String mediaId,
                                      AiTaskDtos.AiTaskMediaReference reference) {
@@ -1425,14 +1924,14 @@ public class ComicDramaRepository {
     /** 按单一来源稳定标识计算影响范围，仅登记待确认项。 */
     private Mono<Long> markOneUpstreamChange(String projectId, String sourceType, String sourceId, String summary) {
         String shotPredicate = switch (sourceType) {
-            case "overview", "versionRestore" -> "TRUE";
+            case "overview", "versionRestore", "directImport", "worldSetting" -> "TRUE";
             case "episode" -> "sh.source_episode_id=:sourceId";
             case "scene" -> "sh.source_scene_id=:sourceId";
             case "character", "world", "asset", "assetVersion" -> "EXISTS (SELECT 1 FROM comic_drama_shot_asset_versions sav JOIN comic_drama_asset_versions av ON av.id=sav.asset_version_id JOIN comic_drama_assets a ON a.id=av.asset_id WHERE sav.shot_id=sh.id AND (a.source_entity_id=:sourceId OR a.id=:sourceId OR av.id=:sourceId))";
             default -> "FALSE";
         };
         String assetTargetPredicate = switch (sourceType) {
-            case "overview", "versionRestore" -> "TRUE";
+            case "overview", "versionRestore", "directImport", "worldSetting" -> "TRUE";
             case "character", "world" -> "a.source_entity_id=:sourceId";
             default -> "FALSE";
         };
@@ -1841,7 +2340,9 @@ public class ComicDramaRepository {
         return new ComicDramaDtos.ShotDraft(row.get("id", String.class), row.get("script_project_id", String.class),
                 row.get("scope_type", String.class), row.get("scope_id", String.class),
                 value(row, "base_project_revision", Long.class, 0L),
-                value(row, "base_script_revision", Long.class, 0L), row.get("instruction", String.class),
+                value(row, "base_script_revision", Long.class, 0L),
+                text(row.get("base_scope_digest", String.class)),
+                row.get("instruction", String.class),
                 row.get("model", String.class), object(row, "draft_data"), value(row, "charged_credits", BigDecimal.class, BigDecimal.ZERO),
                 row.get("status", String.class), row.get("created_at", OffsetDateTime.class),
                 row.get("confirmed_at", OffsetDateTime.class));

@@ -96,19 +96,44 @@ public final class ScriptChatContracts {
     /** 人物设定提案。 */
     public record CharacterPatch(
             String name,
+            String gender,
             String roleType,
             String identity,
             String age,
             String occupation,
             String personality,
+            String valuesDescription,
             String goal,
             String desire,
             String fear,
             String motivation,
             String appearanceDescription,
+            String habits,
             String speechStyle,
             String backgroundStory,
             String characterArc) {
+        /** 规范构造器并归一化性别。 */
+        @com.alibaba.fastjson2.annotation.JSONCreator
+        public CharacterPatch {
+            gender = ScriptDtos.Character.normalizeGender(gender);
+        }
+
+        /** 兼容不包含 gender 的既有 16 参数构造调用。 */
+        public CharacterPatch(String name, String roleType, String identity, String age, String occupation,
+                              String personality, String valuesDescription, String goal, String desire, String fear,
+                              String motivation, String appearanceDescription, String habits, String speechStyle,
+                              String backgroundStory, String characterArc) {
+            this(name, "", roleType, identity, age, occupation, personality, valuesDescription, goal, desire, fear,
+                    motivation, appearanceDescription, habits, speechStyle, backgroundStory, characterArc);
+        }
+
+        /** 兼容不包含 gender、valuesDescription 和 habits 的既有 14 参数构造调用。 */
+        public CharacterPatch(String name, String roleType, String identity, String age, String occupation,
+                              String personality, String goal, String desire, String fear, String motivation,
+                              String appearanceDescription, String speechStyle, String backgroundStory, String characterArc) {
+            this(name, "", roleType, identity, age, occupation, personality, "", goal, desire, fear, motivation,
+                    appearanceDescription, "", speechStyle, backgroundStory, characterArc);
+        }
     }
 
     /** 世界观基础设定补丁。 */

@@ -944,4 +944,85 @@ class AiTaskServiceTest {
         verify(persistenceService, never()).requireStorageWritable(anyLong(), anyLong());
     }
 
+    /**
+     * 验证 NANA 官方渠道按秒视频任务返回 usage.cost.cny 时执行实扣多退少补，缺失时保持预扣不变。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldSettleNanaOfficialChannelVideoTaskByCostCny() throws Exception {
+        AiTaskDtos.AiChannelConfig nanaChannel = new AiTaskDtos.AiChannelConfig(
+                "vip-ch", "vip", "https://api.nanai.tv/v1", "sk-test", "nana",
+                List.of("happywan"), Map.of(),
+                new java.math.BigDecimal("10"), java.math.BigDecimal.ONE,
+                "round", 2, true, 5, null, null, null, null, "success", null, false);
+        VideoBillingConfiguration videoBilling = new VideoBillingConfiguration(
+                "second", 4, 45,
+                Map.of(VideoGenerationMode.REFERENCE_TO_VIDEO, Map.of("480p", new java.math.BigDecimal("3"))),
+                null, 50, 10, 10, "dashscope");
+        Class<?> resolvedModelClass = Class.forName("com.novanovastudio.service.AiTaskService$ResolvedModel");
+        var ctor = resolvedModelClass.getDeclaredConstructor(
+                AiTaskDtos.AiChannelConfig.class, String.class, String.class, java.math.BigDecimal.class,
+                String.class, List.class, VideoBillingConfiguration.class,
+                boolean.class, String.class, JSONObject.class,
+                boolean.class, Map.class,
+                boolean.class, Map.class,
+                com.novanovastudio.dto.ImageBillingConfiguration.class,
+                com.novanovastudio.dto.TextBillingConfiguration.class,
+                boolean.class);
+        ctor.setAccessible(true);
+        Object resolvedModel = ctor.newInstance(
+                nanaChannel, "happywan", "mc-happywan", java.math.BigDecimal.ZERO,
+                "second", List.of(VideoGenerationMode.REFERENCE_TO_VIDEO), videoBilling,
+                false, "default", new JSONObject(),
+                false, Map.of(),
+                false, null,
+                null, null, false);
+
+        AiGenerationTask task = new AiGenerationTask();
+        task.setId("task-nana-cost-1");
+        task.setUserId(7L);
+        task.setTaskType(AiTaskTypes.VIDEO);
+        task.setRequestData(JSON.toJSONString(Map.of("chargedCredits", "69")));
+        AiTaskDtos.CreateAiTaskRequest request = new AiTaskDtos.CreateAiTaskRequest(
+                AiTaskTypes.VIDEO, "人物换角", "vip-ch::happywan",
+                Map.of("seconds", 23, "resolution", "480p"),
+                List.of(), List.of(), AiTaskSources.VIRAL_CLONE, VideoGenerationMode.REFERENCE_TO_VIDEO);
+
+        when(creditService.settleMediaTaskCostUsage(
+                eq(7L), eq("task-nana-cost-1"), eq(AiTaskTypes.VIDEO),
+                eq(AiTaskSources.VIRAL_CLONE), eq("happywan"),
+                eq(new java.math.BigDecimal("69.000000")), eq(new java.math.BigDecimal("138.000000"))))
+                .thenReturn(Mono.just(new java.math.BigDecimal("138.000000")));
+
+        var method = AiTaskService.class.getDeclaredMethod(
+                "settleMediaTokenBillingIfNeeded",
+                AiGenerationTask.class, AiTaskDtos.CreateAiTaskRequest.class, resolvedModelClass, JSONObject.class);
+        method.setAccessible(true);
+
+        // 1. 返回 usage.cost.cny = 13.8 -> 补扣至 138 积分并写入 costSettlement
+        JSONObject resultWithCost = new JSONObject();
+        resultWithCost.put("usage", Map.of("cost", Map.of("cny", "13.8")));
+        JSONObject settledResult = ((Mono<JSONObject>) method.invoke(service, task, request, resolvedModel, resultWithCost)).block();
+        Assertions.assertNotNull(settledResult);
+        JSONObject settlement = settledResult.getJSONObject("costSettlement");
+        Assertions.assertNotNull(settlement);
+        Assertions.assertEquals("69", settlement.getString("preChargedCredits"));
+        Assertions.assertEquals("138", settlement.getString("actualCredits"));
+        Assertions.assertEquals("69", settlement.getString("deltaCredits"));
+        Assertions.assertEquals("13.8", settlement.getString("costCny"));
+        verify(creditService).settleMediaTaskCostUsage(
+                eq(7L), eq("task-nana-cost-1"), eq(AiTaskTypes.VIDEO),
+                eq(AiTaskSources.VIRAL_CLONE), eq("happywan"),
+                eq(new java.math.BigDecimal("69.000000")), eq(new java.math.BigDecimal("138.000000")));
+
+        // 2. 缺失 usage.cost.cny -> 不触发补扣
+        org.mockito.Mockito.clearInvocations(creditService);
+        JSONObject resultNoCost = new JSONObject();
+        JSONObject untouched = ((Mono<JSONObject>) method.invoke(service, task, request, resolvedModel, resultNoCost)).block();
+        Assertions.assertNotNull(untouched);
+        Assertions.assertNull(untouched.getJSONObject("costSettlement"));
+        verify(creditService, never()).settleMediaTaskCostUsage(
+                anyLong(), anyString(), anyString(), anyString(), anyString(), any(), any());
+    }
+
 }

@@ -165,9 +165,9 @@ export async function resolveMediaStorageInfo(storageKey?: string, fallbackUrl =
     }
 }
 
-export async function getMediaBlob(storageKey: string) {
+export async function getMediaBlob(storageKey: string, signal?: AbortSignal) {
     if (!storageKey) return null;
-    return downloadServerMedia(storageKey);
+    return downloadServerMedia(storageKey, signal);
 }
 
 export async function setMediaBlob(storageKey: string, blob: Blob) {

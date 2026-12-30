@@ -8,6 +8,11 @@ import { App, Button, Form, Input, InputNumber, Select, Tag } from "antd";
 import { RotateCcw, Save } from "lucide-react";
 
 import { ProjectCoverField } from "@/features/script/components/project-cover-field";
+import {
+    getComicDramaAspectRatios,
+    getComicDramaOrientations,
+    getComicDramaStylePresets,
+} from "../lib/production-presets";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaProjectType, ComicDramaSettings } from "../types";
 
@@ -20,29 +25,9 @@ const getProjectTypes = (translate = translateMessage): Array<{ value: ComicDram
     { value: "storyShort", label: translate("comicDrama.shortFilm") },
 ]);
 
-const getOrientations = (translate = translateMessage) => ([
-    { value: "portrait", label: translate("comicDrama.portrait916MobileFirst") },
-    { value: "landscape", label: translate("comicDrama.landscape169WidescreenFirst") },
-    { value: "square", label: translate("comicDrama.square11SocialMedia") },
-]);
-
-const getAspectRatios = (translate = translateMessage) => ([
-    { value: "9:16", label: translate("comicDrama.message916ShortVideoDrama") },
-    { value: "16:9", label: translate("comicDrama.message169LongVideoFilm") },
-    { value: "1:1", label: translate("comicDrama.message11Square_f475e5") },
-    { value: "4:3", label: translate("comicDrama.message43Classic") },
-    { value: "2.35:1", label: translate("comicDrama.message2351CinematicWidescreen") },
-]);
-
-const getStylePresets = (translate = translateMessage) => ([
-    translate("comicDrama.realisticChinese3dAnimationDetailedModelingCinematicVolumetricLightAnd"),
-    translate("comicDrama.chineseInkAndFineLinePaintingSoftColorWashesNegative"),
-    translate("comicDrama.retroJapaneseAnimationHandDrawnCelShadingFilmGrainAnd"),
-    translate("comicDrama.cinematicCyberpunkNeonReflectionsOnRainyStreetsMechanicalStructuresAnd"),
-    translate("comicDrama.cinematicLiveActionShortDramaDetailed8kLookShallowDepth"),
-    translate("comicDrama.warm3dAnimationHandmadeClayStyleSoftWarmColorsAnd"),
-    translate("comicDrama.americanSuperheroComicStylePainterlyRenderingBoldShadowsAndDynamic"),
-]);
+const getOrientations = getComicDramaOrientations;
+const getAspectRatios = getComicDramaAspectRatios;
+const getStylePresets = getComicDramaStylePresets;
 
 const getPlatformPresets = (translate = translateMessage) => ([
     { value: "抖音", label: translate("comicDrama.douyin") },

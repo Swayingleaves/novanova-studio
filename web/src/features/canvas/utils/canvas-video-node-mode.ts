@@ -5,7 +5,7 @@ import type { VideoGenerationMode } from "@/features/settings/stores/use-config-
 import { applyCanvasNodeAttributes, isAssetCardNode, isAudioNode, isImageNode, isVideoNode, updateCanvasNodeFrame } from "../domain/canvas-node";
 import type { CanvasConnection, CanvasNode, CanvasVideoNode } from "../types";
 import { resolveAssetCardOutputs } from "./asset-card-references";
-import { buildNodeGenerationReferences, getGenerationResourceNodes } from "./canvas-resource-references";
+import { buildGraphIndex, buildNodeGenerationReferences, getGenerationResourceNodes, getGenerationResourceNodesFromIndex } from "./canvas-resource-references";
 
 /** 视频节点的参考素材数量，按来源与素材类型分组。 */
 export type CanvasVideoNodeReferenceCounts = {
@@ -133,10 +133,13 @@ export function synchronizeVideoNodeGenerationModes(
     options?: CanvasVideoModeSyncOptions,
 ): CanvasVideoNodeGenerationModeSyncResult {
     const connectedMediaCounts = new Map<string, number>();
+    const hasVideoNode = nodes.some(isVideoNode);
+    if (!hasVideoNode) return { nodes, connectedMediaCounts };
+    const graph = buildGraphIndex(nodes, connections);
     let changed = false;
     const synchronizedNodes = nodes.map((node) => {
         if (!isVideoNode(node)) return node;
-        const resources = getGenerationResourceNodes(node.id, nodes, connections, options?.assets);
+        const resources = getGenerationResourceNodesFromIndex(node.id, graph, options?.assets);
         const counts = countVideoReferences(node, resources, options);
         const connectedMediaCount = counts.connected.image + counts.connected.video + counts.connected.audio;
         connectedMediaCounts.set(node.id, connectedMediaCount);

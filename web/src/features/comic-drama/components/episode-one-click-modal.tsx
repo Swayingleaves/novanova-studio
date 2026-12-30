@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, App, Button, Checkbox, Modal, Radio, Select, Spin } from "antd";
+import { Alert, App, AutoComplete, Button, Checkbox, Modal, Radio, Select, Spin } from "antd";
 import { ChevronDown, ChevronRight, Coins, Sparkles } from "lucide-react";
 
 import { sizeFromAspectRatio } from "@/features/generation/components/video-settings-panel";
@@ -17,6 +17,12 @@ import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import {
+    DEFAULT_NARRATIVE_RHYTHM,
+    filterNarrativeRhythmPresets,
+    finalizeNarrativeRhythm,
+    normalizeNarrativeRhythmInput,
+} from "../lib/narrative-rhythm";
+import {
     loadAssetImageLastUsedSettings,
     loadShotGenerationLastUsedSettings,
     readAssetImageLastUsedSettingsCache,
@@ -25,7 +31,6 @@ import {
     saveShotGenerationLastUsedSettings,
 } from "../lib/shot-generation-last-used-settings";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
-import { useVideoExportSettingsStore } from "../stores/use-video-export-settings-store";
 import type { ComicDramaEpisodePipeline, ComicDramaShot } from "../types";
 
 type EpisodeOneClickModalProps = {
@@ -48,7 +53,6 @@ export function EpisodeOneClickModal({
     const { handleGenerationError } = useComicDramaErrorGuide();
     const config = useEffectiveConfig();
     const workspace = useComicDramaStore((state) => state.workspace);
-    const videoExportEnabled = useVideoExportSettingsStore((state) => state.enabled);
     const [highlightedModelField, setHighlightedModelField] = useState<"textModel" | "imageModel" | "videoModel" | null>(null);
     const modelSectionRef = useRef<HTMLDivElement>(null);
 
@@ -63,8 +67,21 @@ export function EpisodeOneClickModal({
     const [imageModel, setImageModel] = useState("");
     const [videoModel, setVideoModel] = useState("");
     const [shotDuration, setShotDuration] = useState<ComicDramaShotDurationLevel>("medium");
-    const [rhythm, setRhythm] = useState("紧凑利落");
+    const [rhythm, setRhythm] = useState(DEFAULT_NARRATIVE_RHYTHM);
     const [videoResolution, setVideoResolution] = useState("720p");
+    const rhythmOptions = useMemo(
+        () =>
+            filterNarrativeRhythmPresets(rhythm).map((item) => ({
+                value: item.value,
+                label: (
+                    <div className="flex items-center justify-between gap-3">
+                        <span>{item.value}</span>
+                        <span className="truncate text-[11px] text-[var(--studio-muted)]">{item.hint}</span>
+                    </div>
+                ),
+            })),
+        [rhythm],
+    );
 
     const [assetCredits, setAssetCredits] = useState<string | null>(null);
     const [videoCredits, setVideoCredits] = useState<string | null>(null);
@@ -118,6 +135,7 @@ export function EpisodeOneClickModal({
         setImageModel(lastAsset.model && config.imageModels.includes(lastAsset.model) ? lastAsset.model : config.imageModel || "");
         setVideoModel(lastVideo.model && config.videoModels.includes(lastVideo.model) ? lastVideo.model : config.videoModel || "");
         setVideoResolution(lastVideo.vquality || config.vquality || "720p");
+        setRhythm(DEFAULT_NARRATIVE_RHYTHM);
         setIncludeSplit(needsSplit);
         setIncludeAssets(needsSplit || gaps.missingAssetVersionIds.length > 0);
         setIncludePrompts(needsSplit || gaps.missingPromptShotIds.length > 0);
@@ -236,7 +254,7 @@ export function EpisodeOneClickModal({
                 imageModel,
                 videoModel,
                 shotDuration,
-                rhythm,
+                rhythm: finalizeNarrativeRhythm(rhythm),
                 videoSize,
                 videoResolution,
                 confirmed: true,
@@ -354,13 +372,11 @@ export function EpisodeOneClickModal({
                         </span>
                     </label>
 
-                    {videoExportEnabled ? (
-                        <Alert
-                            type="info"
-                            showIcon
-                            title="全部镜头视频就绪后，可在「成片预览」页一键使用浏览器本地合成 MP4，预览满意后再下载或上传保存到服务端。"
-                        />
-                    ) : null}
+                    <Alert
+                        type="info"
+                        showIcon
+                        title="全部镜头视频就绪后，可在「成片预览」页一键使用浏览器本地合成 MP4，预览满意后再下载或上传保存到服务端。"
+                    />
                 </div>
 
                 {/* 执行策略 */}
@@ -375,7 +391,7 @@ export function EpisodeOneClickModal({
                             <div className="text-xs font-semibold text-[var(--studio-ink)]">关键节点停顿（推荐）</div>
                             <div className="text-[11px] text-[var(--studio-muted)]">拆镜头与补资产图后暂停确认，再消耗视频积分</div>
                         </Radio>
-                        <Radio value="auto" className="!m-0 rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface)] p-2.5">
+                        <Radio value="auto" className="m-0! rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface)] p-2.5">
                             <div className="text-xs font-semibold text-[var(--studio-ink)]">全自动直出（省心）</div>
                             <div className="text-[11px] text-[var(--studio-muted)]">一路自动跑完所有勾选步骤直到导出成片</div>
                         </Radio>
@@ -444,22 +460,22 @@ export function EpisodeOneClickModal({
                             <div className="grid grid-cols-3 gap-3">
                                 <div>
                                     <label className="mb-1 block text-xs text-[var(--studio-muted)]">叙事节奏</label>
-                                    <Select
-                                        className="w-full"
+                                    <AutoComplete
+                                        className="w-full!"
                                         value={rhythm}
-                                        onChange={setRhythm}
-                                        options={[
-                                            { value: "紧凑利落", label: "紧凑利落" },
-                                            { value: "高潮反转", label: "高潮反转" },
-                                            { value: "舒缓写意", label: "舒缓写意" },
-                                            { value: "激烈打斗", label: "激烈打斗" },
-                                        ]}
+                                        onChange={(next) => setRhythm(normalizeNarrativeRhythmInput(next))}
+                                        placeholder="选择预设或自定义输入"
+                                        allowClear
+                                        suffixIcon={<ChevronDown className="size-3.5 text-[var(--studio-muted)]" />}
+                                        popupMatchSelectWidth={false}
+                                        styles={{ popup: { root: { minWidth: 240 } } }}
+                                        options={rhythmOptions}
                                     />
                                 </div>
                                 <div>
                                     <label className="mb-1 block text-xs text-[var(--studio-muted)]">单镜时长档位</label>
                                     <Select
-                                        className="w-full"
+                                        className="w-full!"
                                         value={shotDuration}
                                         onChange={setShotDuration}
                                         options={[
@@ -467,13 +483,14 @@ export function EpisodeOneClickModal({
                                             { value: "medium", label: "中等 (5~8s)" },
                                             { value: "long", label: "较长 (10~15s)" },
                                             { value: "extraLong", label: "超长 (固定 30s)" },
+                                            { value: "ultraLong", label: "超长 (固定 45s)" },
                                         ]}
                                     />
                                 </div>
                                 <div>
                                     <label className="mb-1 block text-xs text-[var(--studio-muted)]">视频清晰度</label>
                                     <Select
-                                        className="w-full"
+                                        className="w-full!"
                                         value={videoResolution}
                                         onChange={(val) => {
                                             setVideoResolution(val);

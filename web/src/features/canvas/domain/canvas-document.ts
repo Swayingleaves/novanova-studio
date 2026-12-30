@@ -45,7 +45,7 @@ export function renameCanvasDocument(document: CanvasDocument, title: string, no
 }
 
 export function replaceCanvasScene(document: CanvasDocument, scene: CanvasScene, now: string): CanvasDocument {
-    if (areCanvasValuesEqual(scene, document.scene)) return document;
+    if (areCanvasScenesEqual(scene, document.scene)) return document;
 
     return {
         ...document,
@@ -55,6 +55,30 @@ export function replaceCanvasScene(document: CanvasDocument, scene: CanvasScene,
         },
         scene,
     };
+}
+
+function areCanvasScenesEqual(left: CanvasScene, right: CanvasScene): boolean {
+    if (left === right) return true;
+    if (
+        left.viewport.offsetX !== right.viewport.offsetX
+        || left.viewport.offsetY !== right.viewport.offsetY
+        || left.viewport.zoom !== right.viewport.zoom
+    ) {
+        return false;
+    }
+    if (left.nodes === right.nodes && left.connections === right.connections) {
+        return true;
+    }
+    if (left.nodes.length !== right.nodes.length || left.connections.length !== right.connections.length) {
+        return false;
+    }
+    for (let index = 0; index < left.nodes.length; index += 1) {
+        if (!areCanvasValuesEqual(left.nodes[index], right.nodes[index])) return false;
+    }
+    for (let index = 0; index < left.connections.length; index += 1) {
+        if (!areCanvasValuesEqual(left.connections[index], right.connections[index])) return false;
+    }
+    return true;
 }
 
 export function replaceCanvasConversation(document: CanvasDocument, conversation: CanvasConversation, now: string): CanvasDocument {

@@ -110,18 +110,36 @@ export function readCanvasNodePrompt(node: CanvasNode): string {
     return isImageNode(node) || node.kind === "video" ? node.generation.prompt : "";
 }
 
+/** 判断节点矩形是否被框选矩形完整包裹。 */
+export function isFrameEnclosedByRectangle(
+    frame: { x: number; y: number; width: number; height: number },
+    rectangle: { left: number; top: number; right: number; bottom: number },
+): boolean {
+    return (
+        rectangle.left <= frame.x
+        && rectangle.top <= frame.y
+        && rectangle.right >= frame.x + frame.width
+        && rectangle.bottom >= frame.y + frame.height
+    );
+}
+
+/** 框选命中判定：普通节点相交即选中，背景板需被框选矩形完整包裹才选中。 */
 export function selectCanvasNodesInRectangle(
     nodes: CanvasNode[],
     rectangle: { left: number; top: number; right: number; bottom: number },
 ): string[] {
     return nodes
         .filter((node) => {
-            const nodeRight = node.frame.position.x + node.frame.width;
-            const nodeBottom = node.frame.position.y + node.frame.height;
+            const { position, width, height } = node.frame;
+            if (isBackgroundNode(node)) {
+                return isFrameEnclosedByRectangle({ x: position.x, y: position.y, width, height }, rectangle);
+            }
+            const nodeRight = position.x + width;
+            const nodeBottom = position.y + height;
             return rectangle.left < nodeRight
-                && rectangle.right > node.frame.position.x
+                && rectangle.right > position.x
                 && rectangle.top < nodeBottom
-                && rectangle.bottom > node.frame.position.y;
+                && rectangle.bottom > position.y;
         })
         .map((node) => node.id);
 }

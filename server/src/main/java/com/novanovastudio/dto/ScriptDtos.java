@@ -85,6 +85,7 @@ public final class ScriptDtos {
     /** 人物文字设定。 */
     public record Character(
             @NotBlank @Size(max = 64) String id, @NotBlank @Size(max = 120) String name,
+            @Size(max = 40) String gender,
             @Size(max = 4000) String identity, @Size(max = 40) String age, @Size(max = 120) String occupation,
             @Size(max = 80) String roleType, @Size(max = 8000) String personality,
             @Size(max = 8000) String valuesDescription, @Size(max = 8000) String goal,
@@ -93,6 +94,80 @@ public final class ScriptDtos {
             @Size(max = 8000) String habits, @Size(max = 8000) String speechStyle,
             @Size(max = 16000) String backgroundStory, @Size(max = 16000) String characterArc,
             @Min(0) int sortOrder) {
+        /** 显式声明规范构造器并归一化 gender，兼容缺少 gender 的历史快照与模型同义词。 */
+        @com.alibaba.fastjson2.annotation.JSONCreator
+        public Character {
+            gender = normalizeGender(gender);
+        }
+
+        /** 兼容不包含 gender 的既有 18 参数构造调用。 */
+        public Character(
+                String id, String name, String identity, String age, String occupation,
+                String roleType, String personality, String valuesDescription, String goal,
+                String desire, String fear, String motivation, String appearanceDescription,
+                String habits, String speechStyle, String backgroundStory, String characterArc,
+                int sortOrder) {
+            this(id, name, "", identity, age, occupation, roleType, personality, valuesDescription,
+                    goal, desire, fear, motivation, appearanceDescription, habits, speechStyle,
+                    backgroundStory, characterArc, sortOrder);
+        }
+
+        /** 归一化人物性别或视觉性别特征枚举，未知值安全回退空串。 */
+        public static String normalizeGender(String value) {
+            if (value == null || value.isBlank()) {
+                return "";
+            }
+            String normalized = value.trim().toLowerCase(java.util.Locale.ROOT)
+                    .replace("　", "")
+                    .replaceAll("\\s+", "");
+            int parenIdx = normalized.indexOf('(');
+            if (parenIdx < 0) parenIdx = normalized.indexOf('（');
+            if (parenIdx > 0) {
+                normalized = normalized.substring(0, parenIdx);
+            }
+            return switch (normalized) {
+                case "male", "m", "man", "boy", "男", "男性", "男人", "男生", "少年", "青年男性", "成年男性", "中年男性", "老年男性", "老翁", "先生" -> "male";
+                case "female", "f", "woman", "girl", "女", "女性", "女人", "女生", "少女", "青年女性", "成年女性", "中年女性", "老年女性", "老妇", "女士" -> "female";
+                case "masculine", "masculine-leaning", "偏男", "偏男性", "偏男性特征", "偏男性向", "男性向", "男性化", "偏阳刚" -> "masculine";
+                case "feminine", "feminine-leaning", "偏女", "偏女性", "偏女性特征", "偏女性向", "女性向", "女性化", "偏阴柔" -> "feminine";
+                case "androgynous", "neutral", "unisex", "nonbinary", "non-binary", "中性", "中性气质", "中性特征", "雌雄莫辨", "无明显性别特征", "双性" -> "androgynous";
+                case "none", "genderless", "agender", "n/a", "na", "无性别", "无", "非人", "无性别非人类", "无性别非人类形态" -> "none";
+                default -> {
+                    if (normalized.startsWith("偏男") || normalized.contains("男性向") || normalized.contains("男性特征")) yield "masculine";
+                    if (normalized.startsWith("偏女") || normalized.contains("女性向") || normalized.contains("女性特征")) yield "feminine";
+                    if (normalized.startsWith("中性") || normalized.contains("雌雄莫辨")) yield "androgynous";
+                    if (normalized.contains("无性别")) yield "none";
+                    if (normalized.equals("男") || normalized.startsWith("男/")) yield "male";
+                    if (normalized.equals("女") || normalized.startsWith("女/")) yield "female";
+                    yield "";
+                }
+            };
+        }
+
+        /** 返回用于生图提示词、声线偏好与写作上下文的中文性别语义文本。 */
+        public static String genderVisualLabel(String value) {
+            return switch (normalizeGender(value)) {
+                case "male" -> "男性";
+                case "female" -> "女性";
+                case "masculine" -> "非人类，偏男性特征（男性向外观）";
+                case "feminine" -> "非人类，偏女性特征（女性向外观）";
+                case "androgynous" -> "中性气质外观";
+                case "none" -> "无性别非人类形态";
+                default -> "";
+            };
+        }
+
+        /** 返回用于声线描述的简洁中文性别标签；无性别/未知返回空串。 */
+        public static String genderVoiceLabel(String value) {
+            return switch (normalizeGender(value)) {
+                case "male" -> "男性";
+                case "female" -> "女性";
+                case "masculine" -> "偏男性特征";
+                case "feminine" -> "偏女性特征";
+                case "androgynous" -> "中性";
+                default -> "";
+            };
+        }
     }
 
     /** 人物关系。 */
@@ -130,9 +205,23 @@ public final class ScriptDtos {
                                  @NotBlank @Size(max = 160) String title, @Size(max = 16000) String summary,
                                  @Size(max = 12000) String keyEvents, @Size(max = 12000) String mainConflict,
                                  @Size(max = 12000) String climax, @Size(max = 12000) String endingHook,
+                                 @Size(max = 12000) String openingHook,
                                  @Min(0) @Max(86400) int targetDurationSeconds,
                                  @NotBlank @Pattern(regexp = "planning|draft|complete") String completionStatus,
                                  @Min(0) int sortOrder) {
+        /** 显式声明规范构造器并归一化可选字段，兼容历史快照与缺少 openingHook 的模型输出。 */
+        @com.alibaba.fastjson2.annotation.JSONCreator
+        public EpisodeSummary {
+            openingHook = openingHook == null ? "" : openingHook;
+        }
+
+        /** 兼容不包含 openingHook 的既有 11 参数构造调用。 */
+        public EpisodeSummary(String id, int episodeNumber, String title, String summary, String keyEvents,
+                              String mainConflict, String climax, String endingHook,
+                              int targetDurationSeconds, String completionStatus, int sortOrder) {
+            this(id, episodeNumber, title, summary, keyEvents, mainConflict, climax, endingHook, "",
+                    targetDurationSeconds, completionStatus, sortOrder);
+        }
     }
 
     /**
@@ -140,11 +229,41 @@ public final class ScriptDtos {
      *
      * @param origin 内容来源：{@code original} 来自原著事实，{@code adapted} 为 AI 新增的改编创作。
      *               由服务端归一，模型填其他值或留空都按 {@code original} 处理，避免整批草稿作废。
+     * @param deliveryType 对白/旁白传递方式：{@code normal}、{@code os}、{@code vo}、{@code phone}、{@code broadcast}。
+     *                     由服务端归一，未知值回退 {@code normal}，避免模型填错导致整批草稿作废。
+     * @param emotionCue 表演情绪、语气或微表情提示，与纯台词分离以免污染下游配音。
      */
     public record ScriptBlock(@NotBlank @Size(max = 64) String id,
                               @NotBlank @Pattern(regexp = "action|dialogue|narration|transition") String blockType,
                               @Size(max = 64) String characterId, @Size(max = 30000) String content,
-                              String origin, @Min(0) int sortOrder) {
+                              String origin, String deliveryType, @Size(max = 160) String emotionCue,
+                              @Min(0) int sortOrder) {
+        /** 显式声明规范构造器并归一化新增可选字段。 */
+        @com.alibaba.fastjson2.annotation.JSONCreator
+        public ScriptBlock {
+            deliveryType = normalizeDeliveryType(deliveryType);
+            emotionCue = emotionCue == null ? "" : (emotionCue.length() > 160 ? emotionCue.substring(0, 160) : emotionCue);
+        }
+
+        /** 兼容不包含 deliveryType 和 emotionCue 的既有 6 参数构造调用。 */
+        public ScriptBlock(String id, String blockType, String characterId, String content,
+                           String origin, int sortOrder) {
+            this(id, blockType, characterId, content, origin, "normal", "", sortOrder);
+        }
+
+        /** 归一传递方式枚举，保证历史快照和模型容错输出都能稳定落库。 */
+        public static String normalizeDeliveryType(String value) {
+            if (value == null || value.isBlank()) {
+                return "normal";
+            }
+            return switch (value.trim().toLowerCase(java.util.Locale.ROOT)) {
+                case "os", "inner", "inner_monologue", "innermonologue", "monologue" -> "os";
+                case "vo", "voiceover", "voice_over" -> "vo";
+                case "phone", "call", "telephone" -> "phone";
+                case "broadcast", "radio", "pa", "tv" -> "broadcast";
+                default -> "normal";
+            };
+        }
     }
 
     /** 剧本场次。 */
@@ -393,17 +512,25 @@ public final class ScriptDtos {
             @Min(value = 30, message = "单集时长不能少于30秒") @Max(value = 600, message = "单集时长不能超过600秒")
             Integer episodeDurationSeconds,
             @Min(value = 1, message = "目标集数不能少于1集") @Max(value = 1000, message = "目标集数不能超过1000集")
-            Integer targetEpisodeCount) {
+            Integer targetEpisodeCount,
+            List<Long> skillIds) {
         public GenerateDraftRequest(String projectId, long expectedRevision, String actionType, String targetType,
                                     String targetId, String instruction, String model) {
-            this(projectId, expectedRevision, actionType, targetType, targetId, instruction, model, null, null);
+            this(projectId, expectedRevision, actionType, targetType, targetId, instruction, model, null, null, null);
         }
 
         public GenerateDraftRequest(String projectId, long expectedRevision, String actionType, String targetType,
                                     String targetId, String instruction, String model,
                                     Integer episodeDurationSeconds) {
             this(projectId, expectedRevision, actionType, targetType, targetId, instruction, model,
-                    episodeDurationSeconds, null);
+                    episodeDurationSeconds, null, null);
+        }
+
+        public GenerateDraftRequest(String projectId, long expectedRevision, String actionType, String targetType,
+                                    String targetId, String instruction, String model,
+                                    Integer episodeDurationSeconds, Integer targetEpisodeCount) {
+            this(projectId, expectedRevision, actionType, targetType, targetId, instruction, model,
+                    episodeDurationSeconds, targetEpisodeCount, null);
         }
     }
 

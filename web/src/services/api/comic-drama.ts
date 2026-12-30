@@ -11,6 +11,7 @@ import type {
     ComicDramaAssetInput,
     ComicDramaAssetVersion,
     ComicDramaAssetVersionInput,
+    ComicDramaAsyncOperationStartResponse,
     ComicDramaBatchTask,
     ComicDramaCanvasBinding,
     ComicDramaChangeImpact,
@@ -84,8 +85,18 @@ export function getComicDramaWorkspace(projectId: string) {
     return serverPost<ComicDramaWorkspace>(`${COMIC_DRAMA_PATH}/getWorkspace`, { projectId });
 }
 
-export function initializeComicDramaProject(input: { scriptProjectId: string; projectType?: string }) {
+export function initializeComicDramaProject(input: {
+    scriptProjectId: string;
+    projectType?: string;
+    visualStyle?: string;
+    aspectRatio?: string;
+}) {
     return serverPost<ComicDramaWorkspace>(`${COMIC_DRAMA_PATH}/initializeProject`, input);
+}
+
+/** 幂等从共享剧本补齐尚未承接的人物与场景基础视觉资产。 */
+export function syncComicDramaAssetsFromScript(projectId: string) {
+    return serverPost<ComicDramaWorkspace>(`${COMIC_DRAMA_PATH}/syncAssetsFromScript`, { projectId });
 }
 
 export function updateComicDramaSettings(projectId: string, expectedRevision: number, settings: ComicDramaSettings) {
@@ -117,10 +128,44 @@ export function getComicDramaReadiness(projectId: string) {
     return serverPost<ComicDramaWorkspace["readiness"]>(`${COMIC_DRAMA_PATH}/getReadiness`, { projectId });
 }
 
-export type ComicDramaShotDurationLevel = "short" | "medium" | "long" | "extraLong";
+export type ComicDramaShotDurationLevel = "short" | "medium" | "long" | "extraLong" | "ultraLong";
 
 export function generateComicDramaShotDraft(input: { projectId: string; episodeId?: string; sceneId?: string; shotCount?: number; rhythm: string; focus: string; shotDuration: ComicDramaShotDurationLevel; model: string; confirmed: true }) {
     return serverPost<ComicDramaShotDraft>(`${COMIC_DRAMA_PATH}/generateShotDraft`, input);
+}
+
+/** 异步启动 AI 拆分镜头，返回 operationId 并通过 SSE 推送逐场进度与流式内容。 */
+export function startGenerateComicDramaShotDraftAsync(input: {
+    projectId: string;
+    episodeId?: string;
+    sceneId?: string;
+    shotCount?: number;
+    rhythm: string;
+    focus: string;
+    shotDuration: ComicDramaShotDurationLevel;
+    model: string;
+    confirmed: true;
+}) {
+    return serverPost<ComicDramaAsyncOperationStartResponse>(`${COMIC_DRAMA_PATH}/generateShotDraftAsync`, input);
+}
+
+/** 异步启动批量或单镜最终提示词合成，返回 operationId 并通过 SSE 推送逐镜进度与流式内容。 */
+export function startComposeComicDramaPromptsAsync(input: {
+    projectId: string;
+    expectedRevision: number;
+    shotIds: string[];
+    model: string;
+    confirmed: true;
+    instruction?: string;
+    mode?: "regenerate" | "refine";
+    skipUnchanged?: boolean;
+}) {
+    return serverPost<ComicDramaAsyncOperationStartResponse>(`${COMIC_DRAMA_PATH}/composePromptsAsync`, input);
+}
+
+/** 取消正在运行的漫剧异步操作（拆镜头 / 提示词合成）。 */
+export function cancelComicDramaOperation(projectId: string, operationId: string) {
+    return serverPost<boolean>(`${COMIC_DRAMA_PATH}/operation/cancel`, { projectId, operationId });
 }
 
 export function confirmComicDramaShotDraft(projectId: string, expectedRevision: number, draftId: string) {
@@ -346,6 +391,16 @@ export function submitComicDramaQuestionAnswers(input: {
 /** 取消正在执行的漫剧制片助手流式对话。 */
 export function cancelComicDramaAgentChat(projectId: string, sessionId: string) {
     return serverPost<void>(`${COMIC_DRAMA_PATH}/agent/cancelChat`, { projectId, sessionId });
+}
+
+/** 追加一条前端产生的漫剧制片助手对话记录（如确认卡片、缺项引导、任务结果）。 */
+export function appendComicDramaAgentMessage(input: {
+    projectId: string;
+    role: "user" | "assistant";
+    text: string;
+    meta?: string;
+}) {
+    return serverPost<void>(`${COMIC_DRAMA_PATH}/agent/appendMessage`, input);
 }
 
 /** 重置当前项目的制片助手会话。 */

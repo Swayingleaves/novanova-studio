@@ -286,6 +286,20 @@ public class EpisodeBodiesService {
     public Map<String, Object> bodyInput(NovelAdaptationJobRepository.Job job, ScriptDtos.ProjectSnapshot snapshot,
                                          String episodeId, List<String> factIds,
                                          Map<String, StoryBibleRepository.Item> factIndex) {
+        return bodyInput(job, snapshot, episodeId, factIds, factIndex, null, Map.of());
+    }
+
+    /**
+     * 增强版单集正文模型输入：注入分层表演卡、纯展示人物关系、世界观、上一集衔接窗口、下一集预览及原著引文。
+     * <p>
+     * 严格遵守两项不变量：{@code characters}/{@code locations} 保持真实 UUID 由 {@link ScriptDraftReferences}
+     * 统一翻译为短序号；{@code confirmedFacts} 去除 36 位事实 UUID 改为 {@code factRef: "f1".."fN"}，避免混用。
+     */
+    public Map<String, Object> bodyInput(NovelAdaptationJobRepository.Job job, ScriptDtos.ProjectSnapshot snapshot,
+                                         String episodeId, List<String> factIds,
+                                         Map<String, StoryBibleRepository.Item> factIndex,
+                                         ScriptDtos.EpisodeDetail previousDetail,
+                                         Map<String, List<com.novanovastudio.dto.StoryBibleDtos.Evidence>> evidencesByFactName) {
         ScriptDtos.EpisodeDetail target = snapshot.episodeDetails().stream()
                 .filter(detail -> detail.episode().id().equals(episodeId)).findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.DATA_CONFLICT, "目标分集已不存在，请刷新后重试"));
@@ -293,30 +307,64 @@ public class EpisodeBodiesService {
         int episodeSeconds = target.episode().targetDurationSeconds() > 0
                 ? ScriptDurationBudget.clampEpisodeSeconds(target.episode().targetDurationSeconds())
                 : ScriptDurationBudget.clampEpisodeSeconds(settings.episodeDurationSeconds());
-        String instruction = "根据confirmedFacts中的已确认事实与targetEpisode的分集规划，为本集写出完整场次与正文。"
+        String instruction = "根据confirmedFacts中的已确认事实、sourceExcerpts中的原著参考引文与targetEpisode的分集规划，为本集写出完整场次与正文。"
                 + "改编形式=" + settings.format() + "；单集秒数=" + episodeSeconds
                 + "；节奏=" + settings.pacing() + "；改编程度=" + settings.adaptationLevel() + "。"
                 + ScriptDurationBudget.episodeBodyInstruction(episodeSeconds)
-                + "characters和locations是正式剧本的引用列表，只列出本集事实涉及的人物与地点："
+                + "characters和locations是正式剧本的引用列表，核心实体已附带表演卡与氛围设定："
+                + "严格对照character的personality、speechStyle、habits及characterRelations写台词与动作，避免角色千人一面；"
                 + "场次characterIds与对白characterId只能使用characters中的id，"
                 + "场次内所有对白块的characterId（含电话或画外音）都必须同时列入该场次的characterIds，"
                 + "场次locationId只能使用locations中的id，没有对应正式地点时留空；"
                 + "需要列表中不存在的人物或地点时，用动作或旁白描述，不得编造引用标识。"
-                + "confirmedFacts中的id是故事知识库事实标识，不能作为人物或地点引用，也不能自行创建引用标识。"
+                + "confirmedFacts中的factRef仅供剧情事实参考，不能作为人物或地点引用，也不能自行创建引用标识。"
                 + "场次编号与排序由服务端覆写，不要自行编号；不得增删其他分集。"
                 + "不得把推测当作原文事实；正文块origin填original表示来自原著事实，填adapted表示AI新增的情节或对白；"
                 + "正文内容里只写剧本本身，不要写【改编创作】之类的标记。";
-        List<JSONObject> facts = factModels(factIndex, factIds);
-        String referenceText = episodeReferenceText(target.episode(), facts);
+        List<JSONObject> rawFacts = factModels(factIndex, factIds);
+        List<JSONObject> facts = EpisodeWritingContextBuilder.stripFactIdsToShortRefs(rawFacts);
+        String referenceText = episodeReferenceText(target.episode(), rawFacts);
+        Set<String> participants = factParticipants(rawFacts);
+        Set<String> factLocs = factLocations(rawFacts);
+
+        List<ScriptDtos.Character> keptCharacters = filterCharacters(target, participants, referenceText, snapshot.project().characters());
+        List<ScriptDtos.Location> keptLocations = filterLocations(target, factLocs, referenceText, snapshot.project().locations());
+        Set<String> coreCharacterIds = EpisodeWritingContextBuilder.recallCoreCharacterIds(target, keptCharacters, participants);
+        Set<String> coreLocationIds = EpisodeWritingContextBuilder.recallCoreLocationIds(target, keptLocations, factLocs);
+
+        ScriptDtos.EpisodeSummary[] adjacent = EpisodeWritingContextBuilder.findAdjacentSummaries(
+                snapshot.project().episodes(), episodeId);
+        JSONObject previousContext = EpisodeWritingContextBuilder.buildPreviousEpisodeContext(
+                adjacent[0], previousDetail, snapshot.project().characters(), snapshot.project().locations());
+        JSONObject nextPreview = EpisodeWritingContextBuilder.buildNextEpisodePreview(adjacent[1]);
+        List<JSONObject> displayRelations = EpisodeWritingContextBuilder.buildDisplayRelations(
+                snapshot.project().characterRelations(), snapshot.project().characters(), coreCharacterIds);
+        JSONObject worldContext = EpisodeWritingContextBuilder.buildWorldContext(
+                snapshot.project().worldSetting(), snapshot.project().worldItems());
+        List<JSONObject> sourceExcerpts = EpisodeWritingContextBuilder.selectPrioritySourceExcerpts(evidencesByFactName);
+
         Map<String, Object> context = new LinkedHashMap<>();
         context.put("overview", snapshot.project().overview());
         context.put("outline", snapshot.project().outlineSections());
+        if (!worldContext.isEmpty()) {
+            context.put("worldContext", worldContext);
+        }
         context.put("targetEpisode", target);
-        context.put("characters", episodeCharacters(target, factParticipants(facts), referenceText,
-                snapshot.project().characters()));
-        context.put("locations", episodeLocations(target, factLocations(facts), referenceText,
-                snapshot.project().locations()));
+        context.put("characters", EpisodeWritingContextBuilder.buildCharacterViews(keptCharacters, coreCharacterIds));
+        context.put("locations", EpisodeWritingContextBuilder.buildLocationViews(keptLocations, coreLocationIds));
+        if (!displayRelations.isEmpty()) {
+            context.put("characterRelations", displayRelations);
+        }
+        if (previousContext != null) {
+            context.put("previousEpisodeContext", previousContext);
+        }
+        if (nextPreview != null) {
+            context.put("nextEpisodePreview", nextPreview);
+        }
         context.put("confirmedFacts", facts);
+        if (!sourceExcerpts.isEmpty()) {
+            context.put("sourceExcerpts", sourceExcerpts);
+        }
         context.put("adaptationSettings", settings);
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("requestType", "draft");
@@ -326,6 +374,27 @@ public class EpisodeBodiesService {
         input.put("instruction", instruction);
         input.put("context", context);
         return input;
+    }
+
+    private List<ScriptDtos.Character> filterCharacters(ScriptDtos.EpisodeDetail target, Set<String> participants,
+                                                        String referenceText, List<ScriptDtos.Character> all) {
+        List<ScriptDtos.Character> kept = all.stream()
+                .filter(character -> referencesName(participants, character.name())
+                        || mentionedInText(referenceText, character.name())
+                        || target.scenes().stream()
+                                .anyMatch(scene -> scene.characterIds().contains(character.id())))
+                .toList();
+        return kept.isEmpty() ? all : kept;
+    }
+
+    private List<ScriptDtos.Location> filterLocations(ScriptDtos.EpisodeDetail target, Set<String> locations,
+                                                      String referenceText, List<ScriptDtos.Location> all) {
+        List<ScriptDtos.Location> kept = all.stream()
+                .filter(location -> referencesName(locations, location.name())
+                        || mentionedInText(referenceText, location.name())
+                        || target.scenes().stream().anyMatch(scene -> location.id().equals(scene.locationId())))
+                .toList();
+        return kept.isEmpty() ? all : kept;
     }
 
     /**

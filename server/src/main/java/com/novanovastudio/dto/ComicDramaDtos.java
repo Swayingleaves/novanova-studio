@@ -100,9 +100,18 @@ public final class ComicDramaDtos {
 
     /** 镜头拆分草稿。 */
     public record ShotDraft(String id, String projectId, String scopeType, String scopeId,
-                            long baseProjectRevision, long baseScriptRevision, String instruction, String model,
+                            long baseProjectRevision, long baseScriptRevision, String baseScopeDigest,
+                            String instruction, String model,
                             JSONObject draftData, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits, String status,
                             OffsetDateTime createdAt, OffsetDateTime confirmedAt) {
+        /** 兼容不包含 baseScopeDigest 的既有 13 参数构造调用。 */
+        public ShotDraft(String id, String projectId, String scopeType, String scopeId,
+                         long baseProjectRevision, long baseScriptRevision, String instruction, String model,
+                         JSONObject draftData, BigDecimal chargedCredits, String status,
+                         OffsetDateTime createdAt, OffsetDateTime confirmedAt) {
+            this(id, projectId, scopeType, scopeId, baseProjectRevision, baseScriptRevision, "",
+                    instruction, model, draftData, chargedCredits, status, createdAt, confirmedAt);
+        }
     }
 
     /** 镜头提示词版本。 */
@@ -216,7 +225,13 @@ public final class ComicDramaDtos {
 
     /** 初始化漫剧项目请求。 */
     public record InitializeProjectRequest(@NotBlank @Size(max = 64) String scriptProjectId,
-                                           @Size(max = 32) String projectType) {
+                                           @Size(max = 32) String projectType,
+                                           @Size(max = 8000) String visualStyle,
+                                           @Pattern(regexp = "^$|9:16|16:9|1:1|3:4|4:3|2:3|3:2|21:9") String aspectRatio) {
+        /** 兼容既有 2 参数构造调用。 */
+        public InitializeProjectRequest(String scriptProjectId, String projectType) {
+            this(scriptProjectId, projectType, null, null);
+        }
     }
 
     /** 更新生产设置请求。 */
@@ -250,13 +265,13 @@ public final class ComicDramaDtos {
 
     /**
      * 生成镜头草稿请求。
-     * <p>shotDuration 是单镜头时长档位：short 约 5 秒，medium 为 5 到 8 秒，long 为 10 到 15 秒，extraLong 固定 30 秒。</p>
+     * <p>shotDuration 是单镜头时长档位：short 约 5 秒，medium 为 5 到 8 秒，long 为 10 到 15 秒，extraLong 固定 30 秒，ultraLong 固定 45 秒。</p>
      */
     public record GenerateShotDraftRequest(@NotBlank @Size(max = 64) String projectId,
                                            @Size(max = 64) String episodeId, @Size(max = 64) String sceneId,
                                            @Min(1) @Max(StoryboardDtos.MAX_SHOT_COUNT) Integer shotCount, @Size(max = 120) String rhythm,
                                            @Size(max = 8000) String focus,
-                                           @NotBlank @Pattern(regexp = "short|medium|long|extraLong") String shotDuration,
+                                           @NotBlank @Pattern(regexp = "short|medium|long|extraLong|ultraLong") String shotDuration,
                                            @NotBlank @Size(max = 256) String model,
                                            @AssertTrue(message = "生成镜头草稿前必须明确确认费用") boolean confirmed) {
     }
@@ -349,10 +364,19 @@ public final class ComicDramaDtos {
                                         @NotEmpty @Size(max = 100, message = "单次批量合成最多支持100个镜头") List<@NotBlank @Size(max = 64) String> shotIds,
                                         @NotBlank @Size(max = 256) String model,
                                         Long expectedPricingRevision,
-                                        @AssertTrue(message = "合成提示词前必须明确确认费用") boolean confirmed) {
+                                        @AssertTrue(message = "合成提示词前必须明确确认费用") boolean confirmed,
+                                        @Size(max = 2000) String instruction,
+                                        @Size(max = 32) String mode,
+                                        Boolean skipUnchanged) {
         /** 兼容5参构造。 */
         public ComposePromptsRequest(String projectId, long expectedRevision, List<String> shotIds, String model, boolean confirmed) {
-            this(projectId, expectedRevision, shotIds, model, null, confirmed);
+            this(projectId, expectedRevision, shotIds, model, null, confirmed, null, null, null);
+        }
+
+        /** 兼容6参构造。 */
+        public ComposePromptsRequest(String projectId, long expectedRevision, List<String> shotIds, String model,
+                                     Long expectedPricingRevision, boolean confirmed) {
+            this(projectId, expectedRevision, shotIds, model, expectedPricingRevision, confirmed, null, null, null);
         }
     }
 
@@ -538,18 +562,19 @@ public final class ComicDramaDtos {
                                        List<Long> skillIds,
                                        List<com.novanovastudio.agent.dto.AgentTimelineItem> timeline,
                                        Map<String, Object> suspendedQuestion,
-                                       ActiveAgentTurn activeTurn) {
+                                       ActiveAgentTurn activeTurn,
+                                       List<ActiveOperationSnapshot> activeOperations) {
         /** 保留两参数构造方式。 */
         public AgentHistoryResponse(String sessionId,
                                     List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages) {
-            this(sessionId, messages, List.of(), List.of(), null, null);
+            this(sessionId, messages, List.of(), List.of(), null, null, List.of());
         }
 
         /** 保留三参数构造方式。 */
         public AgentHistoryResponse(String sessionId,
                                     List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages,
                                     List<Long> skillIds) {
-            this(sessionId, messages, skillIds, List.of(), null, null);
+            this(sessionId, messages, skillIds, List.of(), null, null, List.of());
         }
 
         /** 保留五参数构造方式。 */
@@ -558,8 +583,94 @@ public final class ComicDramaDtos {
                                     List<Long> skillIds,
                                     List<com.novanovastudio.agent.dto.AgentTimelineItem> timeline,
                                     Map<String, Object> suspendedQuestion) {
-            this(sessionId, messages, skillIds, timeline, suspendedQuestion, null);
+            this(sessionId, messages, skillIds, timeline, suspendedQuestion, null, List.of());
         }
+
+        /** 保留六参数构造方式。 */
+        public AgentHistoryResponse(String sessionId,
+                                    List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages,
+                                    List<Long> skillIds,
+                                    List<com.novanovastudio.agent.dto.AgentTimelineItem> timeline,
+                                    Map<String, Object> suspendedQuestion,
+                                    ActiveAgentTurn activeTurn) {
+            this(sessionId, messages, skillIds, timeline, suspendedQuestion, activeTurn, List.of());
+        }
+    }
+
+    /** 漫剧异步操作单项快照（场次拆镜或单镜提示词合成）。 */
+    public record OperationItemSnapshot(
+            /** 子项标识（如 seg-0 或 shotId）。 */
+            String id,
+            /** 子项名称（如「第1场 · 书房」或「镜头 #3」）。 */
+            String name,
+            /** 子项辅助说明（如「预计约 3 镜」或产出镜数）。 */
+            String meta,
+            /** 子项状态：pending / running / warning / done / failed。 */
+            String status,
+            /** 子项右侧状态文案（如「排队中」「执行中」「第1次重试」「已完成」）。 */
+            String statusText,
+            /** 子项补充详情或失败原因（可持久化）。 */
+            String detailText,
+            /** 执行中累积的思考流预览（仅内存保留，不落库）。 */
+            String streamThinking,
+            /** 执行中累积的生成文本预览（仅内存保留，不落库）。 */
+            String streamOutput,
+            /** 子项执行耗时毫秒数。 */
+            long durationMs,
+            /** 子项已消耗积分。 */
+            @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits,
+            /** 子项已消耗总 Token 数。 */
+            long totalTokens) {
+    }
+
+    /** 漫剧异步操作整体快照，用于页面刷新或切回时续接进度。 */
+    public record ActiveOperationSnapshot(
+            /** 操作唯一标识。 */
+            String operationId,
+            /** 所属漫剧项目标识。 */
+            String projectId,
+            /** 操作类型：splitShots / composePrompts。 */
+            String kind,
+            /** 进度卡片标题。 */
+            String title,
+            /** 使用的文本模型名称。 */
+            String model,
+            /** 操作整体状态：running / done / failed / canceled。 */
+            String status,
+            /** 头部实时汇总文案。 */
+            String summary,
+            /** 子项总数。 */
+            int totalCount,
+            /** 已完成子项数。 */
+            int completedCount,
+            /** 失败子项数。 */
+            int failedCount,
+            /** 当前累计消耗积分。 */
+            @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal chargedCredits,
+            /** 当前累计消耗 Token 数。 */
+            long totalTokens,
+            /** 操作启动时间戳毫秒数。 */
+            long startedAt,
+            /** 按顺序排列的子项快照。 */
+            List<OperationItemSnapshot> items) {
+    }
+
+    /** 启动漫剧异步操作响应。 */
+    public record AsyncOperationStartResponse(
+            /** 异步操作标识。 */
+            String operationId,
+            /** 绑定的项目助手会话标识。 */
+            String sessionId,
+            /** 操作初始快照。 */
+            ActiveOperationSnapshot operation) {
+    }
+
+    /** 取消漫剧异步操作请求。 */
+    public record CancelOperationRequest(
+            /** 所属漫剧项目标识。 */
+            @NotBlank @Size(max = 64) String projectId,
+            /** 待取消的操作标识。 */
+            @NotBlank @Size(max = 64) String operationId) {
     }
 
     /** 漫剧制片助手流式回合受理响应。 */
@@ -586,6 +697,14 @@ public final class ComicDramaDtos {
             @NotBlank @Size(max = 64) String sessionId) {
     }
 
+    /** 追加一条前端产生的漫剧制片助手对话记录。 */
+    public record AppendAgentMessageRequest(
+            @NotBlank @Size(max = 64) String projectId,
+            @NotBlank @Pattern(regexp = "user|assistant") String role,
+            @NotBlank @Size(max = 4000) String text,
+            @Size(max = 20000) String meta) {
+    }
+
     /** 单集一键出集流水线记录。 */
     public record EpisodePipeline(String id, String projectId, String episodeId, String executionMode,
                                   String currentStep, String status, JSONObject config, JSONObject progress,
@@ -604,7 +723,7 @@ public final class ComicDramaDtos {
                                               @Size(max = 256) String textModel,
                                               @Size(max = 256) String imageModel,
                                               @Size(max = 256) String videoModel,
-                                              @Pattern(regexp = "short|medium|long|extraLong") String shotDuration,
+                                              @Pattern(regexp = "short|medium|long|extraLong|ultraLong") String shotDuration,
                                               @Size(max = 120) String rhythm,
                                               @Size(max = 32) String videoSize,
                                               @Size(max = 32) String videoResolution,

@@ -2,9 +2,9 @@
 
 import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { Button, Tooltip } from "antd";
-import { Box, Eraser, FolderOpen, Frame, Hand, Image as ImageIcon, LayoutGrid, Redo2, Settings, Trash2, Type, Undo2, Upload, AudioLines, Video, Waves } from "lucide-react";
+import { Box, Eraser, FolderOpen, Frame, Hand, Image as ImageIcon, LayoutGrid, Magnet, Redo2, Settings, Trash2, Type, Undo2, Upload, AudioLines, Video, Waves } from "lucide-react";
 
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
 import type { CanvasBackgroundNode } from "../types";
@@ -37,6 +37,8 @@ type CanvasToolbarProps = {
     onOpenMyAssets: () => void;
     edgeFlowEnabled: boolean;
     onToggleEdgeFlow: () => void;
+    alignmentGuidesEnabled?: boolean;
+    onToggleAlignmentGuides?: () => void;
     onOpenSettings?: () => void;
     selectedBackground?: CanvasBackgroundNode | null;
     onBackgroundTitleChange?: (nodeId: string, title: string) => void;
@@ -54,7 +56,7 @@ type ToolbarAction = {
     dividerBefore?: boolean;
 };
 
-export function CanvasToolbar(props: CanvasToolbarProps) {
+export const CanvasToolbar = memo(function CanvasToolbar(props: CanvasToolbarProps) {
     const theme = useCanvasTheme();
     const toolActions = buildToolbarActions(props);
 
@@ -69,7 +71,7 @@ export function CanvasToolbar(props: CanvasToolbarProps) {
             ))}
         </div>
     );
-}
+});
 
 function BackgroundToolbarSettings({ node, onTitleChange, onColorChange }: { node: CanvasBackgroundNode; onTitleChange?: (nodeId: string, title: string) => void; onColorChange?: (nodeId: string, color: string) => void }) {
     const translate = useTranslation();
@@ -127,6 +129,19 @@ function buildToolbarActions(props: CanvasToolbarProps): ToolbarAction[] {
             active: props.edgeFlowEnabled,
             onClick: props.onToggleEdgeFlow,
         },
+        ...(props.onToggleAlignmentGuides
+            ? [
+                  {
+                      key: "alignment-guides",
+                      label: props.alignmentGuidesEnabled
+                          ? translate("canvas.disableAlignmentGuides")
+                          : translate("canvas.enableAlignmentGuides"),
+                      icon: <Magnet className="size-4" />,
+                      active: props.alignmentGuidesEnabled,
+                      onClick: props.onToggleAlignmentGuides,
+                  },
+              ]
+            : []),
         ...(props.onOpenSettings
             ? [
                   {
@@ -179,7 +194,7 @@ function ToolbarActionItem({ action }: { action: ToolbarAction }) {
                     icon={action.icon}
                     onClick={action.onClick}
                     onMouseEnter={(event) => applyToolbarHover(event.currentTarget, action, theme)}
-                    onMouseLeave={(event) => clearToolbarHover(event.currentTarget)}
+                    onMouseLeave={(event) => clearToolbarHover(event.currentTarget, action)}
                 />
             </Tooltip>
         </>
@@ -217,6 +232,7 @@ function applyToolbarHover(element: HTMLElement, action: ToolbarAction, theme: C
     }
 }
 
-function clearToolbarHover(element: HTMLElement) {
+function clearToolbarHover(element: HTMLElement, action: ToolbarAction) {
+    if (action.active) return;
     element.style.background = "transparent";
 }

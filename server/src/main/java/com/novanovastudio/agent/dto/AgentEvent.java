@@ -453,6 +453,20 @@ public record AgentEvent(
     }
 
     /**
+     * 构造漫剧异步操作实时事件（拆镜头、合成提示词），不绑定对话 requestId 以免干扰聊天流路由。
+     *
+     * @param type String 事件类型：comic-drama-op-init / item / stream / complete
+     * @param sessionId String 项目助手会话ID
+     * @param operationId String 异步操作ID
+     * @param payload Map 事件载荷
+     * @return AgentEvent 漫剧异步操作事件
+     */
+    public static AgentEvent comicDramaOperation(String type, String sessionId, String operationId, Map<String, Object> payload) {
+        return new AgentEvent(type, sessionId, null, null, null, null, null, null, null, null, null, null,
+                null, null, payload, null, operationId, null, null, null, null, null);
+    }
+
+    /**
      * 绑定本轮 Token 与积分消耗汇总。
      */
     public AgentEvent withTokenUsage(TokenUsageSummary usage) {

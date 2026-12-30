@@ -16,8 +16,9 @@ import { readVideoGenerationConstraintIssue } from "@/features/generation/lib/vi
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { modelOptionName, useEffectiveConfig, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
-import { estimateComicDramaGeneration, listComicDramaAssetVersionsByIds, readComicDramaMediaUrl } from "@/services/api/comic-drama";
+import { estimateComicDramaGeneration, listComicDramaAssetVersionsByIds, readComicDramaMediaUrl, startComposeComicDramaPromptsAsync } from "@/services/api/comic-drama";
 import { canvasThemes } from "@/shared/lib/canvas-theme";
+import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { formatTextBillingRate, resolveModelTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
@@ -51,9 +52,15 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
     const { handleGenerationError } = useComicDramaErrorGuide();
     const config = useEffectiveConfig();
     const workspace = useComicDramaStore((state) => state.workspace);
+    const activeOperations = useComicDramaStore((state) => state.activeOperations);
     const createGenerationTask = useComicDramaStore((state) => state.createGenerationTask);
-    const generateFinalVideoPrompt = useComicDramaStore((state) => state.generateFinalVideoPrompt);
-    const composePromptsBatch = useComicDramaStore((state) => state.composePromptsBatch);
+    const runningComposeOp = useMemo(
+        () => activeOperations.find((op) => op.kind === "composePrompts" && op.status === "running") || null,
+        [activeOperations],
+    );
+    const recordMediaTrackerCard = useComicDramaStore((state) => state.recordMediaTrackerCard);
+    const recordAgentCard = useComicDramaStore((state) => state.recordAgentCard);
+    const upsertActiveOperation = useComicDramaStore((state) => state.upsertActiveOperation);
     const navigateToFieldHighlight = useComicDramaStore((state) => state.navigateToFieldHighlight);
 
     const [model, setModel] = useState<string>("");
@@ -256,48 +263,71 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
         setPreviewShotId(shotId);
     };
 
-    const handleComposeMissingPrompts = (shotsToCompose: ComicDramaShot[]) => {
+    const handleComposeMissingPrompts = (
+        shotsToCompose: ComicDramaShot[],
+        preset?: { instruction?: string; mode?: "regenerate" | "refine" },
+    ) => {
         if (shotsToCompose.length === 0) return;
-        if (!projectId || !config.textModel) {
+        if (runningComposeOp) {
+            message.info("当前已有提示词合成任务在运行中，请等待完成");
+            return;
+        }
+        const latestWorkspace = useComicDramaStore.getState().workspace;
+        if (!latestWorkspace || !config.textModel) {
             setPreviewShotId(null);
             onClose();
             navigateToFieldHighlight({ area: "inspector", field: "finalPrompt", shotId: shotsToCompose[0].id });
             return;
         }
         const targetModel = config.textModel;
+        const modelDisplay = modelOptionName(targetModel);
         const rateText = formatTextBillingRate(resolveModelTextBillingConfiguration(config.modelCosts, targetModel));
+        const confirmTitle = shotsToCompose.length === 1
+            ? `${preset?.mode === "refine" ? "精修" : "生成"}镜头 #${shotsToCompose[0].shotNumber} 最终视频提示词`
+            : `批量合成 ${shotsToCompose.length} 个镜头提示词`;
+        const confirmDesc = `使用文本模型「${modelDisplay}」（${rateText}），按实际消耗 Token 实时结算。确认后将在当前弹窗内实时展示进度，完成后自动重新报价，无需离开生视频配置。`;
         modal.confirm({
-            title: shotsToCompose.length === 1 ? "生成最终视频提示词" : `批量合成 ${shotsToCompose.length} 个镜头提示词`,
-            content: `使用文本模型「${modelOptionName(targetModel)}」（${rateText}），按实际消耗 Token 实时结算。是否继续？`,
+            title: confirmTitle,
+            content: confirmDesc,
             okText: "确认生成",
             cancelText: "取消",
             onOk: async () => {
                 setPreviewShotId(null);
-                onClose();
+                recordAgentCard({
+                    title: confirmTitle,
+                    tag: modelDisplay,
+                    description: confirmDesc,
+                    outcome: "confirmed",
+                }, { focus: false });
                 try {
-                    if (shotsToCompose.length === 1) {
-                        const shot = shotsToCompose[0];
-                        await generateFinalVideoPrompt(projectId, shot.id, targetModel);
-                        message.success(`镜头 #${shot.shotNumber} 最终提示词已生成并采用`);
-                    } else {
-                        const res = await composePromptsBatch(
-                            projectId,
-                            shotsToCompose.map((item) => item.id),
-                            targetModel,
-                        );
-                        message.success(`已为 ${res.succeededShotIds.length} 个镜头合成并采用最终提示词`);
-                    }
-                    void refreshCreditWallets().catch(() => undefined);
+                    const started = await startComposeComicDramaPromptsAsync({
+                        projectId: latestWorkspace.projectId,
+                        expectedRevision: latestWorkspace.revision,
+                        shotIds: shotsToCompose.map((item) => item.id),
+                        model: targetModel,
+                        confirmed: true,
+                        instruction: preset?.instruction || undefined,
+                        mode: preset?.mode || "regenerate",
+                    });
+                    upsertActiveOperation(started.operation, started.sessionId);
                 } catch (error) {
+                    recordAgentCard({
+                        title: `${confirmTitle}启动失败`,
+                        tag: modelDisplay,
+                        description: error instanceof Error ? error.message : "合成提示词失败",
+                        outcome: "error",
+                    }, { focus: false });
                     handleGenerationError(error, { shotId: shotsToCompose[0].id });
-                    throw error;
                 }
             },
         });
     };
 
-    const handleComposePromptFromModal = (shot: ComicDramaShot) => {
-        handleComposeMissingPrompts([shot]);
+    const handleComposePromptFromModal = (
+        shot: ComicDramaShot,
+        preset?: { instruction?: string; mode?: "regenerate" | "refine" },
+    ) => {
+        handleComposeMissingPrompts([shot], preset);
     };
 
     const handleCreate = async () => {
@@ -324,6 +354,24 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
         setGenerating(true);
         try {
             const res = await createGenerationTask({ targetType: "shot", targetIds, model, settings: taskSettings });
+            const shotById = new Map(shots.map((shot) => [shot.id, shot]));
+            const charged = creditAmount(res.chargedCredits ?? 0);
+            recordMediaTrackerCard(
+                {
+                    mediaType: "video",
+                    modelLabel: modelOptionName(model),
+                    chargedCredits: charged.greaterThan(0) ? creditText(charged) : undefined,
+                    items: res.mediaResults.map((item, idx) => {
+                        const shot = shotById.get(item.targetId);
+                        return {
+                            mediaId: item.id,
+                            targetId: item.targetId,
+                            name: shot ? `镜头 #${shot.shotNumber}` : `镜头 ${idx + 1}`,
+                        };
+                    }),
+                },
+                { focus: true },
+            );
             message.success(isBatch ? translate("comicDrama.createdCountVideoGenerationTasksStoryboardProgressWillUpdateAutomatically", { value0: res.taskCount }) : translate("comicDrama.videoGenerationTaskCreatedStoryboardProgressWillUpdateAutomatically"));
             onClose();
         } catch (error) {
@@ -545,6 +593,14 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                     </p>
 
                     <div className="mt-auto flex flex-col gap-3 border-t border-[var(--studio-line)] pt-3">
+                        {runningComposeOp ? (
+                            <Alert
+                                type="info"
+                                showIcon
+                                title={`正在合成最终提示词 (${runningComposeOp.completedCount}/${runningComposeOp.totalCount})`}
+                                description="合成完成后将自动刷新提示词并重新计算视频报价，您可保持当前窗口打开。"
+                            />
+                        ) : null}
                         {missingPromptShots.length > 0 ? (
                             <Alert
                                 type="warning"
@@ -594,13 +650,21 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                         <div>
                                             可能在生成最终提示词后新增或更换了资产图。您可以直接点击下方确认继续使用原提示词生成，也可以先优化最终提示词后再生成。
                                         </div>
-                                        <div>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <Button
+                                                size="small"
+                                                type="primary"
+                                                icon={<Sparkles className="size-3" />}
+                                                onClick={() => handleComposeMissingPrompts(staleTargetShots)}
+                                            >
+                                                一键 AI 重写 ({staleTargetShots.length})
+                                            </Button>
                                             <Button
                                                 size="small"
                                                 icon={<Pencil className="size-3" />}
                                                 onClick={() => openPromptEditor(staleTargetShots[0].id, true)}
                                             >
-                                                修改最终提示词
+                                                手动修改
                                             </Button>
                                         </div>
                                     </div>

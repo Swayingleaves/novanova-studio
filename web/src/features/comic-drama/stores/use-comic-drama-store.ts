@@ -3,13 +3,25 @@
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import { translateMessage as translate } from "@/features/locale/translate";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
+import { notifyInsufficientCredits, useInsufficientCreditsStore } from "@/features/credits/insufficient-credits";
+import type { AgentEvent } from "@/services/api/canvas-agent";
 import type { VideoCompositionTask } from "@/services/api/video-composition";
 
 import { create } from "zustand";
 import { readPromptBody } from "../lib/prompt-references";
+import {
+    applyComicDramaOperationEvent,
+    buildComicDramaCardMessage,
+    buildComicDramaTextMessage,
+    mergePersistedAgentMessages,
+    type ComicDramaAgentCardRecord,
+    type ComicDramaFieldHighlightTarget,
+    type ComicDramaMediaTracker,
+} from "../lib/agent-card-history";
 
 import {
     adoptComicDramaMedia,
+    appendComicDramaAgentMessage,
     bindComicDramaCanvas,
     composeComicDramaPrompt,
     composeComicDramaPrompts,
@@ -39,6 +51,8 @@ import {
 } from "@/services/api/comic-drama";
 import { updateScriptCover } from "@/services/api/script";
 import type {
+    ComicDramaActiveOperation,
+    ComicDramaAgentHistoryMessage,
     ComicDramaAsset,
     ComicDramaAssetInput,
     ComicDramaAssetVersion,
@@ -72,16 +86,24 @@ export type ComicDramaFieldHighlight = {
 export type ComicDramaSplitDraftPayload = {
     episodeId?: string;
     rhythm: string;
-    shotDuration: "short" | "medium" | "long" | "extraLong";
+    shotDuration: "short" | "medium" | "long" | "extraLong" | "ultraLong";
     shotCount: number | null;
     focus: string;
     model: string;
 };
 
+/** 提示词合成内联确认卡片的可编辑配置载荷。 */
+export type ComicDramaComposePromptPayload = {
+    model: string;
+    instruction: string;
+    mode: "regenerate" | "refine";
+    skipUnchanged?: boolean;
+};
+
 /** 漫剧 Nana助手对话流内的交互确认卡片、缺项引导与任务执行进度项。 */
 export type ComicDramaAgentEvent = {
     id: string;
-    kind: "approval" | "missing" | "running" | "info" | "splitConfig";
+    kind: "approval" | "missing" | "running" | "info" | "splitConfig" | "composeConfig";
     title: string;
     tag?: string;
     description?: string;
@@ -91,13 +113,22 @@ export type ComicDramaAgentEvent = {
     cancelLabel?: string;
     danger?: boolean;
     splitDefaults?: ComicDramaSplitDraftPayload;
-    onConfirm?: (payload?: ComicDramaSplitDraftPayload) => void | Promise<void>;
+    composeDefaults?: ComicDramaComposePromptPayload & {
+        missingAssetCount?: number;
+        manualEditWarning?: boolean;
+        onFixMissingAssets?: () => void;
+    };
+    onConfirm?: (payload?: any) => void | Promise<void>;
     onCancel?: () => void;
     createdAt: number;
     /** 同类待确认卡片的去重标识（重复点击同一镜头重写时替换旧 pending 卡片并重新聚焦 Nana助手）。 */
     dedupeKey?: string;
     /** 该事件卡片挂载在哪条对话消息之后（null 表示插在对话顶部，undefined 表示尚未锚定）。 */
     afterMessageId?: string | null;
+    /** 缺项引导卡片对应的目标跳转位置，便于持久化到历史后仍可点击跳转。 */
+    missingTarget?: ComicDramaFieldHighlightTarget;
+    /** 缺项引导卡片的跳转按钮文案。 */
+    missingActionLabel?: string;
 };
 
 type ComicDramaState = {
@@ -113,6 +144,18 @@ type ComicDramaState = {
     fieldHighlight: ComicDramaFieldHighlight | null;
     /** Nana助手对话流内的待确认卡片、缺项提示与运行状态。 */
     agentEvents: ComicDramaAgentEvent[];
+    /** 当前项目的 Nana助手历史消息（包含持久化卡片记录）。 */
+    agentHistoryMessages: ComicDramaAgentHistoryMessage[];
+    /** 尚未落库确认的本地乐观消息，用于与并发 history 拉取合并去重。 */
+    inFlightAgentMessages: Array<{ projectId: string; message: ComicDramaAgentHistoryMessage }>;
+    /** 当前项目正在后台执行的异步操作列表（拆镜头 / 合成提示词）。 */
+    activeOperations: ComicDramaActiveOperation[];
+    /** 最近已终结的异步操作标识，防止迟到的 HTTP 响应或 init 事件复活僵尸卡片。 */
+    completedOperationIds: string[];
+    /** 异步操作返回的会话标识（用于刚启动异步操作且尚无会话时即时绑定 SSE）。 */
+    activeOperationSessionId: string;
+    /** 每次后台拆镜头完成并产出新草稿时递增，驱动工作台自动弹出左右对比审核弹窗。 */
+    latestCompletedDraftNonce: number;
     /** 每次新增 Agent 内联事件时递增，驱动工作台自动展开右侧 Nana助手。 */
     agentFocusNonce: number;
     selectedShotId: string | null;
@@ -150,6 +193,27 @@ type ComicDramaState = {
     removeAgentEvent: (id: string) => void;
     /** 清空 Agent 对话流内的临时交互卡片。 */
     clearAgentEvents: () => void;
+    /** 用服务端历史消息更新当前项目会话，并与在途本地消息合并去重。 */
+    setAgentHistoryMessages: (projectId: string, serverMessages: ComicDramaAgentHistoryMessage[]) => void;
+    /** 向当前对话流追加一条本地消息（如流式发送与回复完成后立即回显）。 */
+    appendLocalAgentMessage: (message: ComicDramaAgentHistoryMessage) => void;
+    /** 清空当前项目的会话历史与临时卡片（重置会话时调用）。 */
+    clearAgentHistory: () => void;
+    /** 追加并持久化一条交互卡片到当前项目 Nana助手对话历史。 */
+    recordAgentCard: (card: ComicDramaAgentCardRecord, options?: { focus?: boolean; text?: string }) => void;
+    /** 追加并持久化一条文本/时间线记录到当前项目 Nana助手对话历史。 */
+    recordAgentTextMessage: (role: "user" | "assistant", text: string, metaObject?: Record<string, unknown>) => void;
+    /** 用服务端 getHistory 返回的活跃操作列表同步当前项目状态（保留请求发出后才启动的新操作）。 */
+    setActiveOperations: (projectId: string, operations: ComicDramaActiveOperation[], requestStartedAt?: number) => void;
+    /** 启动异步操作后立即插入/更新活跃操作并聚焦右侧 Nana助手。 */
+    upsertActiveOperation: (operation: ComicDramaActiveOperation, sessionId?: string) => void;
+    /** 应用 SSE 推送的漫剧异步操作实时事件，并在终结时同步历史卡片与工作区。 */
+    applyOperationEvent: (event: AgentEvent) => void;
+    /** 写入一条可持续追踪子任务渲染进度的资产图或镜头视频卡片。 */
+    recordMediaTrackerCard: (
+        tracker: ComicDramaMediaTracker,
+        options?: { title?: string; suggestionKey?: string; focus?: boolean },
+    ) => void;
     setSelectedShotId: (id: string | null) => void;
     setSelectedAssetId: (id: string | null) => void;
     /** 跳转到资产库并定位到指定资产版本所属的资产卡片。 */
@@ -178,8 +242,8 @@ type ComicDramaState = {
         shotCount?: number;
         rhythm: string;
         focus: string;
-        /** 单镜头时长档位：short 约 5 秒，medium 为 5 到 8 秒，long 为 10 到 15 秒，extraLong 固定 30 秒。 */
-        shotDuration: "short" | "medium" | "long" | "extraLong";
+        /** 单镜头时长档位：short 约 5 秒，medium 为 5 到 8 秒，long 为 10 到 15 秒，extraLong 固定 30 秒，ultraLong 固定 45 秒。 */
+        shotDuration: "short" | "medium" | "long" | "extraLong" | "ultraLong";
         model: string;
     }) => Promise<ComicDramaShotDraft>;
     confirmShotDraft: (draftId: string) => Promise<ComicDramaMutationResult>;
@@ -268,6 +332,12 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
     activeDrawer: null,
     fieldHighlight: null,
     agentEvents: [],
+    agentHistoryMessages: [],
+    inFlightAgentMessages: [],
+    activeOperations: [],
+    completedOperationIds: [],
+    activeOperationSessionId: "",
+    latestCompletedDraftNonce: 0,
     agentFocusNonce: 0,
     selectedShotId: null,
     selectedAssetId: null,
@@ -301,6 +371,11 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
                 focusAssetVersionId: null,
                 pendingGeneration: null,
                 agentEvents: [],
+                agentHistoryMessages: [],
+                inFlightAgentMessages: [],
+                activeOperations: [],
+                completedOperationIds: [],
+                activeOperationSessionId: "",
                 episodeExports: {},
                 episodeExportRequest: null,
             } : {}),
@@ -379,6 +454,178 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
         agentEvents: state.agentEvents.filter((item) => item.id !== id),
     })),
     clearAgentEvents: () => set({ agentEvents: [] }),
+    setAgentHistoryMessages: (projectId, serverMessages) => set((state) => {
+        if (state.workspace?.projectId !== projectId) return state;
+        const pendingForProject = state.inFlightAgentMessages
+            .filter((entry) => entry.projectId === projectId)
+            .map((entry) => entry.message);
+        return {
+            agentHistoryMessages: mergePersistedAgentMessages(serverMessages, pendingForProject),
+        };
+    }),
+    appendLocalAgentMessage: (message) => set((state) => ({
+        agentHistoryMessages: [...state.agentHistoryMessages, message],
+    })),
+    clearAgentHistory: () => set({
+        agentEvents: [],
+        agentHistoryMessages: [],
+        inFlightAgentMessages: [],
+    }),
+    recordAgentCard: (card, options) => {
+        const projectId = get().workspace?.projectId;
+        if (!projectId) return;
+        const { message } = buildComicDramaCardMessage(card, { text: options?.text });
+        set((state) => ({
+            agentHistoryMessages: [...state.agentHistoryMessages, message],
+            inFlightAgentMessages: [...state.inFlightAgentMessages, { projectId, message }],
+            ...(options?.focus === false ? {} : { agentFocusNonce: state.agentFocusNonce + 1 }),
+        }));
+        void appendComicDramaAgentMessage({
+            projectId,
+            role: "assistant",
+            text: message.text,
+            meta: message.meta ?? undefined,
+        })
+            .catch(() => undefined)
+            .finally(() => {
+                set((state) => ({
+                    inFlightAgentMessages: state.inFlightAgentMessages.filter((entry) => entry.message.id !== message.id),
+                }));
+            });
+    },
+    recordAgentTextMessage: (role, text, metaObject) => {
+        const projectId = get().workspace?.projectId;
+        if (!projectId) return;
+        const { message } = buildComicDramaTextMessage(role, text, metaObject);
+        set((state) => ({
+            agentHistoryMessages: [...state.agentHistoryMessages, message],
+            inFlightAgentMessages: [...state.inFlightAgentMessages, { projectId, message }],
+        }));
+        void appendComicDramaAgentMessage({
+            projectId,
+            role,
+            text: message.text,
+            meta: message.meta ?? undefined,
+        })
+            .catch(() => undefined)
+            .finally(() => {
+                set((state) => ({
+                    inFlightAgentMessages: state.inFlightAgentMessages.filter((entry) => entry.message.id !== message.id),
+                }));
+            });
+    },
+    setActiveOperations: (projectId, operations, requestStartedAt) => set((state) => {
+        if (state.workspace?.projectId !== projectId) return state;
+        const completedSet = new Set(state.completedOperationIds);
+        const filteredServer = operations.filter((op) => !completedSet.has(op.operationId));
+        const serverIds = new Set(filteredServer.map((op) => op.operationId));
+        const newerLocal = requestStartedAt
+            ? state.activeOperations.filter(
+                  (op) => op.projectId === projectId
+                      && !completedSet.has(op.operationId)
+                      && !serverIds.has(op.operationId)
+                      && op.startedAt >= requestStartedAt,
+              )
+            : [];
+        return { activeOperations: [...filteredServer, ...newerLocal] };
+    }),
+    upsertActiveOperation: (operation, sessionId) => set((state) => {
+        if (state.workspace?.projectId && operation.projectId && operation.projectId !== state.workspace.projectId) {
+            return state;
+        }
+        if (state.completedOperationIds.includes(operation.operationId)) {
+            return {
+                ...(sessionId ? { activeOperationSessionId: sessionId } : {}),
+            };
+        }
+        const exists = state.activeOperations.some((item) => item.operationId === operation.operationId);
+        // 若 SSE init/item 已先于 HTTP 响应到达，不拿初始全 pending 快照回退覆盖已推进进度。
+        return {
+            ...(exists ? {} : { activeOperations: [...state.activeOperations, operation] }),
+            ...(sessionId ? { activeOperationSessionId: sessionId } : {}),
+            agentFocusNonce: state.agentFocusNonce + 1,
+        };
+    }),
+    applyOperationEvent: (event) => {
+        const eventData = (event.resultData || {}) as Record<string, unknown>;
+        const eventProjectId = typeof eventData.projectId === "string"
+            ? eventData.projectId
+            : (eventData.operation as ComicDramaActiveOperation | undefined)?.projectId;
+        const currentProjectId = get().workspace?.projectId;
+        if (eventProjectId && currentProjectId && eventProjectId !== currentProjectId) {
+            return;
+        }
+        const currentOps = get().activeOperations;
+        const completedSet = new Set(get().completedOperationIds);
+        const { operations, completed } = applyComicDramaOperationEvent(currentOps, event, completedSet);
+        const appendedHistoryMsg = completed?.historyMessage;
+        set((state) => {
+            let nextMessages = state.agentHistoryMessages;
+            let nextInFlight = state.inFlightAgentMessages;
+            if (appendedHistoryMsg && currentProjectId) {
+                nextMessages = mergePersistedAgentMessages(state.agentHistoryMessages, [appendedHistoryMsg]);
+                nextInFlight = [...state.inFlightAgentMessages, { projectId: currentProjectId, message: appendedHistoryMsg }];
+            }
+            const nextCompletedIds = completed
+                ? [...state.completedOperationIds.filter((id) => id !== completed.operationId), completed.operationId].slice(-50)
+                : state.completedOperationIds;
+            return {
+                activeOperations: operations,
+                completedOperationIds: nextCompletedIds,
+                agentHistoryMessages: nextMessages,
+                inFlightAgentMessages: nextInFlight,
+                ...(completed?.kind === "splitShots" && completed.status === "done" && completed.draftId
+                    ? { latestCompletedDraftNonce: state.latestCompletedDraftNonce + 1 }
+                    : {}),
+            };
+        });
+        if (completed) {
+            if (appendedHistoryMsg) {
+                setTimeout(() => {
+                    set((state) => ({
+                        inFlightAgentMessages: state.inFlightAgentMessages.filter(
+                            (entry) => entry.message.id !== appendedHistoryMsg.id,
+                        ),
+                    }));
+                }, 5000);
+            }
+            if (completed.insufficientCredits) {
+                notifyInsufficientCredits(
+                    completed.systemMessageKey,
+                    completed.errorMessage || "可用积分不足",
+                    `op:${completed.operationId}`,
+                    useInsufficientCreditsStore.getState().scope,
+                );
+            }
+            if (completed.workspaceChanged) {
+                void get().reloadWorkspace();
+            }
+            if (completed.status === "canceled" || (completed.chargedCredits !== undefined && Number(completed.chargedCredits) > 0)) {
+                void refreshCreditWallets().catch(() => undefined);
+            }
+        }
+    },
+    recordMediaTrackerCard: (tracker, options) => {
+        if (tracker.items.length === 0) return;
+        const label = tracker.mediaType === "video" ? "镜头视频生成任务" : "资产图生成任务";
+        const unit = tracker.mediaType === "video" ? "镜" : "项";
+        const title = options?.title || `${label}（${tracker.items.length} ${unit}）`;
+        const description = tracker.chargedCredits
+            ? `模型：${tracker.modelLabel}，已预扣 ${tracker.chargedCredits} 积分并进入后台队列（失败自动退还）。`
+            : `模型：${tracker.modelLabel}，已进入后台生成队列（失败自动退还）。`;
+        get().recordAgentCard(
+            {
+                title,
+                tag: tracker.chargedCredits ? `预扣 ${tracker.chargedCredits} 积分` : "免费",
+                description,
+                outcome: "done",
+                badge: "后台追踪",
+                suggestionKey: options?.suggestionKey,
+                mediaTracker: tracker,
+            },
+            { focus: options?.focus },
+        );
+    },
     setSelectedShotId: (selectedShotId) => set({ selectedShotId }),
     setSelectedAssetId: (selectedAssetId) => set({ selectedAssetId }),
     focusAssetVersion: (focusAssetVersionId) => set({ focusAssetVersionId, ...(focusAssetVersionId ? { activeDrawer: "assets" } : {}) }),
@@ -766,6 +1013,11 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
             activeDrawer: null,
             fieldHighlight: null,
             agentEvents: [],
+            agentHistoryMessages: [],
+            inFlightAgentMessages: [],
+            activeOperations: [],
+            activeOperationSessionId: "",
+            latestCompletedDraftNonce: 0,
             agentFocusNonce: 0,
             selectedShotId: null,
             selectedAssetId: null,

@@ -16,6 +16,7 @@ import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.ScriptDtos;
 import com.novanovastudio.dto.NovelAdaptationDtos;
 import com.novanovastudio.repository.NovelAdaptationRepository;
+import com.novanovastudio.repository.ScriptRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.RuntimeContext;
@@ -23,6 +24,7 @@ import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -30,8 +32,8 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.regex.Pattern;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.util.StringUtils;
@@ -45,7 +47,6 @@ import reactor.core.publisher.Mono;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ScriptAgentService {
 
     /** 整项目AI调用允许的最大上下文字符数。 */
@@ -83,6 +84,52 @@ public class ScriptAgentService {
 
     /** 改编草稿与来源快照的原子写入事务。 */
     private final TransactionalOperator transactionalOperator;
+
+    /** 技能提示词组装器（可选，单测无注入时跳过）。 */
+    private final SkillPromptAssembler skillPromptAssembler;
+
+    /** 剧本仓储（可选，用于读取 templateKey 对应的模板写作指引）。 */
+    private final ScriptRepository scriptRepository;
+
+    /** Spring 主构造器：注入技能组装器与剧本仓储。 */
+    @Autowired
+    public ScriptAgentService(CurrentUserProvider currentUserProvider,
+                              AgentScopeModelFactory modelFactory,
+                              AgentScopeAgentFactory agentFactory,
+                              NovanovaProperties properties,
+                              CreditService creditService,
+                              ScriptService scriptService,
+                              Validator validator,
+                              NovelAdaptationRepository novelAdaptationRepository,
+                              TransactionalOperator transactionalOperator,
+                              SkillPromptAssembler skillPromptAssembler,
+                              ScriptRepository scriptRepository) {
+        this.currentUserProvider = currentUserProvider;
+        this.modelFactory = modelFactory;
+        this.agentFactory = agentFactory;
+        this.properties = properties;
+        this.creditService = creditService;
+        this.scriptService = scriptService;
+        this.validator = validator;
+        this.novelAdaptationRepository = novelAdaptationRepository;
+        this.transactionalOperator = transactionalOperator;
+        this.skillPromptAssembler = skillPromptAssembler;
+        this.scriptRepository = scriptRepository;
+    }
+
+    /** 兼容既有 9 参数单元测试构造调用。 */
+    public ScriptAgentService(CurrentUserProvider currentUserProvider,
+                              AgentScopeModelFactory modelFactory,
+                              AgentScopeAgentFactory agentFactory,
+                              NovanovaProperties properties,
+                              CreditService creditService,
+                              ScriptService scriptService,
+                              Validator validator,
+                              NovelAdaptationRepository novelAdaptationRepository,
+                              TransactionalOperator transactionalOperator) {
+        this(currentUserProvider, modelFactory, agentFactory, properties, creditService, scriptService,
+                validator, novelAdaptationRepository, transactionalOperator, null, null);
+    }
 
     /**
      * 为已预扣的全书生成单元复用剧本Agent和强类型结构化输出。
@@ -291,13 +338,41 @@ public class ScriptAgentService {
         context.put("outline", snapshot.project().outlineSections());
         context.put("episodes", snapshot.project().episodes());
         if ("episode".equals(request.stage())) {
-            context.put("targetEpisode", snapshot.episodeDetails().stream()
-                    .filter(episode -> episode.episode().id().equals(request.episodeId())).findFirst().orElseThrow());
-            // 事实标识与正式条目标识独立，只提供全量标识和名称，详细设定仍由本批事实提供。
-            context.put("characters", snapshot.project().characters().stream()
-                    .map(character -> JSONObject.of("id", character.id(), "name", character.name())).toList());
-            context.put("locations", snapshot.project().locations().stream()
-                    .map(location -> JSONObject.of("id", location.id(), "name", location.name())).toList());
+            ScriptDtos.EpisodeDetail target = snapshot.episodeDetails().stream()
+                    .filter(episode -> episode.episode().id().equals(request.episodeId())).findFirst().orElseThrow();
+            context.put("targetEpisode", target);
+            Set<String> coreCharacterIds = EpisodeWritingContextBuilder.recallCoreCharacterIds(
+                    target, snapshot.project().characters(), Set.of());
+            Set<String> coreLocationIds = EpisodeWritingContextBuilder.recallCoreLocationIds(
+                    target, snapshot.project().locations(), Set.of());
+            context.put("characters", EpisodeWritingContextBuilder.buildCharacterViews(
+                    snapshot.project().characters(), coreCharacterIds));
+            context.put("locations", EpisodeWritingContextBuilder.buildLocationViews(
+                    snapshot.project().locations(), coreLocationIds));
+            List<JSONObject> relations = EpisodeWritingContextBuilder.buildDisplayRelations(
+                    snapshot.project().characterRelations(), snapshot.project().characters(), coreCharacterIds);
+            if (!relations.isEmpty()) {
+                context.put("characterRelations", relations);
+            }
+            JSONObject worldContext = EpisodeWritingContextBuilder.buildWorldContext(
+                    snapshot.project().worldSetting(), snapshot.project().worldItems());
+            if (!worldContext.isEmpty()) {
+                context.put("worldContext", worldContext);
+            }
+            ScriptDtos.EpisodeSummary[] adjacent = EpisodeWritingContextBuilder.findAdjacentSummaries(
+                    snapshot.project().episodes(), request.episodeId());
+            ScriptDtos.EpisodeDetail previousDetail = adjacent[0] == null ? null
+                    : snapshot.episodeDetails().stream()
+                            .filter(ep -> ep.episode().id().equals(adjacent[0].id())).findFirst().orElse(null);
+            JSONObject prevContext = EpisodeWritingContextBuilder.buildPreviousEpisodeContext(
+                    adjacent[0], previousDetail, snapshot.project().characters(), snapshot.project().locations());
+            if (prevContext != null) {
+                context.put("previousEpisodeContext", prevContext);
+            }
+            JSONObject nextPreview = EpisodeWritingContextBuilder.buildNextEpisodePreview(adjacent[1]);
+            if (nextPreview != null) {
+                context.put("nextEpisodePreview", nextPreview);
+            }
         }
         context.put("confirmedFacts", facts);
         context.put("adaptationSettings", request.settings());
@@ -352,39 +427,130 @@ public class ScriptAgentService {
         validateDraftRequest(request);
         return currentUserProvider.currentUserId().flatMap(userId -> scriptService
                 .getSnapshotForUser(userId, request.projectId(), request.expectedRevision())
-                .flatMap(snapshot -> {
-                    validatePrerequisite(request.actionType(), snapshot);
-                    JSONObject sourceData = scriptService.targetSnapshot(snapshot, request.targetType(), request.targetId());
-                    Object context = buildContext(snapshot, request.targetType(), request.targetId());
-                    validateContextSize(context, request.targetType());
-                    ScriptDtos.EpisodeSummary targetEpisode = "episode".equals(request.targetType())
-                            ? findTargetEpisode(snapshot, "episode", request.targetId()).episode() : null;
-                    int episodeSeconds = ScriptDurationBudget.resolveEpisodeSeconds(
-                            request.episodeDurationSeconds(), targetEpisode, snapshot.project().overview());
-                    boolean forceDuration = request.episodeDurationSeconds() != null && request.episodeDurationSeconds() > 0;
-                    ScriptDtos.GenerateDraftRequest effectiveRequest = withDurationBudgetInstruction(
-                            request, episodeSeconds);
-                    String operationId = UUID.randomUUID().toString();
-                    TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
-                    TokenBillingContext billingContext = new TokenBillingContext(
-                            userId, "script", "剧本AI草稿生成", operationId, accumulator);
-                    return modelFactory.resolveBillableTextModel(request.model(), billingContext)
-                            .flatMap(model -> callDraftAgent(userId, operationId, model, effectiveRequest, context)
-                                    .doOnNext(generated -> {
-                                        if (Set.of("episodePlan", "episodeDraft").contains(request.actionType())) {
-                                            ScriptDurationBudget.applyEpisodeDuration(
-                                                    generated == null ? null : generated.draftData(),
-                                                    request.targetType(), episodeSeconds, forceDuration);
-                                        }
-                                    })
-                                    .flatMap(generated -> validateGeneratedDraft(generated, request.actionType(),
-                                            request.targetType(), request.targetId(), snapshot,
-                                            request.targetEpisodeCount()))
-                                    .flatMap(draftData -> scriptService.saveAiDraft(userId, request.projectId(),
-                                            request.expectedRevision(), request.actionType(), request.targetType(), request.targetId(),
-                                            effectiveRequest.instruction(), model.modelValue(), accumulator.totalConsumedCredits(), sourceData, draftData)
-                                            .map(draft -> draft.withTokenUsage(accumulator.snapshot()))));
-                }));
+                .flatMap(snapshot -> enrichOutlineTemplateGuidance(userId, request.projectId(), request.targetType(),
+                        buildContext(snapshot, request.targetType(), request.targetId()))
+                        .flatMap(context -> Mono.deferContextual(reactorCtx -> {
+                            validatePrerequisite(request.actionType(), snapshot);
+                            JSONObject sourceData = scriptService.targetSnapshot(snapshot, request.targetType(), request.targetId());
+                            validateContextSize(context, request.targetType());
+                            ScriptDtos.EpisodeSummary targetEpisode = "episode".equals(request.targetType())
+                                    ? findTargetEpisode(snapshot, "episode", request.targetId()).episode() : null;
+                            int episodeSeconds = ScriptDurationBudget.resolveEpisodeSeconds(
+                                    request.episodeDurationSeconds(), targetEpisode, snapshot.project().overview());
+                            boolean forceDuration = request.episodeDurationSeconds() != null && request.episodeDurationSeconds() > 0;
+                            ScriptDtos.GenerateDraftRequest effectiveRequest = withDurationBudgetInstruction(
+                                    request, episodeSeconds);
+                            String operationId = UUID.randomUUID().toString();
+                            TokenUsageAccumulator accumulator = new TokenUsageAccumulator();
+                            TokenBillingContext billingContext = new TokenBillingContext(
+                                    userId, "script", "剧本AI草稿生成", operationId, accumulator);
+                            Mono<String> skillPromptMono = (skillPromptAssembler != null && request.skillIds() != null && !request.skillIds().isEmpty())
+                                    ? skillPromptAssembler.resolve(userId, "script", request.skillIds(), false)
+                                            .map(SkillPromptAssembler.ResolvedSkills::combinedSystemPrompt)
+                                            .onErrorReturn("")
+                                    : Mono.just("");
+                            // 严格遵守不双倍扣费红线：先解析未绑定计费的基础模型，Attempt #1 绑定计费，
+                            // 仅当触发 ScriptQualityGate 致命硬伤重试时使用未绑定计费的 baseSelection 执行 Attempt #2。
+                            return Mono.zip(modelFactory.resolveTextModel(request.model()), skillPromptMono)
+                                    .flatMap(tuple -> {
+                                        AgentScopeModelFactory.TextModelSelection baseSelection = tuple.getT1();
+                                        String skillPrompt = tuple.getT2();
+                                        AgentScopeModelFactory.TextModelSelection billableSelection =
+                                                modelFactory.bindBilling(baseSelection, billingContext, reactorCtx);
+                                        return callAndValidateWithFreeRetry(userId, operationId, baseSelection,
+                                                billableSelection, effectiveRequest, context, snapshot,
+                                                episodeSeconds, forceDuration, skillPrompt)
+                                                .flatMap(draftData -> scriptService.saveAiDraft(userId, request.projectId(),
+                                                        request.expectedRevision(), request.actionType(), request.targetType(),
+                                                        request.targetId(), effectiveRequest.instruction(),
+                                                        baseSelection.modelValue(), accumulator.totalConsumedCredits(),
+                                                        sourceData, draftData)
+                                                        .map(draft -> draft.withTokenUsage(accumulator.snapshot())));
+                                    });
+                        }))));
+    }
+
+    /** 若大纲生成且项目来源于模板，将模板写作指引注入上下文。 */
+    private Mono<Object> enrichOutlineTemplateGuidance(Long userId, String projectId, String targetType, Object context) {
+        if (!"outline".equals(targetType) || scriptRepository == null) {
+            return Mono.just(context);
+        }
+        return scriptRepository.getProject(userId, projectId)
+                .filter(record -> StringUtils.hasText(record.templateKey()))
+                .flatMap(record -> scriptRepository.listTemplateSections(record.templateKey()).collectList()
+                        .map(sections -> {
+                            List<JSONObject> guides = sections.stream()
+                                    .filter(section -> StringUtils.hasText(section.guidance()))
+                                    .map(section -> JSONObject.of("title", section.title(),
+                                            "sectionType", section.sectionType(),
+                                            "guidance", section.guidance()))
+                                    .toList();
+                            if (guides.isEmpty()) {
+                                return context;
+                            }
+                            Map<String, Object> enriched = new LinkedHashMap<>();
+                            enriched.put("projectSnapshot", context);
+                            enriched.put("templateGuidance", guides);
+                            return (Object) enriched;
+                        }))
+                .defaultIfEmpty(context);
+    }
+
+    /** 执行首次计费生成与最多 1 次免费质检重试（严禁因模型未过质检而双倍扣用户积分）。 */
+    private Mono<JSONObject> callAndValidateWithFreeRetry(Long userId, String operationId,
+                                                          AgentScopeModelFactory.TextModelSelection baseSelection,
+                                                          AgentScopeModelFactory.TextModelSelection billableSelection,
+                                                          ScriptDtos.GenerateDraftRequest request,
+                                                          Object context,
+                                                          ScriptDtos.ProjectSnapshot snapshot,
+                                                          int episodeSeconds, boolean forceDuration,
+                                                          String skillPrompt) {
+        String contentType = snapshot.project().overview() == null ? "" : snapshot.project().overview().contentType();
+        return callDraftAgent(userId, operationId, billableSelection, request, context, skillPrompt)
+                .doOnNext(generated -> {
+                    if (Set.of("episodePlan", "episodeDraft").contains(request.actionType())) {
+                        ScriptDurationBudget.applyEpisodeDuration(
+                                generated == null ? null : generated.draftData(),
+                                request.targetType(), episodeSeconds, forceDuration);
+                    }
+                })
+                .flatMap(generated -> validateGeneratedDraft(generated, request.actionType(),
+                        request.targetType(), request.targetId(), snapshot, request.targetEpisodeCount()))
+                .flatMap(firstDraft -> {
+                    ScriptQualityGate.Report report = ScriptQualityGate.inspect(
+                            firstDraft, request.actionType(), request.targetType(), contentType, episodeSeconds);
+                    if (!report.warnings().isEmpty()) {
+                        log.info("剧本草稿可拍性与工艺提醒: operationId={}, actionType={}, warnings={}",
+                                operationId, request.actionType(), report.warnings());
+                    }
+                    if (!report.requiresRetry()) {
+                        return Mono.just(firstDraft);
+                    }
+                    String retryHint = report.buildRetryHint();
+                    log.warn("剧本草稿触发致命质检硬伤，使用未计费基础模型免费重试1次: operationId={}, actionType={}, qualityRetryFree=true, issues={}",
+                            operationId, request.actionType(), report.hardIssues());
+                    ScriptDtos.GenerateDraftRequest retryRequest = new ScriptDtos.GenerateDraftRequest(
+                            request.projectId(), request.expectedRevision(), request.actionType(),
+                            request.targetType(), request.targetId(),
+                            (request.instruction() == null ? "" : request.instruction() + "\n\n") + retryHint,
+                            request.model(), request.episodeDurationSeconds(), request.targetEpisodeCount(),
+                            request.skillIds());
+                    return callDraftAgent(userId, operationId + ":qretry", baseSelection, retryRequest, context, skillPrompt)
+                            .doOnNext(generated -> {
+                                if (Set.of("episodePlan", "episodeDraft").contains(request.actionType())) {
+                                    ScriptDurationBudget.applyEpisodeDuration(
+                                            generated == null ? null : generated.draftData(),
+                                            request.targetType(), episodeSeconds, forceDuration);
+                                }
+                            })
+                            .flatMap(generated -> validateGeneratedDraft(generated, request.actionType(),
+                                    request.targetType(), request.targetId(), snapshot, request.targetEpisodeCount()))
+                            .onErrorResume(retryError -> {
+                                log.warn("剧本草稿免费质检重试失败，保留首次已通过结构校验的草稿: operationId={}, reason={}",
+                                        operationId, retryError.getMessage());
+                                return Mono.just(firstDraft);
+                            });
+                });
     }
 
     /**
@@ -408,7 +574,7 @@ public class ScriptAgentService {
         String merged = userInstruction.isEmpty() ? budget : budget + "\n用户补充要求：" + userInstruction;
         return new ScriptDtos.GenerateDraftRequest(request.projectId(), request.expectedRevision(),
                 request.actionType(), request.targetType(), request.targetId(), merged, request.model(),
-                episodeSeconds, request.targetEpisodeCount());
+                episodeSeconds, request.targetEpisodeCount(), request.skillIds());
     }
 
     /**
@@ -434,6 +600,13 @@ public class ScriptAgentService {
     private Mono<ScriptDtos.GeneratedDraft> callDraftAgent(Long userId, String operationId,
                                                             AgentScopeModelFactory.TextModelSelection model,
                                                             ScriptDtos.GenerateDraftRequest request, Object context) {
+        return callDraftAgent(userId, operationId, model, request, context, "");
+    }
+
+    private Mono<ScriptDtos.GeneratedDraft> callDraftAgent(Long userId, String operationId,
+                                                            AgentScopeModelFactory.TextModelSelection model,
+                                                            ScriptDtos.GenerateDraftRequest request, Object context,
+                                                            String skillPrompt) {
         ScriptDraftReferences references = Set.of("episode", "scene", "block").contains(request.targetType())
                 ? new ScriptDraftReferences(context) : null;
         Map<String, Object> input = new LinkedHashMap<>();
@@ -449,30 +622,31 @@ public class ScriptAgentService {
         if (references != null) {
             input.put("referenceRules", ScriptDraftReferences.REFERENCE_RULES);
         }
-        if ("storyDirections".equals(request.actionType())) {
-            // 候选方向使用强类型返回，让AgentScope把内部必填字段写入结构化输出模式。
-            return callAgent(userId, operationId, model, input, ScriptDtos.GeneratedStoryDirectionDraft.class)
+        String actionType = request.actionType();
+        String targetType = request.targetType();
+        if ("storyDirections".equals(actionType)) {
+            return callAgent(userId, operationId, model, input, ScriptDtos.GeneratedStoryDirectionDraft.class,
+                    actionType, targetType, skillPrompt)
                     .map(generated -> new ScriptDtos.GeneratedDraft(
                             JSON.parseObject(JSON.toJSONString(generated.draftData()))));
         }
-        // 草稿目标可能包含对象或对象数组，统一使用目标对应的强类型契约，避免兼容模型将嵌套对象输出成字符串。
-        Mono<ScriptDtos.GeneratedDraft> generatedDraft = switch (request.targetType()) {
-            case "overview" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedOverviewDraft.class)
-                    .map(generated -> generatedDraft(generated.draftData()));
-            case "outline" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedOutlineDraft.class)
-                    .map(generated -> generatedDraft(generated.draftData()));
-            case "characters" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedCharacterDraft.class)
-                    .map(generated -> generatedDraft(generated.draftData()));
-            case "world" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedWorldDraft.class)
-                    .map(generated -> generatedDraft(generated.draftData()));
-            case "episodes" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedEpisodePlanDraft.class)
-                    .map(generated -> generatedDraft(generated.draftData()));
-            case "episode" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedEpisodeDetailDraft.class)
-                    .map(generated -> generatedDraft(generated.draftData()));
-            case "scene" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedSceneDraft.class)
-                    .map(generated -> generatedDraft(generated.draftData()));
-            case "block" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedScriptBlockDraft.class)
-                    .map(generated -> generatedDraft(generated.draftData()));
+        Mono<ScriptDtos.GeneratedDraft> generatedDraft = switch (targetType) {
+            case "overview" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedOverviewDraft.class,
+                    actionType, targetType, skillPrompt).map(generated -> generatedDraft(generated.draftData()));
+            case "outline" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedOutlineDraft.class,
+                    actionType, targetType, skillPrompt).map(generated -> generatedDraft(generated.draftData()));
+            case "characters" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedCharacterDraft.class,
+                    actionType, targetType, skillPrompt).map(generated -> generatedDraft(generated.draftData()));
+            case "world" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedWorldDraft.class,
+                    actionType, targetType, skillPrompt).map(generated -> generatedDraft(generated.draftData()));
+            case "episodes" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedEpisodePlanDraft.class,
+                    actionType, targetType, skillPrompt).map(generated -> generatedDraft(generated.draftData()));
+            case "episode" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedEpisodeDetailDraft.class,
+                    actionType, targetType, skillPrompt).map(generated -> generatedDraft(generated.draftData()));
+            case "scene" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedSceneDraft.class,
+                    actionType, targetType, skillPrompt).map(generated -> generatedDraft(generated.draftData()));
+            case "block" -> callAgent(userId, operationId, model, input, ScriptDtos.GeneratedScriptBlockDraft.class,
+                    actionType, targetType, skillPrompt).map(generated -> generatedDraft(generated.draftData()));
             default -> Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "不支持的剧本草稿目标类型"));
         };
         return references == null ? generatedDraft : generatedDraft.map(references::restore);
@@ -501,26 +675,39 @@ public class ScriptAgentService {
      */
     private <T> Mono<T> callAgent(Long userId, String operationId, AgentScopeModelFactory.TextModelSelection model,
                                   Map<String, Object> input, Class<T> resultType) {
+        String actionType = input.get("actionType") instanceof String s ? s : "";
+        String targetType = input.get("targetType") instanceof String s ? s : "";
+        return callAgent(userId, operationId, model, input, resultType, actionType, targetType, "");
+    }
+
+    private <T> Mono<T> callAgent(Long userId, String operationId, AgentScopeModelFactory.TextModelSelection model,
+                                  Map<String, Object> input, Class<T> resultType,
+                                  String actionType, String targetType, String skillPrompt) {
         return Mono.defer(() -> {
-                    ReActAgent agent = agentFactory.scriptAgent(model.agentModel());
-                    // 记录最终输入与实际系统提示词，便于按操作标识还原各类剧本AI调用的上下文。
+                    ReActAgent agent = createSpecializedScriptAgent(model.agentModel(), actionType, targetType, skillPrompt);
                     String requestBody = JSON.toJSONString(input);
-                    log.info("剧本Agent请求AI: operationId={}, userId={}, model={}, resultType={}, systemPrompt={}, requestBody={}",
-                            operationId, userId, model.modelValue(), resultType.getSimpleName(),
-                            JSON.toJSONString(agent.getSysPrompt()), requestBody);
+                    log.info("剧本Agent请求AI: operationId={}, userId={}, model={}, agent={}, resultType={}, requestChars={}",
+                            operationId, userId, model.modelValue(), agent.getName(), resultType.getSimpleName(), requestBody.length());
                     return agent.call(requestBody, resultType, RuntimeContext.builder()
                                     .sessionId("script:" + operationId).userId(String.valueOf(userId)).build())
                             .timeout(Duration.ofSeconds(properties.timeoutSettings().scriptAgentTimeoutSeconds()))
                             .map(message -> {
-                                if (!message.hasStructuredData()) {
-                                    String responseText = message.getTextContent();
-                                    log.error("剧本Agent未提交结构化结果：操作标识={}，模型={}，结果类型={}，正文字符数={}",
-                                            operationId, model.modelValue(), resultType.getSimpleName(),
-                                            responseText == null ? 0 : responseText.length());
-                                    throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
-                                            "剧本Agent未返回结构化结果，请重试");
+                                if (message.hasStructuredData()) {
+                                    return message.getStructuredData(resultType);
                                 }
-                                return message.getStructuredData(resultType);
+                                // 纯 JSON 文本兜底解析（兼容偶发未走结构化工具调用的模型）
+                                T fallback = parseFallbackJson(message.getTextContent(), resultType);
+                                if (fallback != null) {
+                                    log.warn("剧本Agent使用纯JSON文本兜底解析成功: operationId={}, model={}, resultType={}",
+                                            operationId, model.modelValue(), resultType.getSimpleName());
+                                    return fallback;
+                                }
+                                String responseText = message.getTextContent();
+                                log.error("剧本Agent未提交结构化结果：操作标识={}，模型={}，结果类型={}，正文字符数={}",
+                                        operationId, model.modelValue(), resultType.getSimpleName(),
+                                        responseText == null ? 0 : responseText.length());
+                                throw new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
+                                        "剧本Agent未返回结构化结果，请重试");
                             })
                             .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
                                     "剧本Agent未返回结构化结果")))
@@ -530,6 +717,43 @@ public class ScriptAgentService {
                         ? exception
                         : new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
                         "剧本Agent调用失败：" + errorMessage(exception)));
+    }
+
+    /** 按动作与目标类型路由至对应的编剧角色 Agent。 */
+    private ReActAgent createSpecializedScriptAgent(io.agentscope.core.model.Model model,
+                                                    String actionType, String targetType, String skillPrompt) {
+        if (ScriptActionPromptCatalog.isRefinerAction(actionType)) {
+            return agentFactory.scriptRefinerAgent(model, ScriptActionPromptCatalog.refinerGuide(actionType), skillPrompt);
+        }
+        if ("characters".equals(targetType) || "characters".equals(actionType)) {
+            return agentFactory.scriptCharacterAgent(model, ScriptActionPromptCatalog.CHARACTER_CRAFT, skillPrompt);
+        }
+        if ("episode".equals(targetType) || "episodeDraft".equals(actionType) || "body".equals(actionType)) {
+            return agentFactory.scriptWriterAgent(model, ScriptActionPromptCatalog.WRITER_CRAFT, skillPrompt);
+        }
+        if (Set.of("overview", "outline", "world", "episodes").contains(targetType)
+                || Set.of("storyDirections", "strategy", "assignment", "episodePlan").contains(actionType)) {
+            return agentFactory.scriptArchitectAgent(model, ScriptActionPromptCatalog.ARCHITECT_CRAFT, skillPrompt);
+        }
+        return agentFactory.scriptAgent(model);
+    }
+
+    /** 尝试从纯文本或 Markdown 代码块中兜底解析 JSON 结构化结果。 */
+    private <T> T parseFallbackJson(String rawText, Class<T> resultType) {
+        if (!StringUtils.hasText(rawText)) {
+            return null;
+        }
+        String trimmed = rawText.trim();
+        int start = trimmed.indexOf('{');
+        int end = trimmed.lastIndexOf('}');
+        if (start < 0 || end <= start) {
+            return null;
+        }
+        try {
+            return JSON.parseObject(trimmed.substring(start, end + 1), resultType);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     /**
@@ -608,12 +832,58 @@ public class ScriptAgentService {
             return new ScriptDtos.ProjectSnapshot(compact, List.of());
         }
         ScriptDtos.EpisodeDetail episode = findTargetEpisode(snapshot, targetType, targetId);
+        Set<String> coreCharacterIds = EpisodeWritingContextBuilder.recallCoreCharacterIds(
+                episode, full.characters(), Set.of());
+        Set<String> coreLocationIds = EpisodeWritingContextBuilder.recallCoreLocationIds(
+                episode, full.locations(), Set.of());
+        List<JSONObject> relations = EpisodeWritingContextBuilder.buildDisplayRelations(
+                full.characterRelations(), full.characters(), coreCharacterIds);
+        JSONObject worldContext = EpisodeWritingContextBuilder.buildWorldContext(full.worldSetting(), full.worldItems());
+        ScriptDtos.EpisodeSummary[] adjacent = EpisodeWritingContextBuilder.findAdjacentSummaries(
+                full.episodes(), episode.episode().id());
+        ScriptDtos.EpisodeDetail previousDetail = adjacent[0] == null ? null
+                : snapshot.episodeDetails().stream()
+                        .filter(item -> item.episode().id().equals(adjacent[0].id())).findFirst().orElse(null);
+        JSONObject prevContext = EpisodeWritingContextBuilder.buildPreviousEpisodeContext(
+                adjacent[0], previousDetail, full.characters(), full.locations());
+        JSONObject nextPreview = EpisodeWritingContextBuilder.buildNextEpisodePreview(adjacent[1]);
+
         Map<String, Object> context = new LinkedHashMap<>();
-        // 局部目标只带项目骨架：小说改编项目的事件、关系、世界观条目动辄数百条，会把上下文撑爆。
-        // 地点必须保留，场次的 locationId 需要靠它建立短序号映射。
-        context.put("project", new ScriptDtos.ProjectDetail(full.id(), full.sourceType(), full.overview(), full.outlineSections(),
-                List.of(), full.characters(), List.of(), full.worldSetting(), List.of(), full.locations(), full.episodes(), full.stage(),
-                full.completionRate(), full.productionStarted(), full.revision(), full.createdAt(), full.updatedAt(), full.coverUrl(), full.importMode()));
+        // 统一在 project.characters / project.locations 上展开核心表演卡（未召回实体仍仅含 id+name），
+        // 由 ScriptDraftReferences 统一翻译为唯一短序号体系，避免同时暴露 UUID 与 character1。
+        Map<String, Object> projectView = new LinkedHashMap<>();
+        projectView.put("id", full.id());
+        projectView.put("sourceType", full.sourceType());
+        projectView.put("overview", full.overview());
+        projectView.put("outlineSections", full.outlineSections());
+        projectView.put("storyEvents", List.of());
+        projectView.put("characters", EpisodeWritingContextBuilder.buildCharacterViews(full.characters(), coreCharacterIds));
+        projectView.put("characterRelations", List.of());
+        projectView.put("worldSetting", full.worldSetting());
+        projectView.put("worldItems", List.of());
+        projectView.put("locations", EpisodeWritingContextBuilder.buildLocationViews(full.locations(), coreLocationIds));
+        projectView.put("episodes", full.episodes());
+        projectView.put("stage", full.stage());
+        projectView.put("completionRate", full.completionRate());
+        projectView.put("productionStarted", full.productionStarted());
+        projectView.put("revision", full.revision());
+        projectView.put("createdAt", full.createdAt());
+        projectView.put("updatedAt", full.updatedAt());
+        projectView.put("coverUrl", full.coverUrl());
+        projectView.put("importMode", full.importMode());
+        context.put("project", projectView);
+        if (!relations.isEmpty()) {
+            context.put("characterRelations", relations);
+        }
+        if (!worldContext.isEmpty()) {
+            context.put("worldContext", worldContext);
+        }
+        if (prevContext != null) {
+            context.put("previousEpisodeContext", prevContext);
+        }
+        if (nextPreview != null) {
+            context.put("nextEpisodePreview", nextPreview);
+        }
         context.put("episode", episode);
         context.put("target", scriptService.targetSnapshot(snapshot, targetType, targetId));
         return context;
@@ -706,14 +976,17 @@ public class ScriptAgentService {
                             expectedEpisodeCount);
                 }
                 case "episode" -> {
+                    overwriteEpisodeFixedIdentity(draft, targetId, snapshot);
                     prepareEpisodeScenes(draft, snapshot);
                     validateEpisodeDetail(ScriptStructuredDraftParser.parseEpisodeDetail(draft), targetId, snapshot);
                 }
                 case "scene" -> {
+                    overwriteSceneFixedIdentity(draft, targetId, snapshot);
                     syncDialogueCharactersIntoScene(draft, formalCharacterIds(snapshot));
                     validateScene(ScriptStructuredDraftParser.parseScene(draft), targetId, snapshot);
                 }
                 case "block" -> {
+                    overwriteBlockFixedIdentity(draft, targetId, snapshot);
                     clearNonDialogueCharacterId(draft);
                     validateBlock(ScriptStructuredDraftParser.parseScriptBlock(draft), targetId, snapshot);
                 }
@@ -868,6 +1141,62 @@ public class ScriptAgentService {
         requireAgentResult(ids.size() == draft.episodes().size(), "剧本Agent返回了重复的分集标识");
         draft.episodes().forEach(episode -> requireAgentResult(episode.episodeNumber() == episode.sortOrder() + 1,
                 "剧本Agent返回的集号不连续"));
+    }
+
+    /**
+     * 在校验前由服务端覆写分集固定身份字段（id/集号/排序/时长/缺省状态），避免模型填错导致整集作废。
+     */
+    private void overwriteEpisodeFixedIdentity(JSONObject draft, String targetId, ScriptDtos.ProjectSnapshot snapshot) {
+        if (draft == null || !(draft.get("episode") instanceof JSONObject episode)) {
+            return;
+        }
+        snapshot.episodeDetails().stream()
+                .map(ScriptDtos.EpisodeDetail::episode)
+                .filter(item -> item.id().equals(targetId))
+                .findFirst()
+                .ifPresent(target -> {
+                    episode.put("id", target.id());
+                    episode.put("episodeNumber", target.episodeNumber());
+                    episode.put("sortOrder", target.sortOrder());
+                    if (episode.getIntValue("targetDurationSeconds") <= 0 && target.targetDurationSeconds() > 0) {
+                        episode.put("targetDurationSeconds", target.targetDurationSeconds());
+                    }
+                    if (!StringUtils.hasText(episode.getString("completionStatus"))) {
+                        episode.put("completionStatus", target.completionStatus());
+                    }
+                });
+    }
+
+    /** 在校验前由服务端覆写场次固定身份字段（id/sceneNumber/sortOrder）。 */
+    private void overwriteSceneFixedIdentity(JSONObject draft, String targetId, ScriptDtos.ProjectSnapshot snapshot) {
+        if (draft == null || !StringUtils.hasText(targetId)) {
+            return;
+        }
+        snapshot.episodeDetails().stream()
+                .flatMap(ep -> ep.scenes().stream())
+                .filter(scene -> scene.id().equals(targetId))
+                .findFirst()
+                .ifPresent(target -> {
+                    draft.put("id", target.id());
+                    draft.put("sceneNumber", target.sceneNumber());
+                    draft.put("sortOrder", target.sortOrder());
+                });
+    }
+
+    /** 在校验前由服务端覆写正文块固定身份字段（id/sortOrder）。 */
+    private void overwriteBlockFixedIdentity(JSONObject draft, String targetId, ScriptDtos.ProjectSnapshot snapshot) {
+        if (draft == null || !StringUtils.hasText(targetId)) {
+            return;
+        }
+        snapshot.episodeDetails().stream()
+                .flatMap(ep -> ep.scenes().stream())
+                .flatMap(scene -> scene.blocks().stream())
+                .filter(block -> block.id().equals(targetId))
+                .findFirst()
+                .ifPresent(target -> {
+                    draft.put("id", target.id());
+                    draft.put("sortOrder", target.sortOrder());
+                });
     }
 
     /**

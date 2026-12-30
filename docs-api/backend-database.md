@@ -251,6 +251,10 @@ V39 移除 `script_projects` 的 `selling_points` 和 `target_audience` 字段�
 
 V52 为 `script_blocks` 增加 `origin` 字段（`original` 原著事实 / `adapted` AI 改编创作）。此前提示词要求把「【改编创作】」写在正文 `content` 里，标记会随正文流入分集工作台与后续配音、成片链路，且实测半数以上正文块都被标注而失去区分度；改为结构化字段承载，迁移同时摘除了存量正文里的标记并把来源记为 `adapted`。
 
+企业版 V183 / 社区版 V184 新增剧本质量与漫剧桥接字段：`script_projects.template_key` 保存创建项目采用的剧本模板标识以透传结构段写作指引；`script_episodes.opening_hook` 保存本集前 3 秒视觉或冲突开场钩子；`script_blocks.delivery_type`（`normal|os|vo|phone|broadcast`）与 `script_blocks.emotion_cue` 将对白传递方式、表演情绪提示与纯台词文本解耦。
+
+企业版 V184 / 社区版 V185 为 `script_characters` 新增 `gender` 字段（`VARCHAR(40) NOT NULL DEFAULT ''`），保存人物性别/视觉性别特征（`male` 男、`female` 女、`masculine` 偏男性特征、`feminine` 偏女性特征、`androgynous` 中性、`none` 无性别、空串未指定），用于贯通剧本 AI 生成、分集写作上下文、漫剧角色资产承接、声线默认值与资产图生图强约束。
+
 V53 新增 `episode_bodies_pricing`（`model_config_id` 主键、`credits`、`revision`）：分集正文生成按文本模型配置「每生成一集的积分」。此前单价直接取模型自身的 `credit_cost`，管理员无法针对这一步单独定价。未配置的模型不参与报价。
 
 完成度固定为：故事概览 20%、大纲 20%、人物/世界观/地点 20%、已完成集数占目标集数比例 40%。阶段由正式内容自动推导为 `idea`、`outline`、`writing`、`completed` 或 `production`。
@@ -853,6 +857,8 @@ CREATE INDEX idx_api_logs_status_code ON api_logs (status_code);
 
 最终状态更新仍在写入正式镜头的同一事务内再次通过数据库子查询校验两条修订线；并发变化会使确认更新行数为零并回滚已追加镜头，不会形成部分写入。
 
+企业版 V183 / 社区版 V184 为 `comic_drama_shot_drafts` 新增 `base_scope_digest`（拆分范围内剧本与视觉设定的 SHA-256 前 32 位内容指纹），用于替代全项目 `base_script_revision` / `base_project_revision` 锁，避免编辑其他分集误杀当前草稿；同时在 `comic_drama_assets` 上建立部分唯一索引 `uq_comic_drama_assets_source_entity`（限定 `source_entity_id IS NOT NULL AND asset_type IN ('character', 'scene')`），防止并发初始化重复预建同一角色/场景资产（道具允许多个道具共用来源实体）。
+
 ## 11、V35 分镜多轨时间轴
 
 `V35__Add_Comic_Drama_Timeline_Tracks.sql` 新增 `comic_drama_timeline_texts`，按项目绝对毫秒时间保存文字叠层及归一化画面位置，并建立项目与起点索引。`comic_drama_voice_tracks` 增加音频存储标识、原始时长、排期起点及源音频裁剪范围；未排期的声音条目仍可保留描述和已上传文件。新增 `listTimelineTexts`、`saveTimelineText`、`deleteTimelineText` 接口，工作区聚合响应增加 `timelineTexts`。文字与音频保存沿用项目修订号，文字和声音条目分别使用实体修订号。
@@ -1201,14 +1207,6 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
 导航菜单配置用于控制应用主界面桌面端左侧导航栏和移动端导航抽屉中普通菜单项的展示开关与排列顺序（`admin/system` 保持固定对管理员在底部显示，不纳入隐藏开关）。公开查询走 `GET /api/v1/platform/listNavigationMenuConfigs`，未登录及全部团队空间均可读取，服务端将已保存配置与默认菜单清单合并并按最终顺序返回；平台管理员保存走 `POST /api/v1/admin/platform/saveNavigationMenuConfigs`，必须覆盖全部可配置菜单项，数组顺序即展示顺序。
 
 保存时在事务内使用咨询锁 `pg_advisory_xact_lock(hashtext('platform-navigation-menu-configs'))` 串行化后整表重建，任何校验或写入失败整批回滚。团队作用域一律拒绝写入，仅平台空间的全局管理员可修改。
-
-## 平台导出视频配置（V103/V147/V175、社区版 V104/V148/V176）
-
-| 表 | 关键字段及约束 |
-| --- | --- |
-| `platform_video_export_settings` | 单行表，`id` 固定为 1；`enabled`（布尔值，默认 `TRUE`，控制漫剧创作视觉分镜板中是否显示「导出视频」按钮并允许浏览器端合成导出下载）、`video_clip_enabled`（布尔值，默认 `TRUE`，是否启用画布视频裁剪）、`video_clip_max_concurrency`（整数，默认 `2`）、`video_clip_max_user_concurrency`（整数，默认 `1`）、`video_clip_max_duration_seconds`（整数，默认 `180`，单次视频裁剪最大允许时长秒数）、`video_clip_timeout_seconds`（整数，默认 `120`，单次视频裁剪超时秒数）、`created_at`/`updated_at`（注：`V175` / 社区版 `V176` 已移除 `video_clip_ffmpeg_threads` 列） |
-
-后台入口为「配置与用户偏好 · 导出视频」。公开读取走 `GET /api/v1/platform/getVideoExportSettings`，未登录及全部团队空间均可读取，无记录时默认返回 `enabled = true` 与画布视频裁剪默认限制；平台管理员保存走 `POST /api/v1/admin/platform/saveVideoExportSettings`，仅平台空间的全局管理员可修改。开启 `enabled` 时漫剧创作视觉分镜板页面顶部展示「导出视频」按钮，支持浏览器端合成视频并回传下载；关闭时页面隐藏该按钮，且服务端拒绝创建分镜导出快照与下载分镜导出视频。
 
 ## 平台客户端下载链接配置（V105 / 社区版 V106）
 

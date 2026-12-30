@@ -3,7 +3,10 @@ package com.novanovastudio.service;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.agent.AgentScopeModelFactory;
+import com.novanovastudio.agent.TokenUsageAccumulator;
 import com.novanovastudio.ai.AiTaskSources;
+import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.CreditAmounts;
 import com.novanovastudio.common.ErrorCode;
@@ -18,6 +21,7 @@ import com.novanovastudio.repository.ComicDramaRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.storage.MediaAccessService;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -29,6 +33,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
@@ -39,6 +46,7 @@ import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
+import reactor.util.retry.Retry;
 
 /**
  * 漫剧生产工作台业务服务。
@@ -178,9 +186,194 @@ public class ComicDramaService {
      */
     public Mono<ComicDramaDtos.Workspace> initializeProject(ComicDramaDtos.InitializeProjectRequest request) {
         String projectType = StringUtils.hasText(request.projectType()) ? request.projectType().trim() : "comicDrama";
+        String visualStyle = text(request.visualStyle());
+        String aspectRatio = StringUtils.hasText(request.aspectRatio()) ? request.aspectRatio().trim() : null;
+        String orientation = aspectRatio == null ? null : deriveOrientation(aspectRatio);
         return currentUserProvider.currentUserId().flatMap(userId -> transactionalOperator.transactional(
-                repository.initializeProject(userId, request.scriptProjectId(), projectType)
+                repository.initializeProject(userId, request.scriptProjectId(), projectType,
+                                visualStyle, aspectRatio, orientation)
+                        .flatMap(created -> created
+                                ? syncBaseAssetsFromScriptInternal(userId, request.scriptProjectId()).then()
+                                : Mono.empty())
                         .then(requireProject(userId, request.scriptProjectId())))).then(getWorkspace(request.scriptProjectId()));
+    }
+
+    /**
+     * 幂等从共享剧本补齐尚未承接的人物与场景基础资产（不覆盖已手改资产或已生图版本）。
+     *
+     * @param projectId 共享剧本项目ID
+     * @return 最新工作区
+     */
+    public Mono<ComicDramaDtos.Workspace> syncAssetsFromScript(String projectId) {
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> transactionalOperator.transactional(
+                        requireProject(userId, projectId)
+                                .then(syncBaseAssetsFromScriptInternal(userId, projectId))))
+                .then(getWorkspace(projectId));
+    }
+
+    /** 三段幂等资产继承：已有 source_entity_id 跳过；同名未绑定仅补绑；均不存在则插入资产+默认外观版本。 */
+    private Mono<Integer> syncBaseAssetsFromScriptInternal(Long userId, String projectId) {
+        return Mono.zip(
+                scriptService.getProject(projectId),
+                repository.listAssets(projectId, null).collectList()
+        ).flatMap(tuple -> {
+            ScriptDtos.ProjectDetail script = tuple.getT1();
+            List<ComicDramaDtos.Asset> existing = tuple.getT2();
+            Map<String, ComicDramaDtos.Asset> byEntity = new LinkedHashMap<>();
+            Map<String, ComicDramaDtos.Asset> unboundByName = new LinkedHashMap<>();
+            for (ComicDramaDtos.Asset asset : existing) {
+                if (StringUtils.hasText(asset.sourceEntityId())) {
+                    byEntity.putIfAbsent(asset.assetType() + "\u0000" + asset.sourceEntityId(), asset);
+                } else {
+                    unboundByName.putIfAbsent(asset.assetType() + "\u0000" + asset.name().trim().toLowerCase(java.util.Locale.ROOT), asset);
+                }
+            }
+            List<Mono<Integer>> ops = new ArrayList<>();
+            for (ScriptDtos.Character ch : script.characters() == null ? List.<ScriptDtos.Character>of() : script.characters()) {
+                if (!StringUtils.hasText(ch.name())) continue;
+                String entityKey = "character\u0000" + ch.id();
+                if (byEntity.containsKey(entityKey)) continue;
+                String nameKey = "character\u0000" + ch.name().trim().toLowerCase(java.util.Locale.ROOT);
+                ComicDramaDtos.Asset unbound = unboundByName.get(nameKey);
+                if (unbound != null) {
+                    ops.add(repository.bindAssetSourceEntity(projectId, unbound.id(), ch.id()).thenReturn(0));
+                    continue;
+                }
+                String desc = buildCharacterVisualDescription(ch, "");
+                JSONObject voicePref = buildCharacterVoicePreference(ch);
+                String assetId = id();
+                ComicDramaDtos.Asset asset = new ComicDramaDtos.Asset(assetId, "character", ch.id(), ch.name().trim(),
+                        desc, voicePref, "active", 0, null, null);
+                ops.add(repository.insertBaseAssetFromScript(projectId, asset)
+                        .flatMap(rows -> rows != null && rows > 0
+                                ? repository.createShotDraftAssetVersion(new ComicDramaDtos.AssetVersion(
+                                        id(), assetId, "默认外观", "default", desc, List.of(),
+                                        JSONObject.of("source", "scriptSync"), "active", 0, null, null))
+                                        .thenReturn(1)
+                                : Mono.just(0)));
+            }
+            for (ScriptDtos.Location loc : script.locations() == null ? List.<ScriptDtos.Location>of() : script.locations()) {
+                if (!StringUtils.hasText(loc.name())) continue;
+                String entityKey = "scene\u0000" + loc.id();
+                if (byEntity.containsKey(entityKey)) continue;
+                String nameKey = "scene\u0000" + loc.name().trim().toLowerCase(java.util.Locale.ROOT);
+                ComicDramaDtos.Asset unbound = unboundByName.get(nameKey);
+                if (unbound != null) {
+                    ops.add(repository.bindAssetSourceEntity(projectId, unbound.id(), loc.id()).thenReturn(0));
+                    continue;
+                }
+                String desc = buildLocationVisualDescription(loc, "");
+                String assetId = id();
+                ComicDramaDtos.Asset asset = new ComicDramaDtos.Asset(assetId, "scene", loc.id(), loc.name().trim(),
+                        desc, new JSONObject(), "active", 0, null, null);
+                ops.add(repository.insertBaseAssetFromScript(projectId, asset)
+                        .flatMap(rows -> rows != null && rows > 0
+                                ? repository.createShotDraftAssetVersion(new ComicDramaDtos.AssetVersion(
+                                        id(), assetId, "默认外观", "default", desc, List.of(),
+                                        JSONObject.of("source", "scriptSync"), "active", 0, null, null))
+                                        .thenReturn(1)
+                                : Mono.just(0)));
+            }
+            return Flux.fromIterable(ops).concatMap(op -> op).reduce(0, Integer::sum);
+        }).doOnSuccess(count -> log.info("剧本基础资产幂等承接完成: projectId={}, userId={}, createdCount={}", projectId, userId, count));
+    }
+
+    /** 根据画幅比例推导方向枚举。 */
+    static String deriveOrientation(String aspectRatio) {
+        if (!StringUtils.hasText(aspectRatio)) {
+            return "portrait";
+        }
+        String[] parts = aspectRatio.trim().split(":");
+        if (parts.length == 2) {
+            try {
+                double w = Double.parseDouble(parts[0]);
+                double h = Double.parseDouble(parts[1]);
+                if (w > h) return "landscape";
+                if (w < h) return "portrait";
+                return "square";
+            } catch (NumberFormatException ignored) {
+                return "portrait";
+            }
+        }
+        return "portrait";
+    }
+
+    /** 拼装剧本角色可视化外观描述（性别强前置，补充外貌/年龄/职业/习惯，不含无关背景故事）。 */
+    static String buildCharacterVisualDescription(ScriptDtos.Character character, String agentFallback) {
+        if (character == null) {
+            return text(agentFallback);
+        }
+        List<String> parts = new ArrayList<>();
+        String genderLabel = ScriptDtos.Character.genderVisualLabel(character.gender());
+        if (StringUtils.hasText(genderLabel)) {
+            parts.add("性别特征：" + genderLabel);
+        }
+        String appearance = text(character.appearanceDescription());
+        if (StringUtils.hasText(appearance)) {
+            parts.add(appearance);
+        }
+        if (StringUtils.hasText(character.age())) {
+            parts.add("年龄：" + character.age().trim());
+        }
+        if (StringUtils.hasText(character.occupation())) {
+            parts.add("职业：" + character.occupation().trim());
+        }
+        if (StringUtils.hasText(character.habits())) {
+            parts.add("习惯动作：" + character.habits().trim());
+        }
+        if (parts.isEmpty()) {
+            return text(agentFallback);
+        }
+        String base = String.join("；", parts);
+        if (!StringUtils.hasText(appearance) && StringUtils.hasText(agentFallback)) {
+            return base + "；" + agentFallback.trim();
+        }
+        return base;
+    }
+
+    /** 拼装剧本角色默认声线配置（供配音与分镜提示词消费；无性别不误加男女声）。 */
+    static JSONObject buildCharacterVoicePreference(ScriptDtos.Character character) {
+        JSONObject pref = new JSONObject();
+        if (character == null) {
+            return pref;
+        }
+        List<String> voiceParts = new ArrayList<>();
+        String genderVoice = ScriptDtos.Character.genderVoiceLabel(character.gender());
+        if (StringUtils.hasText(genderVoice)) {
+            voiceParts.add("性别：" + genderVoice);
+        }
+        if (StringUtils.hasText(character.age())) {
+            voiceParts.add("年龄：" + character.age().trim());
+        }
+        if (StringUtils.hasText(character.speechStyle())) {
+            voiceParts.add("说话风格：" + character.speechStyle().trim());
+        }
+        if (!voiceParts.isEmpty()) {
+            pref.put("voiceDescription", String.join("；", voiceParts));
+        }
+        return pref;
+    }
+
+    /** 拼装剧本场景可视化描述（空间用途 + 默认时段 + 天气 + 氛围 + 关键物件）。 */
+    static String buildLocationVisualDescription(ScriptDtos.Location location, String agentFallback) {
+        if (location == null) {
+            return text(agentFallback);
+        }
+        List<String> parts = new ArrayList<>();
+        if (StringUtils.hasText(location.spacePurpose())) parts.add(location.spacePurpose().trim());
+        if (StringUtils.hasText(location.defaultTime())) parts.add("时段：" + location.defaultTime().trim());
+        if (StringUtils.hasText(location.weather())) parts.add("天气：" + location.weather().trim());
+        if (StringUtils.hasText(location.atmosphere())) parts.add("氛围：" + location.atmosphere().trim());
+        if (StringUtils.hasText(location.keyObjects())) parts.add("关键物件：" + location.keyObjects().trim());
+        if (parts.isEmpty()) {
+            return text(agentFallback);
+        }
+        String joined = String.join("；", parts);
+        if (parts.size() == 1 && joined.length() <= 10 && StringUtils.hasText(agentFallback)) {
+            return joined + "；" + agentFallback.trim();
+        }
+        return joined;
     }
 
     /**
@@ -216,7 +409,9 @@ public class ComicDramaService {
                         .then(repository.validateAssetSourceReference(request.projectId(), request.asset()))
                         .flatMap(valid -> valid ? Mono.empty() : Mono.error(new BusinessException(ErrorCode.PARAM_INVALID,
                                 "视觉资产来源人物、地点或场次不属于当前共享剧本")))
-                        .then(repository.saveAsset(request.projectId(), request.asset()).switchIfEmpty(conflict()))
+                        .then(repository.saveAsset(request.projectId(), request.asset())
+                                .switchIfEmpty(conflict())
+                                .then(ensurePrimaryAssetVersion(request.projectId(), request.asset())))
                         .then(repository.markUpstreamChanges(request.projectId(), "asset", List.of(request.asset().id()), "视觉资产发生变化"))
                         .then(advance(userId, request.projectId(), request.expectedRevision()))
                         .then(repository.refreshProjectProductionStatus(request.projectId()))
@@ -224,7 +419,29 @@ public class ComicDramaService {
     }
 
     /**
-     * 查询视觉资产历史版本。
+     * 单资产模式下确保资产存在唯一非归档主载体，并强制同步最新主资产描述，避免 0 版本不可生图与改描述不生效。
+     */
+    private Mono<ComicDramaDtos.AssetVersion> ensurePrimaryAssetVersion(String projectId, ComicDramaDtos.Asset asset) {
+        return repository.listPreferredReusableAssetVersions(projectId, List.of(asset.id()))
+                .next()
+                .flatMap(primary -> repository.syncPrimaryAssetVersionDescription(
+                                projectId, asset.id(), primary.id(), asset.description())
+                        .thenReturn(withFallbackDescription(
+                                new ComicDramaDtos.AssetVersion(primary.id(), primary.assetId(), primary.versionName(),
+                                        primary.variantType(), asset.description(), primary.referenceMedia(),
+                                        primary.attributes(), primary.status(), primary.revision(),
+                                        primary.createdAt(), primary.updatedAt()),
+                                asset.description())))
+                .switchIfEmpty(Mono.defer(() -> {
+                    ComicDramaDtos.AssetVersion created = new ComicDramaDtos.AssetVersion(
+                            id(), asset.id(), "默认外观", "default", text(asset.description()),
+                            List.of(), JSONObject.of("source", "autoPrimary"), "active", 0, null, null);
+                    return repository.createShotDraftAssetVersion(created).thenReturn(created);
+                }));
+    }
+
+    /**
+     * 查询视觉资产历史版本（保留各版本独立外观描述，仅空描述回退展示主资产描述）。
      *
      * @param request 版本列表请求
      * @return 资产版本列表
@@ -234,7 +451,7 @@ public class ComicDramaService {
                         repository.getAsset(request.projectId(), request.assetId()).switchIfEmpty(notFound("视觉资产不存在")),
                         repository.listAssetVersions(request.projectId(), request.assetId()).collectList()))
                 .flatMap(tuple -> Flux.fromIterable(tuple.getT2())
-                        .concatMap(version -> signedAssetVersion(withAssetDescription(version, tuple.getT1().description())))
+                        .concatMap(version -> signedAssetVersion(withFallbackDescription(version, tuple.getT1().description())))
                         .collectList());
     }
 
@@ -246,7 +463,7 @@ public class ComicDramaService {
     }
 
     /**
-     * 新增或更新视觉资产版本。
+     * 新增或更新视觉资产版本（解锁独立外观描述：非空时独立保留，仅空描述继承主资产基准描述）。
      *
      * @param request 保存版本请求
      * @return 保存后的资产版本
@@ -255,23 +472,45 @@ public class ComicDramaService {
         return currentUserProvider.currentUserId().flatMap(userId -> transactionalOperator.transactional(
                 requireProjectRevision(userId, request.projectId(), request.expectedRevision())
                         .then(repository.getAsset(request.projectId(), request.version().assetId()).switchIfEmpty(notFound("视觉资产不存在")))
-                        .flatMap(asset -> repository.saveAssetVersion(withAssetDescription(request.version(), asset.description())).switchIfEmpty(conflict()))
-                        .then(repository.markUpstreamChanges(request.projectId(), "assetVersion", List.of(request.version().id()), "视觉资产版本发生变化"))
+                        .flatMap(asset -> repository.getAssetVersion(request.projectId(), request.version().id())
+                                .switchIfEmpty(repository.listPreferredReusableAssetVersions(request.projectId(), List.of(asset.id())).next())
+                                .map(existing -> new ComicDramaDtos.AssetVersion(
+                                        existing.id(), asset.id(), existing.versionName(), existing.variantType(),
+                                        StringUtils.hasText(request.version().appearanceDescription())
+                                                ? request.version().appearanceDescription().trim()
+                                                : text(asset.description()),
+                                        request.version().referenceMedia(),
+                                        request.version().attributes() == null || request.version().attributes().isEmpty()
+                                                ? existing.attributes() : request.version().attributes(),
+                                        "archived".equals(request.version().status()) ? existing.status() : request.version().status(),
+                                        existing.revision(), existing.createdAt(), existing.updatedAt()))
+                                .defaultIfEmpty(withFallbackDescription(request.version(), asset.description())))
+                        .flatMap(targetVersion -> repository.saveAssetVersion(targetVersion)
+                                .switchIfEmpty(conflict())
+                                .thenReturn(targetVersion.id()))
+                .flatMap(savedId -> repository.markUpstreamChanges(request.projectId(), "assetVersion", List.of(savedId), "视觉资产发生变化")
                         .then(advance(userId, request.projectId(), request.expectedRevision()))
-                        .then(repository.getAssetVersion(request.projectId(), request.version().id()))).flatMap(this::signedAssetVersion));
+                        .then(repository.getAssetVersion(request.projectId(), savedId)))).flatMap(this::signedAssetVersion));
     }
 
     /**
-     * 版本外观描述统一取资产描述，避免版本里残留模型改写过的文案。
-     *
-     * @param version ComicDramaDtos.AssetVersion 待保存版本
-     * @param description String 资产当前外观描述
-     * @return ComicDramaDtos.AssetVersion 描述已对齐的版本
+     * 仅在版本自身外观描述为空时回退使用主资产描述，支持不同换装/战损变体拥有独立提示词。
      */
-    private ComicDramaDtos.AssetVersion withAssetDescription(ComicDramaDtos.AssetVersion version, String description) {
+    private ComicDramaDtos.AssetVersion withFallbackDescription(ComicDramaDtos.AssetVersion version, String fallbackDescription) {
+        String effective = StringUtils.hasText(version.appearanceDescription())
+                ? version.appearanceDescription().trim()
+                : text(fallbackDescription);
         return new ComicDramaDtos.AssetVersion(version.id(), version.assetId(), version.versionName(), version.variantType(),
-                text(description), version.referenceMedia(), version.attributes(), version.status(), version.revision(),
+                effective, version.referenceMedia(), version.attributes(), version.status(), version.revision(),
                 version.createdAt(), version.updatedAt());
+    }
+
+    /** 计算资产版本生图与提示词快照统一采用的有效外观描述。 */
+    static String effectiveAppearanceDescription(ComicDramaDtos.Asset asset, ComicDramaDtos.AssetVersion version) {
+        if (version != null && StringUtils.hasText(version.appearanceDescription())) {
+            return version.appearanceDescription().trim();
+        }
+        return asset == null ? "" : text(asset.description());
     }
 
     /**
@@ -302,7 +541,7 @@ public class ComicDramaService {
         return currentUserProvider.currentUserId().flatMap(userId -> requireProject(userId, request.projectId()).flatMap(project ->
                 repository.validateShotSourceReferences(request.projectId(), episodeId, sceneId)
                         .flatMap(valid -> valid ? Mono.empty() : notFound("未找到可拆分的剧本范围"))
-                        .then(repository.listShotGenerationScenes(request.projectId(), episodeId, sceneId).collectList())
+                        .then(loadEnrichedShotScenes(repository, request.projectId(), episodeId, sceneId))
                         .flatMap(scenes -> {
                             ComicDramaShotBreakdownPlanner.BreakdownPlan plan;
                             try {
@@ -321,11 +560,67 @@ public class ComicDramaService {
                                                 plan, result, request.shotDuration());
                                         ComicDramaDtos.ShotDraft draft = new ComicDramaDtos.ShotDraft(id(), request.projectId(),
                                                 scopeType(request), scopeId(request), project.revision(), plan.scriptRevision(),
-                                                plan.summaryInstruction(), request.model(), data, result.chargedCredits(), "pending",
-                                                OffsetDateTime.now(), null);
+                                                plan.scopeDigest(), plan.summaryInstruction(), request.model(), data,
+                                                result.chargedCredits(), "pending", OffsetDateTime.now(), null);
                                         return repository.createShotDraft(userId, draft).thenReturn(draft);
                                     });
                         })));
+    }
+
+    /** 独立批量加载出场人物视觉摘要并装配进场次源数据，严禁与 script_blocks 直接 JOIN 防笛卡尔积。 */
+    static Mono<List<ComicDramaRepository.SceneGenerationSource>> loadEnrichedShotScenes(
+            ComicDramaRepository repository, String projectId, String episodeId, String sceneId) {
+        return repository.listShotGenerationScenes(projectId, episodeId, sceneId).collectList()
+                .flatMap(scenes -> {
+                    if (scenes.isEmpty()) {
+                        return Mono.just(scenes);
+                    }
+                    List<String> sceneIds = scenes.stream().map(ComicDramaRepository.SceneGenerationSource::sceneId).toList();
+                    return repository.listSceneCharactersForScenes(projectId, sceneIds).collectList()
+                            .map(briefs -> {
+                                Map<String, List<ComicDramaRepository.SceneCharacterBrief>> byScene = new LinkedHashMap<>();
+                                for (ComicDramaRepository.SceneCharacterBrief brief : briefs) {
+                                    byScene.computeIfAbsent(brief.sceneId(), ignored -> new ArrayList<>()).add(brief);
+                                }
+                                List<ComicDramaRepository.SceneGenerationSource> enriched = new ArrayList<>(scenes.size());
+                                for (ComicDramaRepository.SceneGenerationSource scene : scenes) {
+                                    List<ComicDramaRepository.SceneCharacterBrief> list = byScene.getOrDefault(scene.sceneId(), List.of());
+                                    if (list.isEmpty()) {
+                                        enriched.add(scene);
+                                        continue;
+                                    }
+                                    String readable = list.stream().limit(8).map(b -> {
+                                        String genderLabel = ScriptDtos.Character.genderVisualLabel(b.gender());
+                                        String app = text(b.appearanceDescription());
+                                        if (app.length() > 150) app = app.substring(0, 150);
+                                        List<String> meta = new ArrayList<>();
+                                        if (StringUtils.hasText(genderLabel)) meta.add(genderLabel);
+                                        if (StringUtils.hasText(app)) meta.add(app);
+                                        return meta.isEmpty() ? b.name() : b.name() + "（" + String.join("；", meta) + "）";
+                                    }).collect(java.util.stream.Collectors.joining("；"));
+                                    String digestFrag = list.stream()
+                                            .map(b -> b.characterId() + "|" + b.name() + "|" + ScriptDtos.Character.normalizeGender(b.gender())
+                                                    + "|" + text(b.appearanceDescription()))
+                                            .collect(java.util.stream.Collectors.joining(";"));
+                                    enriched.add(scene.withCharacters(readable, digestFrag));
+                                }
+                                return enriched;
+                            });
+                });
+    }
+
+    /** 计算指定草稿当前对应的最新作用域内容指纹。 */
+    private Mono<String> computeCurrentScopeDigest(ComicDramaDtos.ShotDraft draft) {
+        String episodeId = "episode".equals(draft.scopeType()) ? draft.scopeId() : null;
+        String sceneId = "scene".equals(draft.scopeType()) ? draft.scopeId() : null;
+        return loadEnrichedShotScenes(repository, draft.projectId(), episodeId, sceneId)
+                .map(scenes -> {
+                    List<ComicDramaRepository.SceneGenerationSource> target = "scene".equals(draft.scopeType())
+                            ? scenes.stream().filter(sc -> sc.sceneId().equals(draft.scopeId())).toList()
+                            : scenes.stream().filter(sc -> StringUtils.hasText(sc.bodyContent())).toList();
+                    return ComicDramaShotBreakdownPlanner.computeScopeDigest(
+                            draft.scopeType(), draft.scopeId(), target);
+                });
     }
 
     /**
@@ -337,12 +632,19 @@ public class ComicDramaService {
     public Mono<ComicDramaDtos.MutationResult> confirmShotDraft(ComicDramaDtos.ConfirmShotDraftRequest request) {
         return currentUserProvider.currentUserId().flatMap(userId -> requireProjectRevision(userId, request.projectId(), request.expectedRevision())
                 .then(repository.getPendingShotDraft(userId, request.projectId(), request.draftId()).switchIfEmpty(notFound("待确认镜头草稿不存在")))
-                .flatMap(draft -> scriptService.getProject(request.projectId()).flatMap(scriptProject -> {
-                    if (draft.baseProjectRevision() != request.expectedRevision()
-                            || draft.baseScriptRevision() != scriptProject.revision()) {
-                        return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
-                                "镜头草稿生成后剧本或生产设置已变化，请重新生成镜头草稿"));
-                    }
+                .flatMap(draft -> scriptService.getProject(request.projectId())
+                        .zipWith(computeCurrentScopeDigest(draft))
+                        .flatMap(pair -> {
+                            ScriptDtos.ProjectDetail scriptProject = pair.getT1();
+                            String currentDigest = pair.getT2();
+                            // 优先按作用域内容指纹判定是否过期，避免编辑其他分集误杀当前草稿；历史空指纹回退修订号校验。
+                            boolean stale = StringUtils.hasText(draft.baseScopeDigest())
+                                    ? !draft.baseScopeDigest().equals(currentDigest)
+                                    : draft.baseScriptRevision() != scriptProject.revision();
+                            if (stale) {
+                                return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
+                                        "镜头草稿生成后当前范围剧本或视觉设定已变化，请重新生成镜头草稿"));
+                            }
                     return repository.listShots(request.projectId(), null, null).collectList().flatMap(existing -> {
                         StoryboardDtos.GenerateStoryboardResponse response = draft.draftData()
                                 .toJavaObject(StoryboardDtos.GenerateStoryboardResponse.class);
@@ -413,7 +715,7 @@ public class ComicDramaService {
                 })));
     }
 
-    /** 保存用户编辑后的待确认镜头草稿。 */
+    /** 保存用户编辑后的待确认镜头草稿（按作用域内容指纹防并发覆盖）。 */
     public Mono<ComicDramaDtos.ShotDraft> updateShotDraft(ComicDramaDtos.UpdateShotDraftRequest request) {
         StoryboardDtos.GenerateStoryboardResponse draft = request.draftData()
                 .toJavaObject(StoryboardDtos.GenerateStoryboardResponse.class);
@@ -423,8 +725,18 @@ public class ComicDramaService {
         validateDraftAssetReferences(draft);
         return currentUserProvider.currentUserId().flatMap(userId -> transactionalOperator.transactional(
                 requireProjectRevision(userId, request.projectId(), request.expectedRevision())
-                        .then(repository.updateShotDraft(request.projectId(), request.draftId(),
-                                request.expectedRevision(), request.draftData()))
+                        .then(repository.getPendingShotDraft(userId, request.projectId(), request.draftId())
+                                .switchIfEmpty(notFound("待确认镜头草稿不存在")))
+                        .flatMap(existingDraft -> computeCurrentScopeDigest(existingDraft)
+                                .flatMap(currentDigest -> {
+                                    if (StringUtils.hasText(existingDraft.baseScopeDigest())
+                                            && !existingDraft.baseScopeDigest().equals(currentDigest)) {
+                                        return Mono.error(new BusinessException(ErrorCode.DATA_CONFLICT,
+                                                "镜头草稿对应范围的剧本已变化，请重新生成镜头草稿"));
+                                    }
+                                    return repository.updateShotDraft(request.projectId(), request.draftId(),
+                                            request.expectedRevision(), request.draftData());
+                                }))
                         .flatMap(rows -> rows == 1 ? Mono.empty() : conflict())
                         .then(advance(userId, request.projectId(), request.expectedRevision()))
                         .then(repository.getPendingShotDraft(userId, request.projectId(), request.draftId()))));
@@ -626,12 +938,8 @@ public class ComicDramaService {
     }
 
     /**
-     * 批量合成镜头最终提示词：并发请求模型并按每次调用Token实时结算，成功结果统一在一个事务里采用为最新版本。
-     *
-     * <p>并发只覆盖模型调用与输入加载，版本号生成和写库保持串行，避免同一项目的修订号互相覆盖。</p>
-     *
-     * @param request 批量合成请求
-     * @return 已采用的提示词版本、失败镜头、实际扣费与Token消耗
+     * 批量合成镜头最终提示词：单次预加载资产/参考图/配音轨与模型客户端，共享同一 billingReference；
+     * 首镜预热缓存后再并发其余镜头；中途余额不足或并发冲突时保留已完成成果落库。
      */
     public Mono<ComicDramaDtos.ComposePromptsResult> composePrompts(ComicDramaDtos.ComposePromptsRequest request) {
         if (!request.confirmed()) {
@@ -647,29 +955,109 @@ public class ComicDramaService {
                         .then(Mono.zip(repository.getSettings(request.projectId()),
                                 repository.listShots(request.projectId(), null, null).collectList()))
                         .flatMap(tuple -> {
+                            ComicDramaDtos.ProductionSettings settings = tuple.getT1();
+                            List<ComicDramaDtos.Shot> allOrderedShots = tuple.getT2().stream()
+                                    .sorted(Comparator.comparingInt(ComicDramaDtos.Shot::sortOrder))
+                                    .toList();
                             Map<String, ComicDramaDtos.Shot> shotById = new LinkedHashMap<>();
-                            tuple.getT2().forEach(shot -> shotById.put(shot.id(), shot));
+                            allOrderedShots.forEach(shot -> shotById.put(shot.id(), shot));
                             List<ComicDramaDtos.Shot> targets = shotIds.stream().map(shotById::get).toList();
                             if (targets.stream().anyMatch(Objects::isNull)) {
                                 return notFound("部分镜头不存在或已删除");
                             }
-                            log.info("开始批量合成漫剧镜头提示词: projectId={}, shotCount={}, concurrency={}",
-                                    request.projectId(), targets.size(), concurrency);
-                            return Flux.fromIterable(targets)
-                                    .flatMap(shot -> composeShotPrompt(request.projectId(), shot, tuple.getT1(), request.model())
-                                            .subscribeOn(Schedulers.boundedElastic())
-                                            .onErrorResume(error -> {
-                                                if (CreditService.isInsufficientCreditsError(error)) {
-                                                    return Mono.error(error);
-                                                }
-                                                log.warn("漫剧镜头提示词合成失败: projectId={}, shotId={}, reason={}",
-                                                        request.projectId(), shot.id(), error.getMessage());
-                                                return Mono.just(ComposedShotPrompt.failed(shot.id(), error.getMessage()));
-                                            }), concurrency)
-                                    .collectList()
-                                    .flatMap(results -> persistComposedPrompts(userId, request.projectId(),
-                                            request.expectedRevision(), request.model(), results));
+                            return prepareComposeBatchContext(request.projectId(), request.model(), targets, allOrderedShots)
+                                    .flatMap(batchCtx -> {
+                                        log.info("开始批量合成漫剧镜头提示词: projectId={}, shotCount={}, concurrency={}, sharedBillingRef={}",
+                                                request.projectId(), targets.size(), concurrency, batchCtx.sharedBillingRef());
+                                        AtomicBoolean insufficientCredits = new AtomicBoolean(false);
+                                        CopyOnWriteArrayList<ComposedShotPrompt> collected = new CopyOnWriteArrayList<>();
+                                        java.util.function.Function<ComicDramaDtos.Shot, Mono<ComposedShotPrompt>> runOne = shot -> {
+                                            if (insufficientCredits.get()) {
+                                                return Mono.empty();
+                                            }
+                                            return composeSingleShotPromptObserved(
+                                                            userId, request.projectId(), shot, settings, request.model(),
+                                                            null, null, insufficientCredits::get, null,
+                                                            batchCtx, request.instruction(), request.mode(), null)
+                                                    .doOnNext(collected::add)
+                                                    .subscribeOn(Schedulers.boundedElastic())
+                                                    .onErrorResume(error -> {
+                                                        if (CreditService.isInsufficientCreditsError(error)) {
+                                                            insufficientCredits.set(true);
+                                                        }
+                                                        log.warn("漫剧镜头提示词合成失败: projectId={}, shotId={}, reason={}",
+                                                                request.projectId(), shot.id(), error.getMessage());
+                                                        collected.add(ComposedShotPrompt.failed(shot.id(), error.getMessage()));
+                                                        return Mono.empty();
+                                                    });
+                                        };
+                                        // 批量 >= 3 镜时先串行预热首镜缓存，再并发执行其余镜头，减少冷启动 Cache Miss。
+                                        Mono<Void> execution = targets.size() >= 3
+                                                ? runOne.apply(targets.getFirst()).thenMany(
+                                                        Flux.fromIterable(targets.subList(1, targets.size()))
+                                                                .flatMap(runOne, concurrency)).then()
+                                                : Flux.fromIterable(targets).flatMap(runOne, concurrency).then();
+                                        return execution.then(Mono.defer(() -> persistComposedPromptsForOperation(
+                                                userId, request.projectId(), request.model(), List.copyOf(collected))));
+                                    });
                         }));
+    }
+
+    /** 批次级预加载公共资产、参考图、配音轨与基础模型客户端，并分配共享账单引用。 */
+    Mono<ComposeBatchContext> prepareComposeBatchContext(
+            String projectId, String modelValue,
+            List<ComicDramaDtos.Shot> targets, List<ComicDramaDtos.Shot> allOrderedShots) {
+        List<String> targetIds = targets.stream().map(ComicDramaDtos.Shot::id).toList();
+        return Mono.zip(
+                storyboardAgentService.resolveBaseTextModel(modelValue),
+                repository.listShotStoryboardAssetsByShotIds(projectId, targetIds),
+                repository.listShotReferencesForVideoByShotIds(projectId, targetIds),
+                repository.listShotIdsWithVoiceTracks(projectId, targetIds).onErrorReturn(Set.of())
+        ).map(tuple -> new ComposeBatchContext(
+                tuple.getT1(),
+                "token:" + UUID.randomUUID(),
+                tuple.getT2(),
+                tuple.getT3(),
+                allOrderedShots == null ? targets : allOrderedShots,
+                tuple.getT4()));
+    }
+
+    /** 过滤目标镜头中缺少已采用提示词，或因参考图/镜头核心字段变更而过期的镜头 ID。 */
+    public Mono<List<String>> findMissingOrStalePromptShotIds(
+            String projectId,
+            List<ComicDramaDtos.Shot> shots,
+            ComicDramaDtos.ProductionSettings settings,
+            Map<String, ComicDramaDtos.PromptVersion> adoptedByShot) {
+        if (shots == null || shots.isEmpty()) {
+            return Mono.just(List.of());
+        }
+        List<String> shotIds = shots.stream().map(ComicDramaDtos.Shot::id).toList();
+        return Mono.zip(
+                repository.listShotStoryboardAssetsByShotIds(projectId, shotIds),
+                repository.listShotReferencesForVideoByShotIds(projectId, shotIds)
+        ).map(tuple -> {
+            List<String> result = new ArrayList<>();
+            for (ComicDramaDtos.Shot shot : shots) {
+                ComicDramaDtos.PromptVersion adopted = adoptedByShot.get(shot.id());
+                List<StoryboardDtos.StoryboardAsset> assets = tuple.getT1().getOrDefault(shot.id(), List.of());
+                List<ComicDramaRepository.ShotReferenceImage> refs = tuple.getT2().getOrDefault(shot.id(), List.of());
+                String digest = ComicDramaPromptReferences.computeInputDigest(shot, settings, assets, refs);
+                if (ComicDramaPromptReferences.isPromptStale(adopted, digest, refs)) {
+                    result.add(shot.id());
+                }
+            }
+            return result;
+        });
+    }
+
+    /** 批量合成共享预加载上下文。 */
+    record ComposeBatchContext(
+            AgentScopeModelFactory.TextModelSelection baseSelection,
+            String sharedBillingRef,
+            Map<String, List<StoryboardDtos.StoryboardAsset>> assetsByShotId,
+            Map<String, List<ComicDramaRepository.ShotReferenceImage>> refsByShotId,
+            List<ComicDramaDtos.Shot> allOrderedShots,
+            Set<String> shotIdsWithVoiceTrack) {
     }
 
     /**
@@ -677,92 +1065,9 @@ public class ComicDramaService {
      */
     private Mono<ComposedShotPrompt> composeShotPrompt(String projectId, ComicDramaDtos.Shot shot,
                                                        ComicDramaDtos.ProductionSettings settings, String modelValue) {
-        Mono<String> scriptText = StringUtils.hasText(shot.sourceScriptExcerpt())
-                ? Mono.just(shot.sourceScriptExcerpt())
-                : repository.getShotGenerationSource(projectId, shot.sourceEpisodeId(), shot.sourceSceneId())
-                        .map(ComicDramaRepository.ShotGenerationSource::scriptContent).defaultIfEmpty("");
-        return scriptText.flatMap(script -> {
-            if (!StringUtils.hasText(script)) {
-                return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "镜头缺少来源剧本正文"));
-            }
-            return Mono.zip(repository.listShotStoryboardAssets(projectId, shot.id()).collectList(),
-                    repository.listShotReferencesForVideo(projectId, shot.id())).flatMap(inputs -> {
-                List<StoryboardDtos.StoryboardAsset> assets = inputs.getT1();
-                String defaultShotSize = shot.durationSeconds().intValue() >= 10 ? "多景别" : "中景";
-                StoryboardDtos.StoryboardShot agentShot = new StoryboardDtos.StoryboardShot(shot.id(), shot.shotNumber(),
-                        Math.max(1, shot.durationSeconds().intValue()), shot.visualDescription(),
-                        StringUtils.hasText(shot.shotSize()) ? shot.shotSize() : defaultShotSize, shot.lightingAtmosphere(),
-                        shot.dialogueVoiceover(), shot.soundDescription(), shot.cameraMovement(), "",
-                        assets.stream().map(StoryboardDtos.StoryboardAsset::id).toList());
-                StoryboardDtos.ComposePromptsRequest agentRequest = new StoryboardDtos.ComposePromptsRequest(
-                        script, buildComposeInstruction(shot), settings.visualStyle(), modelValue,
-                        List.of(agentShot), assets, ComicDramaPromptReferences.agentReferenceImages(inputs.getT2()));
-                String operationId = id();
-                return storyboardAgentService.composePrompts(agentRequest, operationId)
-                        .flatMap(response -> Mono.fromCallable(() -> {
-                            JSONObject source = new JSONObject();
-                            source.put("shot", shot);
-                            source.put("settings", settings);
-                            String finalPrompt = ensureSubtitleInFinalPrompt(response.prompts().getFirst().finalPrompt(), shot);
-                            JSONObject snapshot = ComicDramaPromptReferences.snapshot(
-                                    finalPrompt, inputs.getT2(), source);
-                            BigDecimal chargedCredits = response.chargedCredits() == null
-                                    ? BigDecimal.ZERO : response.chargedCredits();
-                            TokenUsageSummary usage = response.tokenUsage() == null
-                                    ? TokenUsageSummary.empty() : response.tokenUsage();
-                            return new ComposedShotPrompt(shot.id(), shot, settings,
-                                    ComicDramaPromptReferences.fullPrompt(snapshot), snapshot,
-                                    chargedCredits, usage, "");
-                        }));
-            });
-        });
-    }
-
-    /**
-     * 把并发合成成功的镜头统一写成已采用版本，并只推进一次项目修订号。
-     */
-    private Mono<ComicDramaDtos.ComposePromptsResult> persistComposedPrompts(Long userId, String projectId,
-                                                                            long expectedRevision, String model,
-                                                                            List<ComposedShotPrompt> results) {
-        List<ComposedShotPrompt> composed = results.stream().filter(item -> item.prompt() != null).toList();
-        List<String> failedShotIds = results.stream().filter(item -> item.prompt() == null)
-                .map(ComposedShotPrompt::shotId).toList();
-        String failureMessage = results.stream().map(ComposedShotPrompt::failureReason)
-                .filter(StringUtils::hasText).findFirst().orElse("");
-        BigDecimal credits = composed.stream().map(ComposedShotPrompt::credits)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-        TokenUsageSummary totalUsage = mergeTokenUsages(composed);
-        if (composed.isEmpty()) {
-            return Mono.just(new ComicDramaDtos.ComposePromptsResult(
-                    List.of(), failedShotIds, failureMessage, credits, totalUsage));
-        }
-        return transactionalOperator.transactional(Flux.fromIterable(composed)
-                .concatMap(item -> repository.nextPromptVersion(projectId, item.shotId()).flatMap(versionNumber -> {
-                    // 快照只保留合成输入的可读字段，剧本正文按来源场次回溯，避免每个版本重复存整段剧本。
-                    JSONObject snapshot = new JSONObject(item.snapshot());
-                    snapshot.put("shotId", item.shotId());
-                    snapshot.put("shotNumber", item.shot().shotNumber());
-                    snapshot.put("shotSize", item.shot().shotSize());
-                    snapshot.put("visualDescription", item.shot().visualDescription());
-                    snapshot.put("cameraMovement", item.shot().cameraMovement());
-                    snapshot.put("lightingAtmosphere", item.shot().lightingAtmosphere());
-                    snapshot.put("dialogueVoiceover", item.shot().dialogueVoiceover());
-                    snapshot.put("soundDescription", item.shot().soundDescription());
-                    snapshot.put("includeSubtitles", item.shot().includeSubtitles());
-                    snapshot.put("sourceEpisodeId", item.shot().sourceEpisodeId());
-                    snapshot.put("sourceSceneId", item.shot().sourceSceneId());
-                    snapshot.put("settings", item.settings());
-                    ComicDramaDtos.PromptVersion prompt = new ComicDramaDtos.PromptVersion(id(), item.shotId(), versionNumber,
-                            "ai", item.prompt(), snapshot, model, item.credits(), "adopted", OffsetDateTime.now());
-                    return repository.createPromptVersion(projectId, prompt).thenReturn(prompt);
-                }))
-                .collectList()
-                .flatMap(prompts -> advance(userId, projectId, expectedRevision)
-                        .then(repository.refreshProjectProductionStatus(projectId))
-                        .thenReturn(prompts))
-        ).map(prompts -> new ComicDramaDtos.ComposePromptsResult(
-                prompts.stream().map(ComicDramaDtos.PromptVersion::shotId).toList(),
-                failedShotIds, failureMessage, credits, totalUsage));
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> composeSingleShotPromptObserved(
+                        userId, projectId, shot, settings, modelValue, null, null, null, null));
     }
 
     private TokenUsageSummary mergeTokenUsages(List<ComposedShotPrompt> items) {
@@ -791,14 +1096,234 @@ public class ComicDramaService {
         return new TokenUsageSummary(input, output, cached, cacheWrite, input + output, calls, estimated, CreditAmounts.of(credits));
     }
 
+    /** 为单个镜头合成最终提示词，支持传入可观测回调、取消信号与子级 Token 累加器。 */
+    Mono<ComposedShotPrompt> composeSingleShotPromptObserved(
+            Long userId, String projectId, ComicDramaDtos.Shot shot,
+            ComicDramaDtos.ProductionSettings settings, String modelValue,
+            StoryboardAgentService.StoryboardCallObserver observer, Mono<Void> cancelSignal) {
+        return composeSingleShotPromptObserved(
+                userId, projectId, shot, settings, modelValue, observer, cancelSignal, null, null);
+    }
+
+    Mono<ComposedShotPrompt> composeSingleShotPromptObserved(
+            Long userId, String projectId, ComicDramaDtos.Shot shot,
+            ComicDramaDtos.ProductionSettings settings, String modelValue,
+            StoryboardAgentService.StoryboardCallObserver observer, Mono<Void> cancelSignal,
+            BooleanSupplier externalCanceled, TokenUsageAccumulator segAccumulator) {
+        return composeSingleShotPromptObserved(userId, projectId, shot, settings, modelValue,
+                observer, cancelSignal, externalCanceled, segAccumulator, null, null, null, null);
+    }
+
+    Mono<ComposedShotPrompt> composeSingleShotPromptObserved(
+            Long userId, String projectId, ComicDramaDtos.Shot shot,
+            ComicDramaDtos.ProductionSettings settings, String modelValue,
+            StoryboardAgentService.StoryboardCallObserver observer, Mono<Void> cancelSignal,
+            BooleanSupplier externalCanceled, TokenUsageAccumulator segAccumulator,
+            ComposeBatchContext batchCtx, String userInstruction, String mode, String existingPrompt) {
+        Mono<String> scriptText = StringUtils.hasText(shot.sourceScriptExcerpt())
+                ? Mono.just(shot.sourceScriptExcerpt())
+                : repository.getShotGenerationSource(projectId, shot.sourceEpisodeId(), shot.sourceSceneId())
+                        .map(ComicDramaRepository.ShotGenerationSource::scriptContent).defaultIfEmpty("");
+        return scriptText.flatMap(rawScript -> {
+            if (!StringUtils.hasText(rawScript)) {
+                return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "镜头缺少来源剧本正文"));
+            }
+            // 控制单镜剧本上下文不超过 6000 字，避免整集长剧本重复计费。
+            String script = rawScript.length() > 6000 ? rawScript.substring(0, 6000) : rawScript;
+            Mono<List<StoryboardDtos.StoryboardAsset>> assetsMono = batchCtx != null
+                    ? Mono.just(batchCtx.assetsByShotId().getOrDefault(shot.id(), List.of()))
+                    : repository.listShotStoryboardAssets(projectId, shot.id()).collectList();
+            Mono<List<ComicDramaRepository.ShotReferenceImage>> refsMono = batchCtx != null
+                    ? Mono.just(batchCtx.refsByShotId().getOrDefault(shot.id(), List.of()))
+                    : repository.listShotReferencesForVideo(projectId, shot.id());
+            Mono<Boolean> hasVoiceTrackMono = batchCtx != null
+                    ? Mono.just(batchCtx.shotIdsWithVoiceTrack().contains(shot.id()))
+                    : repository.listShotIdsWithVoiceTracks(projectId, List.of(shot.id()))
+                            .map(set -> set.contains(shot.id())).onErrorReturn(false);
+
+            return Mono.zip(assetsMono, refsMono, hasVoiceTrackMono).flatMap(inputs -> {
+                List<StoryboardDtos.StoryboardAsset> assets = inputs.getT1();
+                List<ComicDramaRepository.ShotReferenceImage> refs = inputs.getT2();
+                boolean hasVoiceTrack = inputs.getT3();
+                int roundedSeconds = Math.max(1, shot.durationSeconds().setScale(0, RoundingMode.HALF_UP).intValue());
+                String defaultShotSize = roundedSeconds >= 10 ? "多景别" : "中景";
+                String effectiveStyle = StringUtils.hasText(shot.styleOverride())
+                        ? shot.styleOverride().trim() : settings.visualStyle();
+                StoryboardDtos.StoryboardShot agentShot = new StoryboardDtos.StoryboardShot(
+                        shot.id(), shot.shotNumber(), roundedSeconds, shot.visualDescription(),
+                        StringUtils.hasText(shot.shotSize()) ? shot.shotSize() : defaultShotSize,
+                        shot.lightingAtmosphere(), shot.dialogueVoiceover(), shot.soundDescription(),
+                        shot.cameraMovement(), "",
+                        assets.stream().map(StoryboardDtos.StoryboardAsset::id).toList(),
+                        shot.actionDescription(), shot.composition());
+                String adjacentContext = batchCtx != null
+                        ? buildAdjacentContext(shot, batchCtx.allOrderedShots()) : null;
+                String audioStrategy = hasVoiceTrack ? "silentWithLipSync" : "nativeAudio";
+                String cleanedExisting = "refine".equalsIgnoreCase(mode) && StringUtils.hasText(existingPrompt)
+                        ? ComicDramaPromptReferences.stripReferenceSection(existingPrompt) : null;
+                StoryboardDtos.ComposePromptsRequest agentRequest = new StoryboardDtos.ComposePromptsRequest(
+                        script, buildComposeInstruction(shot, userInstruction, mode), effectiveStyle, modelValue,
+                        List.of(agentShot), assets, ComicDramaPromptReferences.agentReferenceImages(refs),
+                        settings.aspectRatio(), settings.eraAtmosphere(), adjacentContext,
+                        cleanedExisting, mode, audioStrategy);
+                String operationId = id();
+                return storyboardAgentService.composePromptsObserved(
+                                userId, agentRequest, operationId, observer, cancelSignal, externalCanceled,
+                                segAccumulator, batchCtx == null ? null : batchCtx.baseSelection(),
+                                batchCtx == null ? null : batchCtx.sharedBillingRef())
+                        .flatMap(response -> Mono.fromCallable(() -> {
+                            String finalPrompt = ensureSubtitleInFinalPrompt(response.prompts().getFirst().finalPrompt(), shot);
+                            String inputDigest = ComicDramaPromptReferences.computeInputDigest(shot, settings, assets, refs);
+                            JSONObject source = buildCompactPromptSource(shot, settings, inputDigest);
+                            JSONObject snapshot = ComicDramaPromptReferences.snapshot(finalPrompt, refs, source);
+                            BigDecimal chargedCredits = response.chargedCredits() == null
+                                    ? BigDecimal.ZERO : response.chargedCredits();
+                            TokenUsageSummary usage = response.tokenUsage() == null
+                                    ? TokenUsageSummary.empty() : response.tokenUsage();
+                            return new ComposedShotPrompt(shot.id(), shot, settings,
+                                    ComicDramaPromptReferences.fullPrompt(snapshot), snapshot,
+                                    chargedCredits, usage, "");
+                        }));
+            });
+        });
+    }
+
+    /** 构造精简统一的 source_snapshot 基础字段（不再重复存放完整 shot 对象与长剧本）。 */
+    private static JSONObject buildCompactPromptSource(
+            ComicDramaDtos.Shot shot, ComicDramaDtos.ProductionSettings settings, String inputDigest) {
+        JSONObject source = new JSONObject();
+        source.put("shotId", shot.id());
+        source.put("shotNumber", shot.shotNumber());
+        source.put("durationSeconds", shot.durationSeconds());
+        source.put("shotSize", shot.shotSize());
+        source.put("composition", shot.composition());
+        source.put("visualDescription", shot.visualDescription());
+        source.put("actionDescription", shot.actionDescription());
+        source.put("cameraMovement", shot.cameraMovement());
+        source.put("lightingAtmosphere", shot.lightingAtmosphere());
+        source.put("dialogueVoiceover", shot.dialogueVoiceover());
+        source.put("soundDescription", shot.soundDescription());
+        source.put("styleOverride", shot.styleOverride());
+        source.put("includeSubtitles", shot.includeSubtitles());
+        source.put("sourceEpisodeId", shot.sourceEpisodeId());
+        source.put("sourceSceneId", shot.sourceSceneId());
+        if (settings != null) {
+            source.put("visualStyle", settings.visualStyle());
+            source.put("aspectRatio", settings.aspectRatio());
+            source.put("eraAtmosphere", settings.eraAtmosphere());
+        }
+        if (StringUtils.hasText(inputDigest)) {
+            source.put("inputDigest", inputDigest);
+        }
+        return source;
+    }
+
+    /** 提取同分集相邻前后镜头简短摘要，供模型衔接站位、视线、动作起落点与光影。 */
+    private static String buildAdjacentContext(ComicDramaDtos.Shot current, List<ComicDramaDtos.Shot> orderedShots) {
+        if (orderedShots == null || orderedShots.size() <= 1) {
+            return null;
+        }
+        int idx = -1;
+        for (int i = 0; i < orderedShots.size(); i++) {
+            if (current.id().equals(orderedShots.get(i).id())) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        if (idx > 0) {
+            ComicDramaDtos.Shot prev = orderedShots.get(idx - 1);
+            if (Objects.equals(prev.sourceEpisodeId(), current.sourceEpisodeId())) {
+                sb.append("上一镜 #").append(prev.shotNumber())
+                        .append("（").append(prev.shotSize() == null ? "中景" : prev.shotSize()).append("）：")
+                        .append(truncateBrief(prev.visualDescription(), 100));
+                if (StringUtils.hasText(prev.lightingAtmosphere())) {
+                    sb.append("；光影：").append(truncateBrief(prev.lightingAtmosphere(), 50));
+                }
+                sb.append('\n');
+            }
+        }
+        if (idx + 1 < orderedShots.size()) {
+            ComicDramaDtos.Shot next = orderedShots.get(idx + 1);
+            if (Objects.equals(next.sourceEpisodeId(), current.sourceEpisodeId())) {
+                sb.append("下一镜 #").append(next.shotNumber())
+                        .append("（").append(next.shotSize() == null ? "中景" : next.shotSize()).append("）：")
+                        .append(truncateBrief(next.visualDescription(), 100));
+            }
+        }
+        String result = sb.toString().trim();
+        return result.isEmpty() ? null : result;
+    }
+
+    private static String truncateBrief(String text, int maxLen) {
+        if (!StringUtils.hasText(text)) {
+            return "";
+        }
+        String trimmed = text.trim().replaceAll("\\s+", " ");
+        return trimmed.length() <= maxLen ? trimmed : trimmed.substring(0, maxLen) + "…";
+    }
+
+    /**
+     * 异步操作专用落库入口：不依赖启动前可能已过期的 expectedRevision，
+     * 在事务内过滤已被删除的镜头并按项目最新 revision 推进，冲突时有限重试，防止已扣费提示词整批回滚。
+     */
+    Mono<ComicDramaDtos.ComposePromptsResult> persistComposedPromptsForOperation(
+            Long userId, String projectId, String model, List<ComposedShotPrompt> results) {
+        List<ComposedShotPrompt> composed = results.stream().filter(item -> item.prompt() != null).toList();
+        List<String> failedShotIds = results.stream().filter(item -> item.prompt() == null)
+                .map(ComposedShotPrompt::shotId).toList();
+        String failureMessage = results.stream().map(ComposedShotPrompt::failureReason)
+                .filter(StringUtils::hasText).findFirst().orElse("");
+        BigDecimal credits = composed.stream().map(ComposedShotPrompt::credits)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        TokenUsageSummary totalUsage = mergeTokenUsages(composed);
+        if (composed.isEmpty()) {
+            return Mono.just(new ComicDramaDtos.ComposePromptsResult(
+                    List.of(), failedShotIds, failureMessage, credits, totalUsage));
+        }
+        return Mono.defer(() -> transactionalOperator.transactional(
+                repository.listShots(projectId, null, null).map(ComicDramaDtos.Shot::id).collectList()
+                        .flatMap(existingIds -> {
+                            Set<String> alive = new LinkedHashSet<>(existingIds);
+                            List<ComposedShotPrompt> validComposed = composed.stream()
+                                    .filter(item -> alive.contains(item.shotId()))
+                                    .toList();
+                            if (validComposed.isEmpty()) {
+                                return Mono.just(new ComicDramaDtos.ComposePromptsResult(
+                                        List.of(), failedShotIds, failureMessage, credits, totalUsage));
+                            }
+                            return requireProject(userId, projectId).flatMap(latestProject ->
+                                    Flux.fromIterable(validComposed)
+                                            .concatMap(item -> repository.nextPromptVersion(projectId, item.shotId())
+                                                    .flatMap(versionNumber -> {
+                                                        JSONObject snapshot = new JSONObject(item.snapshot());
+                                                        ComicDramaDtos.PromptVersion prompt = new ComicDramaDtos.PromptVersion(
+                                                                id(), item.shotId(), versionNumber, "ai", item.prompt(),
+                                                                snapshot, model, item.credits(), "adopted", OffsetDateTime.now());
+                                                        return repository.createPromptVersion(projectId, prompt).thenReturn(prompt);
+                                                    }))
+                                            .collectList()
+                                            .flatMap(prompts -> advance(userId, projectId, latestProject.revision())
+                                                    .then(repository.refreshProjectProductionStatus(projectId))
+                                                    .thenReturn(new ComicDramaDtos.ComposePromptsResult(
+                                                            prompts.stream().map(ComicDramaDtos.PromptVersion::shotId).toList(),
+                                                            failedShotIds, failureMessage, credits, totalUsage))));
+                        })))
+                .retryWhen(Retry.max(2).filter(err -> err instanceof BusinessException be
+                        && be.getCode() == ErrorCode.DATA_CONFLICT));
+    }
+
     /** 单镜头批量合成产物；失败时提示词为空并记录失败原因，版本号统一在写库阶段生成。 */
-    private record ComposedShotPrompt(String shotId, ComicDramaDtos.Shot shot,
-                                      ComicDramaDtos.ProductionSettings settings, String prompt,
-                                      JSONObject snapshot, BigDecimal credits,
-                                      TokenUsageSummary tokenUsage, String failureReason) {
+    record ComposedShotPrompt(String shotId, ComicDramaDtos.Shot shot,
+                              ComicDramaDtos.ProductionSettings settings, String prompt,
+                              JSONObject snapshot, BigDecimal credits,
+                              TokenUsageSummary tokenUsage, String failureReason) {
 
         /** 构造失败产物。 */
-        private static ComposedShotPrompt failed(String shotId, String reason) {
+        static ComposedShotPrompt failed(String shotId, String reason) {
             return new ComposedShotPrompt(shotId, null, null, null, null, BigDecimal.ZERO, TokenUsageSummary.empty(), reason);
         }
     }
@@ -827,6 +1352,7 @@ public class ComicDramaService {
      * @throws BusinessException 来源版本不属于当前镜头
      */
     private Mono<JSONObject> savedPromptSnapshot(ComicDramaDtos.SavePromptRequest request) {
+        String cleanedPrompt = ComicDramaPromptReferences.stripReferenceSection(request.prompt());
         Mono<ComicDramaDtos.PromptVersion> source = StringUtils.hasText(request.sourcePromptVersionId())
                 ? repository.listPromptVersions(request.projectId(), request.shotId())
                         .filter(version -> request.sourcePromptVersionId().equals(version.id())).next()
@@ -837,17 +1363,28 @@ public class ComicDramaService {
                 JSONObject base = version.map(ComicDramaDtos.PromptVersion::sourceSnapshot)
                         .map(JSONObject::new)
                         .orElseGet(JSONObject::new);
-                return repository.listShotReferencesForVideo(request.projectId(), request.shotId())
-                        .map(references -> ComicDramaPromptReferences.snapshot(request.prompt(), references, base));
+                return Mono.zip(
+                        repository.listShotReferencesForVideo(request.projectId(), request.shotId()),
+                        repository.getShot(request.projectId(), request.shotId()).map(Optional::of).defaultIfEmpty(Optional.empty()),
+                        repository.getSettings(request.projectId()).map(Optional::of).defaultIfEmpty(Optional.empty()),
+                        repository.listShotStoryboardAssets(request.projectId(), request.shotId()).collectList()
+                ).map(tuple -> {
+                    if (tuple.getT2().isPresent()) {
+                        String digest = ComicDramaPromptReferences.computeInputDigest(
+                                tuple.getT2().get(), tuple.getT3().orElse(null), tuple.getT4(), tuple.getT1());
+                        base.put("inputDigest", digest);
+                    }
+                    return ComicDramaPromptReferences.snapshot(cleanedPrompt, tuple.getT1(), base);
+                });
             }
             if (version.isPresent()) {
                 JSONObject snapshot = version.get().sourceSnapshot() == null
                         ? new JSONObject() : new JSONObject(version.get().sourceSnapshot());
-                snapshot.put("promptBody", request.prompt().trim());
+                snapshot.put("promptBody", cleanedPrompt);
                 return Mono.just(snapshot);
             }
             return repository.listShotReferencesForVideo(request.projectId(), request.shotId())
-                    .map(references -> ComicDramaPromptReferences.snapshot(request.prompt(), references, new JSONObject()));
+                    .map(references -> ComicDramaPromptReferences.snapshot(cleanedPrompt, references, new JSONObject()));
         });
     }
 
@@ -1406,7 +1943,7 @@ public class ComicDramaService {
                         List<ComicDramaRepository.ShotReferenceImage> images = tuple.getT2();
                         boolean referenceImagesChanged = "video".equals(mediaType)
                                 && ComicDramaPromptReferences.hasReferenceChanges(version, images);
-                        // 图片任务只使用资产图片，重新编号；视频若参考图已变化则不再阻断，按当前参考图同步说明并重映射行内 @图片N 引用。
+                        // 图片任务只使用资产图片，重新编号并裁剪为首帧静帧提示词；视频若参考图已变化则按当前参考图同步说明并重映射行内 @图片N 引用。
                         String body = ComicDramaPromptReferences.body(version);
                         if (!"video".equals(mediaType) || referenceImagesChanged) {
                             JSONArray savedRefs = version.sourceSnapshot() == null
@@ -1417,27 +1954,63 @@ public class ComicDramaService {
                         JSONObject promptSnapshot = ComicDramaPromptReferences.snapshot(
                                 body, images, new JSONObject());
                         promptSnapshot.put("promptVersionId", version.id());
-                        String prompt = "video".equals(mediaType) && !referenceImagesChanged
-                                ? version.prompt()
-                                : ComicDramaPromptReferences.fullPrompt(promptSnapshot);
+                        String prompt;
+                        if (!"video".equals(mediaType)) {
+                            prompt = ComicDramaPromptReferences.extractFirstFrameImagePrompt(body, images);
+                        } else {
+                            prompt = !referenceImagesChanged
+                                    ? version.prompt()
+                                    : ComicDramaPromptReferences.fullPrompt(promptSnapshot);
+                        }
                         String videoSeconds = "video".equals(mediaType)
                                 && Boolean.TRUE.equals(request.settings().getBoolean("usePlannedShotDuration"))
                                 ? plannedShotVideoSeconds(tuple.getT3().durationSeconds()) : null;
-                        String warningMessage = referenceImagesChanged
-                                ? "镜头" + tuple.getT3().shotNumber() + "：参考图片已变化，可继续使用原提示词生成，或先修改最终提示词"
-                                : "";
+                        List<String> warnings = new ArrayList<>();
+                        if (referenceImagesChanged) {
+                            warnings.add("镜头" + tuple.getT3().shotNumber() + "：参考图片已变化，可继续使用原提示词生成，或先修改最终提示词");
+                        }
+                        if ("video".equals(mediaType)) {
+                            String durationMismatch = detectTimelineDurationMismatch(prompt, tuple.getT3().durationSeconds());
+                            if (durationMismatch != null) {
+                                warnings.add("镜头" + tuple.getT3().shotNumber() + "：" + durationMismatch);
+                            }
+                        }
+                        String warningMessage = String.join("；", warnings);
                         return generationPlan(request, targetId, mediaType, prompt,
                                 images.stream().map(ComicDramaRepository.ShotReferenceImage::reference).toList(), promptSnapshot,
                                 videoSeconds, referenceImagesChanged, warningMessage);
                     });
         } else if ("assetVersion".equals(request.targetType())) {
             List<String> referenceVersionIds = "image".equals(mediaType) ? referenceAssetVersionIds(request.settings()) : List.of();
-            return repository.getAssetVersion(request.projectId(), targetId).switchIfEmpty(notFound("资产版本不存在"))
-                    .flatMap(version -> repository.getAsset(request.projectId(), version.assetId()).switchIfEmpty(notFound("视觉资产不存在"))
-                            .flatMap(asset -> generatedAssetImageReferences(request.projectId(), referenceVersionIds)
-                                    .flatMap(references -> (references.isEmpty() ? Mono.<Void>empty() : aiTaskService.requireImageToImage(request.model()))
+            return Mono.zip(
+                    repository.getAssetVersion(request.projectId(), targetId).switchIfEmpty(notFound("资产版本不存在")),
+                    repository.getSettings(request.projectId())
+            ).flatMap(vt -> {
+                ComicDramaDtos.AssetVersion version = vt.getT1();
+                ComicDramaDtos.ProductionSettings settings = vt.getT2();
+                return repository.getAsset(request.projectId(), version.assetId()).switchIfEmpty(notFound("视觉资产不存在"))
+                        .flatMap(asset -> Mono.zip(
+                                        generatedAssetImageReferences(request.projectId(), referenceVersionIds),
+                                        resolveEffectiveAssetVisualDescription(request.projectId(), asset, version))
+                                .flatMap(pair -> {
+                                    List<AiTaskDtos.AiTaskMediaReference> references = pair.getT1();
+                                    String effectiveDesc = pair.getT2();
+                                    String effectiveStyle = StringUtils.hasText(request.settings().getString("visualStyle"))
+                                            ? request.settings().getString("visualStyle") : settings.visualStyle();
+                                    String eraAtmosphere = text(settings.eraAtmosphere());
+                                    String displayName = ComicDramaPromptReferences.formatAssetDisplayName(
+                                            asset.name(), version.versionName());
+                                    String renderedPrompt = storyboardAgentService.renderAssetImagePromptText(
+                                            asset.assetType(), displayName, effectiveDesc, effectiveStyle,
+                                            request.settings().getString("sceneViewMode"), eraAtmosphere);
+                                    JSONObject snapMeta = new JSONObject();
+                                    snapMeta.put("appearanceDescription", effectiveDesc);
+                                    snapMeta.put("eraAtmosphere", eraAtmosphere);
+                                    return (references.isEmpty() ? Mono.<Void>empty() : aiTaskService.requireImageToImage(request.model()))
                                             .thenReturn(generationPlan(request, targetId, mediaType,
-                                                    version.versionName() + "\n" + text(asset.description()), references, new JSONObject(), null, false, "")))));
+                                                    renderedPrompt, references, snapMeta, null, false, ""));
+                                }));
+            });
         } else {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "生成目标仅支持shot或assetVersion"));
         }
@@ -1500,28 +2073,31 @@ public class ComicDramaService {
      */
     private Mono<Map<String, BigDecimal>> quoteGenerationPlansByMediaId(ComicDramaDtos.CreateGenerationTaskRequest request,
             List<GenerationPlan> plans, String mediaType) {
-        return Flux.fromIterable(plans)
-                .concatMap(plan -> aiTaskService.quoteTaskCredits(generationTaskRequest(request, plan, mediaType))
-                        .map(amount -> Map.entry(plan.media().id(), amount == null ? BigDecimal.ZERO : CreditAmounts.of(amount))))
-                .collectList()
-                .map(entries -> {
-                    Map<String, BigDecimal> quoted = new LinkedHashMap<>();
-                    for (Map.Entry<String, BigDecimal> entry : entries) {
-                        quoted.merge(entry.getKey(), entry.getValue(), (a, b) -> CreditAmounts.of(a.add(b)));
-                    }
-                    return quoted;
-                });
+        return currentUserProvider.currentUserId()
+                .flatMap(userId -> aiTaskService.modelCapabilities(userId, request.model()).defaultIfEmpty(Set.of()))
+                .flatMap(capabilities -> Flux.fromIterable(plans)
+                        .concatMap(plan -> aiTaskService.quoteTaskCredits(generationTaskRequest(request, plan, mediaType, capabilities))
+                                .map(amount -> Map.entry(plan.media().id(), amount == null ? BigDecimal.ZERO : CreditAmounts.of(amount))))
+                        .collectList()
+                        .map(entries -> {
+                            Map<String, BigDecimal> quoted = new LinkedHashMap<>();
+                            for (Map.Entry<String, BigDecimal> entry : entries) {
+                                quoted.merge(entry.getKey(), entry.getValue(), (a, b) -> CreditAmounts.of(a.add(b)));
+                            }
+                            return quoted;
+                        }));
     }
 
     /**
-     * 为报价与提交构造相同的参数，自动模式按每个镜头自己的素材判定。
-     * @param request CreateGenerationTaskRequest 生成设置
-     * @param plan GenerationPlan 当前目标计划
-     * @param mediaType String 媒体类型
-     * @return CreateAiTaskRequest 可报价或提交的任务请求
+     * 为报价与提交构造相同的参数，多图且模型支持时自动路由 reference-to-video。
      */
     private AiTaskDtos.CreateAiTaskRequest generationTaskRequest(ComicDramaDtos.CreateGenerationTaskRequest request,
             GenerationPlan plan, String mediaType) {
+        return generationTaskRequest(request, plan, mediaType, Set.of());
+    }
+
+    private AiTaskDtos.CreateAiTaskRequest generationTaskRequest(ComicDramaDtos.CreateGenerationTaskRequest request,
+            GenerationPlan plan, String mediaType, Set<String> capabilities) {
         Map<String, Object> parameters = new LinkedHashMap<>(request.settings());
         parameters.remove("usePlannedShotDuration");
         parameters.remove("sceneViewMode");
@@ -1531,31 +2107,48 @@ public class ComicDramaService {
         String videoMode = null;
         if ("video".equals(mediaType)) {
             String mode = (String) parameters.get("videoGenerationMode");
-            boolean hasReferences = plan.references() != null && !plan.references().isEmpty();
-            videoMode = !StringUtils.hasText(mode) || "text-to-video".equals(mode)
-                    ? (hasReferences ? "image-to-video" : "text-to-video") : mode;
+            int refCount = plan.references() == null ? 0 : plan.references().size();
+            boolean supportsRef = capabilities != null && capabilities.contains(VideoGenerationMode.REFERENCE_TO_VIDEO);
+            videoMode = !StringUtils.hasText(mode) || VideoGenerationMode.TEXT_TO_VIDEO.equals(mode)
+                    ? (refCount > 1 && supportsRef
+                            ? VideoGenerationMode.REFERENCE_TO_VIDEO
+                            : (refCount > 0 ? VideoGenerationMode.IMAGE_TO_VIDEO : VideoGenerationMode.TEXT_TO_VIDEO))
+                    : mode;
             parameters.put("videoGenerationMode", videoMode);
         }
         return new AiTaskDtos.CreateAiTaskRequest(mediaType, plan.prompt(), request.model(), parameters,
                 plan.references(), null, AiTaskSources.COMIC_DRAMA, videoMode);
     }
 
+    private static final Pattern TIMELINE_DURATION_HEADER_PATTERN = Pattern.compile(
+            "【分镜时间轴\\s*[（(]\\s*(\\d+)\\s*秒\\s*[）)]\\s*】");
+
+    /** 检查提示词时间轴声明秒数是否与当前镜头规划时长一致。 */
+    private static String detectTimelineDurationMismatch(String prompt, BigDecimal plannedSeconds) {
+        if (!StringUtils.hasText(prompt) || plannedSeconds == null) {
+            return null;
+        }
+        Matcher matcher = TIMELINE_DURATION_HEADER_PATTERN.matcher(prompt);
+        if (!matcher.find()) {
+            return null;
+        }
+        int promptSeconds = Integer.parseInt(matcher.group(1));
+        int shotSeconds = Math.max(1, plannedSeconds.setScale(0, RoundingMode.HALF_UP).intValue());
+        if (promptSeconds != shotSeconds) {
+            return "提示词时间轴为 " + promptSeconds + " 秒，但镜头规划时长为 " + shotSeconds + " 秒，建议重写同步";
+        }
+        return null;
+    }
+
     /**
-     * 将批量视频镜头的规划时长转换为底层任务支持的正整数秒。
-     * @param durationSeconds 镜头规划时长
-     * @return 可传递给视频任务的整数秒
-     * @throws BusinessException 镜头时长不是正整数秒时抛出
+     * 将批量视频镜头的规划时长转换为底层任务支持的正整数秒（小数秒四舍五入对齐提示词合成口径）。
      */
     private String plannedShotVideoSeconds(BigDecimal durationSeconds) {
-        try {
-            int seconds = durationSeconds.stripTrailingZeros().intValueExact();
-            if (seconds < 1) {
-                throw new ArithmeticException("镜头时长必须大于零");
-            }
-            return Integer.toString(seconds);
-        } catch (ArithmeticException exception) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, "批量视频生成要求镜头规划时长为正整数秒");
+        if (durationSeconds == null || durationSeconds.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "批量视频生成要求镜头规划时长大于零");
         }
+        int seconds = Math.max(1, durationSeconds.setScale(0, RoundingMode.HALF_UP).intValue());
+        return Integer.toString(seconds);
     }
 
     /** 执行单个已预先持久化的媒体计划。 */
@@ -1570,17 +2163,29 @@ public class ComicDramaService {
         Mono<AiTaskDtos.AiGenerationTaskResponse> task;
         if ("image".equals(mediaType) && "assetVersion".equals(request.targetType())) {
             task = Mono.zip(repository.getAssetVersion(request.projectId(), targetId), repository.getSettings(request.projectId()))
-                    .flatMap(tuple -> repository.getAsset(request.projectId(), tuple.getT1().assetId()).flatMap(asset ->
-                            storyboardAgentService.createAssetImageTask(new StoryboardDtos.CreateAssetImageTaskRequest(
-                                    request.projectId(), new StoryboardDtos.StoryboardAsset(targetId, asset.assetType(),
-                                    asset.name() + "-" + tuple.getT1().versionName(), text(asset.description())),
-                                    StringUtils.hasText(request.settings().getString("visualStyle"))
-                                            ? request.settings().getString("visualStyle") : tuple.getT2().visualStyle(),
-                                    request.model(), new StoryboardDtos.AssetImageSettings(
-                                    request.settings().getString("quality"), request.settings().getString("resolution"),
-                                    request.settings().getString("size"), request.settings().getString("sceneViewMode"))), references, AiTaskSources.COMIC_DRAMA, attachTask)));
+                    .flatMap(tuple -> repository.getAsset(request.projectId(), tuple.getT1().assetId()).flatMap(asset -> {
+                        ComicDramaDtos.AssetVersion version = tuple.getT1();
+                        ComicDramaDtos.ProductionSettings settings = tuple.getT2();
+                        return resolveEffectiveAssetVisualDescription(request.projectId(), asset, version)
+                                .flatMap(effectiveDesc -> {
+                                    String displayName = ComicDramaPromptReferences.formatAssetDisplayName(
+                                            asset.name(), version.versionName());
+                                    String eraAtmosphere = text(settings.eraAtmosphere());
+                                    return storyboardAgentService.createAssetImageTask(new StoryboardDtos.CreateAssetImageTaskRequest(
+                                            request.projectId(), new StoryboardDtos.StoryboardAsset(targetId, asset.assetType(),
+                                            displayName, effectiveDesc),
+                                            StringUtils.hasText(request.settings().getString("visualStyle"))
+                                                    ? request.settings().getString("visualStyle") : settings.visualStyle(),
+                                            request.model(), new StoryboardDtos.AssetImageSettings(
+                                            request.settings().getString("quality"), request.settings().getString("resolution"),
+                                            request.settings().getString("size"), request.settings().getString("sceneViewMode"),
+                                            eraAtmosphere)), references, AiTaskSources.COMIC_DRAMA, attachTask);
+                                });
+                    }));
         } else {
-            task = aiTaskService.createTask(generationTaskRequest(request, plan, mediaType), attachTask);
+            task = currentUserProvider.currentUserId()
+                    .flatMap(userId -> aiTaskService.modelCapabilities(userId, request.model()).defaultIfEmpty(Set.of()))
+                    .flatMap(caps -> aiTaskService.createTask(generationTaskRequest(request, plan, mediaType, caps), attachTask));
         }
         return task.map(created -> new ComicDramaDtos.MediaResult(plan.media().id(), plan.media().targetType(), targetId,
                         mediaType, created.id(), plan.media().inputSnapshot(), new JSONObject(),
@@ -1623,6 +2228,74 @@ public class ComicDramaService {
      * @param response 镜头草稿内容
      * @return 草稿资产标识到资产及版本落库计划的映射
      */
+    /**
+     * 解析资产生图与快照共用的有效视觉描述：
+     * 若为关联剧本的角色资产且当前描述未显式包含性别语义，则自动从剧本人物读取最新 gender 前置注入。
+     */
+    private Mono<String> resolveEffectiveAssetVisualDescription(String projectId, ComicDramaDtos.Asset asset,
+                                                                ComicDramaDtos.AssetVersion version) {
+        String baseDesc = effectiveAppearanceDescription(asset, version);
+        if (asset == null || !"character".equals(asset.assetType()) || hasExplicitGenderText(baseDesc)) {
+            return Mono.just(baseDesc);
+        }
+        return repository.findScriptCharacterGender(projectId, asset.sourceEntityId(), asset.name())
+                .map(gender -> prependGenderDescription(baseDesc, gender))
+                .defaultIfEmpty(baseDesc);
+    }
+
+    /** 检查描述中是否已包含显式性别声明，避免重复拼接。 */
+    static boolean hasExplicitGenderText(String description) {
+        if (!StringUtils.hasText(description)) {
+            return false;
+        }
+        String text = description.trim();
+        return text.matches("(?s).*(性别特征|性别)[：:].*")
+                || text.startsWith("男性") || text.startsWith("女性")
+                || text.startsWith("成年男性") || text.startsWith("成年女性")
+                || text.startsWith("年轻男性") || text.startsWith("年轻女性")
+                || text.startsWith("中年男性") || text.startsWith("中年女性")
+                || text.startsWith("老年男性") || text.startsWith("老年女性")
+                || text.startsWith("无性别") || text.startsWith("中性气质")
+                || text.contains("偏男性特征") || text.contains("偏女性特征");
+    }
+
+    /** 为缺少性别声明的视觉描述前置剧本角色性别语义。 */
+    static String prependGenderDescription(String baseDesc, String rawGender) {
+        String label = ScriptDtos.Character.genderVisualLabel(rawGender);
+        if (!StringUtils.hasText(label) || hasExplicitGenderText(baseDesc)) {
+            return text(baseDesc);
+        }
+        String prefix = "性别特征：" + label;
+        return StringUtils.hasText(baseDesc) ? prefix + "；" + baseDesc.trim() : prefix;
+    }
+
+    /**
+     * 保守唯一别名匹配：当拆镜 Agent 输出「陈钥/第164号」等带分隔符称呼时，
+     * 仅在拆段后能唯一命中剧本正式人物名集合中的 1 个名字时复用，避免分裂出无性别重复资产。
+     */
+    static String matchCharacterName(String rawName, Map<String, String> exactMap) {
+        if (!StringUtils.hasText(rawName) || exactMap == null || exactMap.isEmpty()) {
+            return null;
+        }
+        String trimmed = rawName.trim();
+        if (exactMap.containsKey(trimmed)) {
+            return exactMap.get(trimmed);
+        }
+        String[] parts = trimmed.split("[/／|｜(（【\\[]");
+        Set<String> matchedIds = new LinkedHashSet<>();
+        for (String part : parts) {
+            String candidate = part.replaceAll("[)）】\\]]+$", "").trim();
+            if (!StringUtils.hasText(candidate) || candidate.matches("^第?\\d+[号集章]?$")) {
+                continue;
+            }
+            String id = exactMap.get(candidate);
+            if (id != null) {
+                matchedIds.add(id);
+            }
+        }
+        return matchedIds.size() == 1 ? matchedIds.iterator().next() : null;
+    }
+
     private Mono<Map<String, DraftAssetPlan>> buildDraftAssetPlans(String projectId, String draftId,
                                                                    ScriptDtos.ProjectDetail scriptProject,
                                                                    StoryboardDtos.GenerateStoryboardResponse response) {
@@ -1645,9 +2318,9 @@ public class ComicDramaService {
             Set<String> reusedAssetIds = new LinkedHashSet<>();
             for (StoryboardDtos.StoryboardAsset source : sources.values()) {
                 String name = source.name().trim();
-                // 道具在剧本里没有对应实体，只能靠名称复用。
+                // 道具在剧本里没有对应实体，只能靠名称复用；人物支持保守唯一别名匹配避免“陈钥/第164号”分裂。
                 String sourceEntityId = switch (source.kind()) {
-                    case "character" -> characterIds.get(name);
+                    case "character" -> matchCharacterName(name, characterIds);
                     case "scene" -> locationIds.get(name);
                     default -> null;
                 };
@@ -1674,6 +2347,10 @@ public class ComicDramaService {
                                 return byAssetId;
                             });
             return reusableVersionsMono.map(reusableVersions -> {
+                Map<String, ScriptDtos.Character> characterById = new LinkedHashMap<>();
+                scriptProject.characters().forEach(ch -> characterById.put(ch.id(), ch));
+                Map<String, ScriptDtos.Location> locationById = new LinkedHashMap<>();
+                scriptProject.locations().forEach(loc -> locationById.put(loc.id(), loc));
                 Map<String, ComicDramaDtos.AssetVersion> plannedVersionByAssetId = new LinkedHashMap<>(reusableVersions);
                 Map<String, DraftAssetPlan> plans = new LinkedHashMap<>();
                 for (StoryboardDtos.StoryboardAsset source : sources.values()) {
@@ -1681,10 +2358,23 @@ public class ComicDramaService {
                     String sourceEntityId = resolvedEntityIds.get(source.id());
                     ComicDramaDtos.Asset reused = reusedBySourceId.get(source.id());
                     String assetId = reused == null ? source.id() : reused.id();
-                    // 复用已有资产时沿用用户当前看到的外观描述，分镜 Agent 的新文案只记录在草稿里，不再覆盖版本描述。
-                    String description = text(reused == null ? source.description() : reused.description());
+                    // 复用已有资产沿用用户当前描述；首次创建资产时优先继承剧本人物/地点设定，不再让拆镜 Agent 盲抽覆盖。
+                    String description;
+                    JSONObject voicePreference = new JSONObject();
+                    if (reused != null) {
+                        description = text(reused.description());
+                        voicePreference = reused.voicePreference() == null ? new JSONObject() : reused.voicePreference();
+                    } else if ("character".equals(source.kind()) && sourceEntityId != null) {
+                        ScriptDtos.Character ch = characterById.get(sourceEntityId);
+                        description = buildCharacterVisualDescription(ch, source.description());
+                        voicePreference = buildCharacterVoicePreference(ch);
+                    } else if ("scene".equals(source.kind()) && sourceEntityId != null) {
+                        description = buildLocationVisualDescription(locationById.get(sourceEntityId), source.description());
+                    } else {
+                        description = text(source.description());
+                    }
                     ComicDramaDtos.Asset asset = new ComicDramaDtos.Asset(assetId, source.kind(), sourceEntityId, name,
-                            description, new JSONObject(), "active",
+                            description, voicePreference, "active",
                             reused == null ? 0 : reused.revision(), null, null);
                     ComicDramaDtos.AssetVersion existingVersion = plannedVersionByAssetId.get(assetId);
                     ComicDramaDtos.AssetVersion version;
@@ -1696,7 +2386,7 @@ public class ComicDramaService {
                         JSONObject attributes = new JSONObject();
                         attributes.put("source", "shotDraft");
                         attributes.put("draftId", draftId);
-                        version = new ComicDramaDtos.AssetVersion(id(), assetId, "初始版本",
+                        version = new ComicDramaDtos.AssetVersion(id(), assetId, "默认外观",
                                 "default", description, List.of(), attributes, "active", 0, null, null);
                         plannedVersionByAssetId.put(assetId, version);
                         versionReused = false;
@@ -1903,7 +2593,7 @@ public class ComicDramaService {
     /**
      * 各时长档用于估算镜头数量的代表秒数。
      *
-     * @param shotDuration 时长档位：short、medium、long、extraLong
+     * @param shotDuration 时长档位：short、medium、long、extraLong、ultraLong
      * @return 代表秒数
      */
     static int preferredShotSecondsForLevel(String shotDuration) {
@@ -1912,6 +2602,7 @@ public class ComicDramaService {
             case "medium" -> 7;
             case "long" -> 12;
             case "extraLong" -> 30;
+            case "ultraLong" -> 45;
             default -> throw new BusinessException(ErrorCode.PARAM_INVALID, "分镜头时长档位无效");
         };
     }
@@ -1919,7 +2610,7 @@ public class ComicDramaService {
     /**
      * 生成传给分镜模型的单镜头时长要求。
      *
-     * @param shotDuration 时长档位：short、medium、long、extraLong
+     * @param shotDuration 时长档位：short、medium、long、extraLong、ultraLong
      * @return 时长要求
      */
     static String shotDurationInstruction(String shotDuration) {
@@ -1928,6 +2619,7 @@ public class ComicDramaService {
             case "medium" -> "每个镜头时长控制在 5 到 8 秒";
             case "long" -> "每个镜头时长控制在 10 到 15 秒，不要短于 10 秒，也不要超过 15 秒；此类长片段应包含 2 到 4 个切镜或运镜节拍，shotSize 优先填写「多景别」，cameraMovement 填写多段调度走向（如：全景缓推至中景 → 硬切特写 → 切回近景）";
             case "extraLong" -> "每个镜头时长固定为 30 秒，所有镜头的 durationSeconds 统一填写 30；此类超长片段应包含 4 到 7 个连续切镜节拍，shotSize 优先填写「多景别」，cameraMovement 填写整段多镜头调度走向";
+            case "ultraLong" -> "每个镜头时长固定为 45 秒，所有镜头的 durationSeconds 统一填写 45；此类超长片段应包含 7 到 10 个连续切镜节拍，shotSize 优先填写「多景别」，cameraMovement 填写整段多镜头调度走向";
             default -> throw new BusinessException(ErrorCode.PARAM_INVALID, "分镜头时长档位无效");
         };
     }
@@ -1935,7 +2627,7 @@ public class ComicDramaService {
     /**
      * 将单镜头秒数限制在所选档位内。
      *
-     * @param shotDuration 时长档位：short、medium、long、extraLong
+     * @param shotDuration 时长档位：short、medium、long、extraLong、ultraLong
      * @param seconds 模型返回的秒数
      * @return 落在该档区间内的秒数
      */
@@ -1959,6 +2651,10 @@ public class ComicDramaService {
                 minimum = 30;
                 maximum = 30;
             }
+            case "ultraLong" -> {
+                minimum = 45;
+                maximum = 45;
+            }
             default -> throw new BusinessException(ErrorCode.PARAM_INVALID, "分镜头时长档位无效");
         }
         return Math.min(maximum, Math.max(minimum, seconds));
@@ -1969,30 +2665,36 @@ public class ComicDramaService {
     }
 
     /**
-     * 构造发给分镜提示词 Agent 的单镜指令；当镜头勾选生成字幕时追加明确的画面字幕要求。
-     *
-     * @param shot 当前镜头
-     * @return 合成指令文本
+     * 构造发给分镜提示词 Agent 的单镜指令（不再重复拼接 visualDescription，仅承载字幕规则、导演微调指令与语速提醒）。
      */
     static String buildComposeInstruction(ComicDramaDtos.Shot shot) {
-        String base = shot.visualDescription() == null ? "" : shot.visualDescription().trim();
-        String subtitleRule;
-        if (!shot.includeSubtitles()) {
-            subtitleRule = "本镜头不生成画面字幕：请在「【视觉风格与约束】」中明确写入「画面纯净无字幕、无文字、无水印」，「【分镜时间轴】」中不要出现任何字幕显示描述。";
-            return base.isEmpty() ? subtitleRule : base + "\n" + subtitleRule;
+        return buildComposeInstruction(shot, null, null);
+    }
+
+    static String buildComposeInstruction(ComicDramaDtos.Shot shot, String userInstruction, String mode) {
+        List<String> parts = new ArrayList<>();
+        if ("refine".equalsIgnoreCase(mode)) {
+            parts.add("当前为局部精修模式：请以输入的 existingPrompt 为底稿，仅根据下方导演修改意见进行定向优化，保留其余满意的画面细节、参考图绑定与声音设计。");
+        }
+        if (StringUtils.hasText(userInstruction)) {
+            parts.add("导演补充指令：" + userInstruction.trim());
         }
         List<DialogueLine> lines = parseDialogueLines(shot.dialogueVoiceover());
-        if (!lines.isEmpty()) {
-            String texts = lines.stream().map(line -> "「" + line.text() + "」").collect(java.util.stream.Collectors.joining("、"));
-            subtitleRule = "本镜头需要生成画面字幕：请勿在「【视觉风格与约束】」写“无字幕/无文字”（仅写“画面无水印”），"
-                    + "并在「【分镜时间轴】」对应台词发生的时间段内明确写明该时段画面底部居中同步显示清晰简洁的中文字幕"
-                    + texts
-                    + "（不带说话人名前缀），字体干净易读且不遮挡人物面部，并明确说明仅在对应台词时段出现、其余无台词时段画面保持干净无字幕。";
-        } else {
-            subtitleRule = "本镜头需要生成画面字幕：请勿在「【视觉风格与约束】」写“无字幕/无文字”（仅写“画面无水印”），"
-                    + "并在「【分镜时间轴】」对应时间段内明确描述画面底部居中同步呈现简洁清晰的中文字幕，标注具体出现和消失的秒数区间，不遮挡画面主体。";
+        int spokenChars = lines.stream().mapToInt(l -> countScriptUnits(l.text())).sum();
+        int durationSec = shot.durationSeconds() == null ? 5 : Math.max(1, shot.durationSeconds().setScale(0, RoundingMode.HALF_UP).intValue());
+        if (spokenChars > durationSec * 5) {
+            parts.add("语速提醒：当前台词约 " + spokenChars + " 字，超出 " + durationSec + " 秒舒适语速上限（建议 ≤" + (durationSec * 5) + " 字），请紧凑安排停顿与吐字节奏，避免台词截尾。");
         }
-        return base.isEmpty() ? subtitleRule : base + "\n" + subtitleRule;
+        if (!shot.includeSubtitles()) {
+            parts.add("本镜头不生成画面字幕：请在「【视觉风格与约束】」中明确写入「画面纯净无字幕、无文字、无水印」，「【分镜时间轴】」中不要出现任何字幕显示描述。");
+        } else if (!lines.isEmpty()) {
+            String texts = lines.stream().map(line -> "「" + line.text() + "」").collect(java.util.stream.Collectors.joining("、"));
+            parts.add("本镜头需要生成画面字幕：请勿在「【视觉风格与约束】」写“无字幕/无文字”（仅写“画面无水印”），"
+                    + "系统将在服务端确定性维护受控字幕段，你只需确保时间轴预留合理台词时段（台词：" + texts + "）。");
+        } else {
+            parts.add("本镜头需要生成画面字幕：请勿在「【视觉风格与约束】」写“无字幕/无文字”（仅写“画面无水印”）。");
+        }
+        return String.join("\n", parts);
     }
 
     /** 未开启字幕时的标准负向约束。 */
@@ -2018,9 +2720,13 @@ public class ComicDramaService {
     private static final Pattern NEGATIVE_SUBTITLE_PHRASE_PATTERN = Pattern.compile(
             "(?:画面纯净)?(?:画面)?(?:无|不要|不显示|不出现|不含|禁止出现|禁止)(?:任何)?(?:文字[与和、]?|中文)?字幕(?:[、，,]?无文字)?[，、。]?");
 
-    /** AI 生成的正向画面字幕描述句正则，用于在关闭字幕开关时清理。 */
+    /** 受控独立字幕段落正则（单行受控正文，避免误吞后续“场景：”等旧格式行）。 */
+    private static final Pattern CONTROLLED_SUBTITLE_SECTION_PATTERN = Pattern.compile(
+            "(?:^|\\n)[ \\t]*【字幕约束】[ \\t]*\\n[^\\n【]*");
+
+    /** AI 生成的纯字幕短子句正则：严格限定以逗号/分号/句号/换行边界切分，绝不跨时间戳删掉画面动作。 */
     private static final Pattern AI_SUBTITLE_SENTENCE_PATTERN = Pattern.compile(
-            "(?:\\r?\\n)?[^。！？\\r\\n]*(?:显示|呈现|叠加|配有)[^。！？\\r\\n]*字幕[^。！？\\r\\n]*[。！？]?");
+            "[，,；;]?\\s*(?:仅在[^，。；！？\\r\\n]*|画面底部[^，。；！？\\r\\n]*|屏幕底部[^，。；！？\\r\\n]*)?(?:同步)?(?:显示|呈现|叠加|配有)(?:清晰简洁的)?(?:中文)?字幕(?:「[^」]*」)?(?:[，,][^。；！？\\r\\n]*不遮挡[^。；！？\\r\\n]*)?(?:[，,][^。；！？\\r\\n]*不显示字幕)?");
 
     /** 画面内容分段时间戳正则，兼容方案 A 括号景别（如 9-13秒（硬切回中近景）：...）与旧格式（2~4.5 秒：...）。 */
     private static final Pattern TIME_SLICE_PATTERN = Pattern.compile(
@@ -2173,34 +2879,39 @@ public class ComicDramaService {
      * @param shot 最新镜头信息
      * @return 同步字幕说明后的提示词正文
      */
+    /**
+     * 按镜头当前「生成字幕」状态与对白内容确定性同步受控【字幕约束】段：
+     * - 关闭字幕时：移除【字幕约束】段与纯字幕短子句（绝不误删时间戳和画面动作），并在风格约束段写入无字幕约束；
+     * - 开启字幕（含对白修改）时：将无字幕约束降级为“画面无水印”，清除旧受控字幕段后按最新对白重建【字幕约束】段。
+     */
     static String syncSubtitleInFinalPrompt(String finalPrompt, ComicDramaDtos.Shot shot) {
         if (!StringUtils.hasText(finalPrompt)) {
             return finalPrompt;
         }
-        String cleaned = AUTO_SUBTITLE_SEGMENT_PATTERN.matcher(finalPrompt).replaceAll("").trim();
+        String normalized = ComicDramaPromptReferences.stripReferenceSection(finalPrompt);
+        String cleaned = CONTROLLED_SUBTITLE_SECTION_PATTERN.matcher(normalized).replaceAll("");
+        cleaned = AUTO_SUBTITLE_SEGMENT_PATTERN.matcher(cleaned).replaceAll("").trim();
         if (!shot.includeSubtitles()) {
-            cleaned = AI_SUBTITLE_SENTENCE_PATTERN.matcher(cleaned).replaceAll("").trim();
+            cleaned = AI_SUBTITLE_SENTENCE_PATTERN.matcher(cleaned).replaceAll("");
+            cleaned = cleaned.replaceAll("[，,]{2,}", "，").replaceAll("[，,]\\s*([。；;\\n])", "$1");
+            cleaned = cleaned.replaceAll("\\n{2,}(?=场景[：:])", "\n");
             cleaned = cleaned.replaceAll("\\n{3,}", "\n\n").trim();
             return ensureNoSubtitleInStyleSection(cleaned);
         }
         cleaned = NO_SUBTITLE_CONSTRAINT_PATTERN.matcher(cleaned).replaceAll(WATERMARK_ONLY_CONSTRAINT);
         cleaned = NEGATIVE_SUBTITLE_PHRASE_PATTERN.matcher(cleaned).replaceAll("").trim();
-        if (cleaned.contains("字幕")) {
-            return cleaned.replaceAll("\\n{3,}", "\n\n").trim();
-        }
+        cleaned = cleaned.replaceAll("\\n{3,}", "\n\n").trim();
         String clause = buildSubtitleClause(cleaned, shot);
+        String section = "【字幕约束】\n" + clause;
         Matcher soundHeader = SOUND_SECTION_INSERT_PATTERN.matcher(cleaned);
         if (soundHeader.find()) {
-            return cleaned.substring(0, soundHeader.start()) + "\n" + clause + cleaned.substring(soundHeader.start());
+            return cleaned.substring(0, soundHeader.start()) + "\n\n" + section + cleaned.substring(soundHeader.start());
         }
         int sceneSectionIndex = cleaned.indexOf("\n场景：");
         if (sceneSectionIndex > 0) {
-            return cleaned.substring(0, sceneSectionIndex) + "\n" + clause + cleaned.substring(sceneSectionIndex);
+            return cleaned.substring(0, sceneSectionIndex) + "\n\n" + section + cleaned.substring(sceneSectionIndex);
         }
-        if (cleaned.contains("【分镜时间轴")) {
-            return cleaned + "\n" + clause;
-        }
-        return cleaned.isEmpty() ? "【字幕】" + clause : cleaned + "\n【字幕】" + clause;
+        return cleaned.isEmpty() ? section : cleaned + "\n\n" + section;
     }
 
     /** 在方案 A【视觉风格与约束】段落中兜底确保包含无字幕约束。 */
@@ -2239,7 +2950,7 @@ public class ComicDramaService {
     }
 
     /** 标准化可选文本。 */
-    private String text(String value) {
+    private static String text(String value) {
         return value == null ? "" : value.trim();
     }
 

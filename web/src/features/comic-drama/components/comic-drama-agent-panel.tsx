@@ -1,8 +1,9 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App, Button, Input, InputNumber, Popover, Select, Spin, Tooltip } from "antd";
-import { AtSign, Clapperboard, MessageSquarePlus, Sparkles, X } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { App, AutoComplete, Button, Input, InputNumber, Popover, Select, Spin, Tooltip } from "antd";
+import { AtSign, ChevronDown, Clapperboard, MessageSquarePlus, Sparkles, X } from "lucide-react";
 
 import { useTranslation } from "@/features/locale/use-translation";
 import { ModelPicker } from "@/features/settings/components/model-picker";
@@ -11,6 +12,7 @@ import { updateAgentSessionSkills, type AgentTimelineItem } from "@/services/api
 import { AgentSkillChips, AgentSkillSelector, resolveSelectedSkillsByIds } from "@/features/skill-market/components/agent-skill-selector";
 import {
     cancelComicDramaAgentChat,
+    cancelComicDramaOperation,
     chatComicDramaAgentStream,
     getComicDramaAgentHistory,
     resetComicDramaAgentSession,
@@ -41,33 +43,29 @@ import { creditAmount } from "@/shared/lib/credit-amounts";
 import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import {
+    DEFAULT_NARRATIVE_RHYTHM,
+    filterNarrativeRhythmPresets,
+    finalizeNarrativeRhythm,
+    normalizeNarrativeRhythmInput,
+} from "../lib/narrative-rhythm";
+import {
+    collectConfirmedSuggestionKeys,
+    parseComicDramaMessageMeta,
+    resolveMediaTrackerState,
+    type ComicDramaAgentCardAction,
+} from "../lib/agent-card-history";
+import {
     useComicDramaStore,
     type ComicDramaAgentEvent,
+    type ComicDramaComposePromptPayload,
     type ComicDramaSplitDraftPayload,
 } from "../stores/use-comic-drama-store";
 import type {
     ComicDramaAgentActionSuggestion,
-    ComicDramaAgentAppliedEdit,
     ComicDramaAgentHistoryMessage,
+    ComicDramaMediaResult,
     ComicDramaShot,
 } from "../types";
-
-type ParsedMessageMeta = {
-    appliedEdits?: ComicDramaAgentAppliedEdit[];
-    suggestions?: ComicDramaAgentActionSuggestion[];
-    tokenUsage?: TokenUsageSummary;
-    timeline?: AgentTimelineItem[];
-};
-
-function parseMeta(raw?: string | null): ParsedMessageMeta {
-    if (!raw) return {};
-    try {
-        const parsed = JSON.parse(raw) as ParsedMessageMeta;
-        return parsed && typeof parsed === "object" ? parsed : {};
-    } catch {
-        return {};
-    }
-}
 
 type ComicDramaAgentPanelProps = {
     /** 当前全局选中的分集标识（具体分集ID或 all）。 */
@@ -85,7 +83,17 @@ type ComicDramaAgentPanelProps = {
     /** 引用当前选中镜头。 */
     onAttachCurrentShot: () => void;
     /** 点击助手建议的动作卡片（直接在对话内确认并执行）。 */
-    onExecuteSuggestion: (suggestion: ComicDramaAgentActionSuggestion) => Promise<boolean | void> | boolean | void;
+    onExecuteSuggestion: (suggestion: ComicDramaAgentActionSuggestion, suggestionKey: string, overrideModel?: string) => Promise<boolean | void> | boolean | void;
+    /** 从历史卡片打开镜头拆分草稿左右对比审核弹窗。 */
+    onOpenDraftReview?: () => void;
+    /** 从历史卡片打开指定镜头的完整提示词预览弹窗。 */
+    onPreviewPromptShot?: (shotId: string) => void;
+    /** 从失败/部分失败历史卡片一键重试指定镜头提示词合成。 */
+    onRetryComposePrompts?: (shotIds: string[], model?: string) => void;
+    /** 从资产图/视频追踪卡片停止单个排队中或渲染中任务。 */
+    onStopMedia?: (media: ComicDramaMediaResult) => void | Promise<void>;
+    /** 当前正在停止中的媒体任务 ID（用于行级停止按钮 loading 与防连点）。 */
+    stoppingMediaId?: string | null;
 };
 
 /** 漫剧工作台右侧 Nana助手对话面板（与画布 Nana助手保持一致的视觉、任务卡片与弹簧对话动效）。 */
@@ -98,7 +106,13 @@ export function ComicDramaAgentPanel({
     onClearMentions,
     onAttachCurrentShot,
     onExecuteSuggestion,
+    onOpenDraftReview,
+    onPreviewPromptShot,
+    onRetryComposePrompts,
+    onStopMedia,
+    stoppingMediaId = null,
 }: ComicDramaAgentPanelProps) {
+    const router = useRouter();
     const translate = useTranslation();
     const assistantName = translate("comicDrama.nanaAgent");
     const { message } = App.useApp();
@@ -106,10 +120,21 @@ export function ComicDramaAgentPanel({
     const workspace = useComicDramaStore((state) => state.workspace);
     const reloadWorkspace = useComicDramaStore((state) => state.reloadWorkspace);
     const agentEvents = useComicDramaStore((state) => state.agentEvents);
+    const messages = useComicDramaStore((state) => state.agentHistoryMessages);
+    const setAgentHistoryMessages = useComicDramaStore((state) => state.setAgentHistoryMessages);
+    const appendLocalAgentMessage = useComicDramaStore((state) => state.appendLocalAgentMessage);
+    const clearAgentHistory = useComicDramaStore((state) => state.clearAgentHistory);
+    const recordAgentCard = useComicDramaStore((state) => state.recordAgentCard);
+    const recordAgentTextMessage = useComicDramaStore((state) => state.recordAgentTextMessage);
+    const activeOperations = useComicDramaStore((state) => state.activeOperations);
+    const activeOperationSessionId = useComicDramaStore((state) => state.activeOperationSessionId);
+    const setActiveOperations = useComicDramaStore((state) => state.setActiveOperations);
+    const applyOperationEvent = useComicDramaStore((state) => state.applyOperationEvent);
     const updateAgentEvent = useComicDramaStore((state) => state.updateAgentEvent);
-    const clearAgentEvents = useComicDramaStore((state) => state.clearAgentEvents);
+    const removeAgentEvent = useComicDramaStore((state) => state.removeAgentEvent);
+    const navigateToFieldHighlight = useComicDramaStore((state) => state.navigateToFieldHighlight);
 
-    const [messages, setMessages] = useState<ComicDramaAgentHistoryMessage[]>([]);
+    const [cancelingOpIds, setCancelingOpIds] = useState<string[]>([]);
     const [loadingHistory, setLoadingHistory] = useState(false);
     const [sending, setSending] = useState(false);
     const [animatingMsgId, setAnimatingMsgId] = useState<string | null>(null);
@@ -143,6 +168,7 @@ export function ComicDramaAgentPanel({
         pendingQuestion,
         setPendingQuestion,
         bindSession,
+        ensureOperationSession,
         attachActiveTurn,
         getOpenSeq,
         runTurn,
@@ -150,10 +176,19 @@ export function ComicDramaAgentPanel({
         cancelTurn,
     } = useProjectAgentSSE({
         onConnected: () => {
-            const activePid = useComicDramaStore.getState().workspace?.projectId;
-            if (activePid && (streamingRunningRef.current || isActiveTurnAttachedRef.current || sessionIdRef.current)) {
+            const state = useComicDramaStore.getState();
+            const activePid = state.workspace?.projectId;
+            if (activePid && (
+                streamingRunningRef.current
+                || isActiveTurnAttachedRef.current
+                || sessionIdRef.current
+                || state.activeOperations.length > 0
+            )) {
                 void syncSessionHistoryRef.current(activePid, false);
             }
+        },
+        onComicDramaOperationEvent: (event) => {
+            applyOperationEvent(event);
         },
         onToolResult: (_callId, ok, _msg, data) => {
             if (ok && data?.workspaceChanged) {
@@ -179,16 +214,13 @@ export function ComicDramaAgentPanel({
                 timeline: mergedTimeline,
             });
             setAnimatingMsgId(assistantId);
-            setMessages((prev) => [
-                ...prev,
-                {
-                    id: assistantId,
-                    role: "assistant",
-                    text: text || "已完成处理。",
-                    meta,
-                    createdAt: new Date().toISOString(),
-                },
-            ]);
+            appendLocalAgentMessage({
+                id: assistantId,
+                role: "assistant",
+                text: text || "已完成处理。",
+                meta,
+                createdAt: new Date().toISOString(),
+            });
             if (tokenUsage && creditAmount(tokenUsage.consumedCredits || 0).greaterThan(0)) {
                 void refreshCreditWallets().catch(() => undefined);
             }
@@ -204,16 +236,7 @@ export function ComicDramaAgentPanel({
                 : timeline;
             resumingHistoryTurnRef.current = false;
             setHistoryTimeline((prev) => stripTrailingTimeline(prev));
-            setMessages((prev) => [
-                ...prev,
-                {
-                    id: `local_cancel_${Date.now()}`,
-                    role: "assistant",
-                    text: stoppedMsg || "已停止生成。",
-                    meta: JSON.stringify({ timeline: mergedTimeline }),
-                    createdAt: new Date().toISOString(),
-                },
-            ]);
+            recordAgentTextMessage("assistant", stoppedMsg || "已停止生成。", { timeline: mergedTimeline });
         },
         onError: (err, timeline) => {
             isActiveTurnAttachedRef.current = false;
@@ -225,7 +248,13 @@ export function ComicDramaAgentPanel({
             if (preservedQuestions.length > 0) {
                 setHistoryTimeline((prev) => mergeTimelineItems(prev, preservedQuestions));
             }
-            message.error(err || `${assistantName}执行失败`);
+            const errorText = err || `${assistantName}执行失败`;
+            recordAgentCard({
+                title: `${assistantName}执行失败`,
+                description: errorText,
+                outcome: "error",
+            }, { focus: false });
+            message.error(errorText);
         },
     });
     streamingRunningRef.current = streamingRunning;
@@ -266,10 +295,45 @@ export function ComicDramaAgentPanel({
         }
     }, [config.textModel, model]);
 
+    useEffect(() => {
+        if (!activeOperationSessionId) return;
+        ensureOperationSession(activeOperationSessionId);
+        if (!sessionIdRef.current) {
+            setSessionId(activeOperationSessionId);
+            sessionIdRef.current = activeOperationSessionId;
+        }
+    }, [activeOperationSessionId, ensureOperationSession]);
+
+    // 取消成功后保持 loading 直到操作真正从 activeOperations 移除，防止收尾期重复点击。
+    useEffect(() => {
+        if (cancelingOpIds.length === 0) return;
+        const alive = new Set(activeOperations.map((op) => op.operationId));
+        setCancelingOpIds((prev) => {
+            const next = prev.filter((id) => alive.has(id));
+            return next.length === prev.length ? prev : next;
+        });
+    }, [activeOperations, cancelingOpIds.length]);
+
+    const handleCancelOperation = useCallback(async (operationId: string) => {
+        if (!projectId || cancelingOpIds.includes(operationId)) return;
+        setCancelingOpIds((prev) => [...prev, operationId]);
+        try {
+            await cancelComicDramaOperation(projectId, operationId);
+            message.info("已发送取消请求，正在收尾…");
+        } catch (error) {
+            setCancelingOpIds((prev) => prev.filter((id) => id !== operationId));
+            message.error(error instanceof Error ? error.message : "取消任务失败");
+        }
+    }, [cancelingOpIds, message, projectId]);
+
     const syncSessionHistory = useCallback(async (targetProjectId: string, initialLoad: boolean) => {
         if (!initialLoad && syncingHistoryRef.current) return;
         syncingHistoryRef.current = true;
         const openSeqBefore = getOpenSeq();
+        const syncStartedAt = Date.now();
+        const prevActiveOpIds = useComicDramaStore.getState().activeOperations
+            .filter((op) => op.projectId === targetProjectId)
+            .map((op) => op.operationId);
         try {
             const res = await getComicDramaAgentHistory(targetProjectId);
             if (useComicDramaStore.getState().workspace?.projectId !== targetProjectId) return;
@@ -278,7 +342,12 @@ export function ComicDramaAgentPanel({
             sessionIdRef.current = sid;
             const nextMessages = res.messages || [];
             const nextTimeline = res.timeline || [];
-            setMessages(nextMessages);
+            const serverActiveOps = res.activeOperations || [];
+            const nextActiveOpIds = new Set(serverActiveOps.map((op) => op.operationId));
+            const anyOpFinishedWhileDisconnected = !initialLoad
+                && prevActiveOpIds.some((id) => !nextActiveOpIds.has(id));
+            setAgentHistoryMessages(targetProjectId, nextMessages);
+            setActiveOperations(targetProjectId, serverActiveOps, syncStartedAt);
             setHistoryTimeline(nextTimeline);
             if (initialLoad) {
                 setPersistedSkillIds(res.skillIds || []);
@@ -307,13 +376,16 @@ export function ComicDramaAgentPanel({
                 bindSession(sid);
                 setPendingQuestion(res.suspendedQuestion?.questions?.length ? res.suspendedQuestion : null);
             }
-            if (!initialLoad && wasAttached) {
+            if (!initialLoad && (wasAttached || anyOpFinishedWhileDisconnected)) {
                 void reloadWorkspace();
+                if (anyOpFinishedWhileDisconnected) {
+                    void refreshCreditWallets().catch(() => undefined);
+                }
             }
         } finally {
             syncingHistoryRef.current = false;
         }
-    }, [attachActiveTurn, bindSession, getOpenSeq, reloadWorkspace, setPendingQuestion]);
+    }, [attachActiveTurn, bindSession, getOpenSeq, reloadWorkspace, setActiveOperations, setAgentHistoryMessages, setPendingQuestion]);
     syncSessionHistoryRef.current = syncSessionHistory;
 
     useEffect(() => {
@@ -326,6 +398,7 @@ export function ComicDramaAgentPanel({
         syncingHistoryRef.current = false;
         resumingHistoryTurnRef.current = false;
         sessionIdRef.current = "";
+        bindSession("");
         syncSessionHistory(projectId, true)
             .catch(() => {
                 if (!cancelled) {
@@ -333,7 +406,7 @@ export function ComicDramaAgentPanel({
                     setSessionId("");
                     sessionIdRef.current = "";
                     bindSession("");
-                    setMessages([]);
+                    setAgentHistoryMessages(projectId, []);
                     setHistoryTimeline([]);
                     setSelectedSkills([]);
                 }
@@ -344,7 +417,7 @@ export function ComicDramaAgentPanel({
         return () => {
             cancelled = true;
         };
-    }, [projectId, bindSession, syncSessionHistory]);
+    }, [projectId, bindSession, setAgentHistoryMessages, syncSessionHistory]);
 
     const scrollToBottom = useCallback(() => {
         const container = scrollRef.current;
@@ -357,7 +430,9 @@ export function ComicDramaAgentPanel({
         () => agentEvents.filter((item) => item.status !== "dismissed"),
         [agentEvents],
     );
-    const hasRunningEvent = visibleEvents.some((item) => item.status === "running" || item.kind === "running");
+    const hasRunningEvent =
+        activeOperations.length > 0
+        || visibleEvents.some((item) => item.status === "running" || item.kind === "running");
 
     // 历史加载完成后，把尚未锚定的内联卡片绑定到当前末尾消息，避免后续新发消息反而排到旧卡片前面
     useEffect(() => {
@@ -409,7 +484,7 @@ export function ComicDramaAgentPanel({
 
     useEffect(() => {
         scrollToBottom();
-    }, [messages, visibleEvents, isBusy, streamingText, liveTimeline, pendingQuestion, scrollToBottom]);
+    }, [messages, visibleEvents, activeOperations, isBusy, streamingText, liveTimeline, pendingQuestion, scrollToBottom]);
 
     const selectedShot = useMemo(
         () => episodeShots.find((shot) => shot.id === selectedShotId) || null,
@@ -472,7 +547,7 @@ export function ComicDramaAgentPanel({
             text,
             createdAt: new Date().toISOString(),
         };
-        setMessages((prev) => [...prev, optimisticUser]);
+        appendLocalAgentMessage(optimisticUser);
         const currentMentions = [...mentionedShotIds];
         onClearMentions();
         setSending(true);
@@ -492,7 +567,9 @@ export function ComicDramaAgentPanel({
                 setSessionId(started.sessionId);
             }
         } catch (error) {
-            message.error(error instanceof Error ? error.message : `${assistantName}请求失败`);
+            const errorText = error instanceof Error ? error.message : `${assistantName}请求失败`;
+            recordAgentCard({ title: `${assistantName}请求失败`, description: errorText, outcome: "error" }, { focus: false });
+            message.error(errorText);
         } finally {
             setSending(false);
         }
@@ -527,7 +604,9 @@ export function ComicDramaAgentPanel({
             );
         } catch (error) {
             resumingHistoryTurnRef.current = false;
-            message.error(error instanceof Error ? error.message : `${assistantName}恢复执行失败`);
+            const errorText = error instanceof Error ? error.message : `${assistantName}恢复执行失败`;
+            recordAgentCard({ title: `${assistantName}恢复执行失败`, description: errorText, outcome: "error" }, { focus: false });
+            message.error(errorText);
         } finally {
             setSubmittingQuestion(false);
         }
@@ -540,14 +619,13 @@ export function ComicDramaAgentPanel({
             const sid = reset.sessionId || "";
             setSessionId(sid);
             bindSession(sid);
-            setMessages([]);
             resumingHistoryTurnRef.current = false;
             setHistoryTimeline([]);
             setSelectedSkills([]);
             setPersistedSkillIds([]);
             setAnimatingMsgId(null);
             setSuggestionStates({});
-            clearAgentEvents();
+            clearAgentHistory();
             onClearMentions();
             message.success(`已开启新的${assistantName}对话`);
         } catch (error) {
@@ -555,11 +633,46 @@ export function ComicDramaAgentPanel({
         }
     };
 
+    const persistedConfirmedSuggestionKeys = useMemo(
+        () => collectConfirmedSuggestionKeys(messages),
+        [messages],
+    );
+    const hasPendingDraft = Boolean(workspace?.shotDrafts?.some((draft) => draft.status === "pending"));
+    const existingShotIds = useMemo(
+        () => new Set((workspace?.shots || []).map((shot) => shot.id)),
+        [workspace?.shots],
+    );
+
+    const handleCardAction = useCallback((action: ComicDramaAgentCardAction) => {
+        if (action.type === "openDraftReview") {
+            onOpenDraftReview?.();
+            return;
+        }
+        if (action.type === "previewPrompt") {
+            onPreviewPromptShot?.(action.shotId);
+            return;
+        }
+        if (action.type === "retryComposePrompts") {
+            onRetryComposePrompts?.(action.shotIds, action.model);
+            return;
+        }
+        if (action.target.area === "script") {
+            const scriptProjectId = useComicDramaStore.getState().workspace?.scriptProjectId;
+            if (scriptProjectId) {
+                router.push(`/script/${encodeURIComponent(scriptProjectId)}`);
+            } else {
+                navigateToFieldHighlight({ area: "settings", settingsTab: "readiness" });
+            }
+            return;
+        }
+        navigateToFieldHighlight(action.target);
+    }, [navigateToFieldHighlight, onOpenDraftReview, onPreviewPromptShot, onRetryComposePrompts, router]);
+
     const handleConfirmSuggestion = async (key: string, suggestion: ComicDramaAgentActionSuggestion) => {
-        if (suggestionStates[key] === "running" || suggestionStates[key] === "done") return;
+        if (suggestionStates[key] === "running" || suggestionStates[key] === "done" || persistedConfirmedSuggestionKeys.has(key)) return;
         setSuggestionStates((prev) => ({ ...prev, [key]: "running" }));
         try {
-            const result = await onExecuteSuggestion(suggestion);
+            const result = await onExecuteSuggestion(suggestion, key, model || config.textModel || undefined);
             setSuggestionStates((prev) => {
                 if (result === false) {
                     const next = { ...prev };
@@ -592,11 +705,11 @@ export function ComicDramaAgentPanel({
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                     <NanaHeaderStatus active={isBusy || hasRunningEvent} />
-                    <Tooltip title={translate("canvas.newConversation")}>
+                    <Tooltip title={activeOperations.length > 0 ? "当前有后台任务正在执行，请等待完成或先取消后再新建对话" : translate("canvas.newConversation")}>
                         <button
                             type="button"
                             onClick={() => void handleReset()}
-                            disabled={isBusy}
+                            disabled={isBusy || activeOperations.length > 0}
                             className="grid size-7 cursor-pointer place-items-center rounded-lg text-[var(--studio-muted)]! opacity-70 transition hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]! hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
                             aria-label={translate("canvas.newConversation")}
                         >
@@ -613,7 +726,7 @@ export function ComicDramaAgentPanel({
                         <div className="flex items-center justify-center py-12">
                             <Spin size="small" />
                         </div>
-                    ) : messages.length === 0 && visibleEvents.length === 0 && !isBusy && !pendingQuestion ? (
+                    ) : messages.length === 0 && visibleEvents.length === 0 && activeOperations.length === 0 && !isBusy && !pendingQuestion ? (
                         <div className="space-y-4 py-6">
                             <div className="text-center">
                                 <div className="text-sm font-medium text-[var(--studio-ink)]">{assistantName}已就绪</div>
@@ -661,7 +774,144 @@ export function ComicDramaAgentPanel({
                                     </Fragment>
                                 );
                             }
-                            const meta = parseMeta(item.meta);
+                            const meta = parseComicDramaMessageMeta(item.meta);
+                            const eventCard = meta.eventCard;
+                            if (eventCard) {
+                                if (eventCard.mediaTracker) {
+                                    const mediaState = resolveMediaTrackerState(
+                                        eventCard.mediaTracker,
+                                        workspace?.media || [],
+                                    );
+                                    return (
+                                        <Fragment key={item.id}>
+                                            <NanaTaskTimeline
+                                                title={eventCard.title}
+                                                status={mediaState.status}
+                                                summary={mediaState.summary}
+                                                defaultExpanded={mediaState.hasActive}
+                                                maxBodyHeight={320}
+                                                items={mediaState.items.map((row) => ({
+                                                    id: row.id,
+                                                    name: row.name,
+                                                    status: row.status,
+                                                    statusText: row.statusText,
+                                                    detailText: row.detailText,
+                                                    actions:
+                                                        row.media
+                                                        && (row.media.status === "queued" || row.media.status === "processing")
+                                                        && onStopMedia ? (
+                                                            <Button
+                                                                size="small"
+                                                                type="text"
+                                                                danger
+                                                                loading={stoppingMediaId === row.media.id}
+                                                                disabled={Boolean(stoppingMediaId) || !row.media.taskId}
+                                                                className="h-5! px-1.5! text-[11px]!"
+                                                                onClick={() => void onStopMedia(row.media!)}
+                                                            >
+                                                                停止
+                                                            </Button>
+                                                        ) : undefined,
+                                                }))}
+                                            />
+                                            {renderAttached()}
+                                        </Fragment>
+                                    );
+                                }
+                                const action = eventCard.action;
+                                const canRenderAction = Boolean(
+                                    action && (
+                                        (action.type === "openDraftReview" && hasPendingDraft && onOpenDraftReview)
+                                        || (action.type === "previewPrompt" && existingShotIds.has(action.shotId) && onPreviewPromptShot)
+                                        || (action.type === "retryComposePrompts" && action.shotIds.length > 0 && onRetryComposePrompts)
+                                        || action.type === "navigateField"
+                                    ),
+                                );
+                                const badgeLabel = eventCard.badge || (
+                                    eventCard.outcome === "confirmed" ? "已确认"
+                                        : eventCard.outcome === "cancelled" ? "已取消"
+                                            : eventCard.outcome === "error" ? "执行失败"
+                                                : "已处理"
+                                );
+                                return (
+                                    <Fragment key={item.id}>
+                                        <NanaApprovalCard
+                                            title={eventCard.title}
+                                            tag={eventCard.tag}
+                                            badge={badgeLabel}
+                                            description={eventCard.description}
+                                            variant={
+                                                eventCard.outcome === "error"
+                                                    ? "error"
+                                                    : eventCard.outcome === "cancelled"
+                                                        ? "cancelled"
+                                                        : "done"
+                                            }
+                                            actions={
+                                                canRenderAction && action ? (
+                                                    <Button size="small" type="primary" onClick={() => handleCardAction(action)}>
+                                                        {action.label}
+                                                    </Button>
+                                                ) : undefined
+                                            }
+                                        >
+                                            {eventCard.details && eventCard.details.length > 0 ? (
+                                                <ul className="m-0 list-disc space-y-1 pl-4 text-xs text-[var(--studio-muted)]">
+                                                    {eventCard.details.map((line, index) => (
+                                                        <li key={index}>{line}</li>
+                                                    ))}
+                                                </ul>
+                                            ) : null}
+                                            {eventCard.timeline && eventCard.timeline.items.length > 0 ? (
+                                                <div className="mt-2">
+                                                    <NanaTaskTimeline
+                                                        title={eventCard.timeline.title}
+                                                        status={eventCard.timeline.status}
+                                                        summary={eventCard.timeline.summary}
+                                                        defaultExpanded={
+                                                            eventCard.timeline.status === "failed"
+                                                            || eventCard.timeline.status === "warning"
+                                                        }
+                                                        maxBodyHeight={260}
+                                                        items={eventCard.timeline.items.map((row) => ({
+                                                            id: row.id,
+                                                            name: row.name,
+                                                            meta: [
+                                                                row.meta,
+                                                                row.durationMs ? `${(row.durationMs / 1000).toFixed(1)}s` : "",
+                                                            ].filter(Boolean).join(" · ") || undefined,
+                                                            status: row.status,
+                                                            statusText: row.statusText,
+                                                            detailText: row.detailText,
+                                                            actions:
+                                                                row.status === "failed" && onRetryComposePrompts && existingShotIds.has(row.id) ? (
+                                                                    <Button
+                                                                        size="small"
+                                                                        type="text"
+                                                                        className="h-5! px-1.5! text-[11px]!"
+                                                                        onClick={() => onRetryComposePrompts([row.id])}
+                                                                    >
+                                                                        重试
+                                                                    </Button>
+                                                                ) : row.status === "done" && onPreviewPromptShot && existingShotIds.has(row.id) ? (
+                                                                    <Button
+                                                                        size="small"
+                                                                        type="text"
+                                                                        className="h-5! px-1.5! text-[11px]!"
+                                                                        onClick={() => onPreviewPromptShot(row.id)}
+                                                                    >
+                                                                        预览
+                                                                    </Button>
+                                                                ) : undefined,
+                                                        }))}
+                                                    />
+                                                </div>
+                                            ) : null}
+                                        </NanaApprovalCard>
+                                        {renderAttached()}
+                                    </Fragment>
+                                );
+                            }
                             const edits = meta.appliedEdits || [];
                             const suggestions = meta.suggestions || [];
                             const roundTimeline = meta.timeline || historyTimelineGroups.byMessageId.get(item.id) || [];
@@ -708,7 +958,8 @@ export function ComicDramaAgentPanel({
 
                                         {suggestions.map((suggestion, index) => {
                                             const key = `${item.id}:${index}`;
-                                            const status = suggestionStates[key];
+                                            const isConfirmed = suggestionStates[key] === "done" || persistedConfirmedSuggestionKeys.has(key);
+                                            const status = isConfirmed ? "done" : suggestionStates[key];
                                             const confirmLabel = suggestion.actionType === "exportVideo" ? "确认导出" : "确认生成";
                                             return (
                                                 <NanaApprovalCard
@@ -746,6 +997,47 @@ export function ComicDramaAgentPanel({
                                 onUpdate={(patch) => updateAgentEvent(event.id, patch)}
                             />
                         ))}
+                        {activeOperations.map((op) => {
+                            const canceling = cancelingOpIds.includes(op.operationId);
+                            return (
+                                <NanaTaskTimeline
+                                    key={op.operationId}
+                                    title={op.title}
+                                    status="running"
+                                    summary={op.summary}
+                                    defaultExpanded
+                                    autoExpandActiveStream
+                                    maxBodyHeight={360}
+                                    headerActions={
+                                        <Button
+                                            size="small"
+                                            type="text"
+                                            danger
+                                            loading={canceling}
+                                            className="h-5! px-1.5! text-[11px]!"
+                                            onClick={() => void handleCancelOperation(op.operationId)}
+                                        >
+                                            取消
+                                        </Button>
+                                    }
+                                    items={op.items.map((item) => ({
+                                        id: item.id,
+                                        name: item.name,
+                                        meta: [
+                                            item.meta,
+                                            item.durationMs ? `${(item.durationMs / 1000).toFixed(1)}s` : "",
+                                            item.chargedCredits && Number(item.chargedCredits) > 0
+                                                ? `${item.chargedCredits} 积分`
+                                                : "",
+                                        ].filter(Boolean).join(" · ") || undefined,
+                                        status: item.status,
+                                        statusText: item.statusText,
+                                        detailText: item.detailText,
+                                        streamOutput: item.streamOutput,
+                                    }))}
+                                />
+                            );
+                        })}
                         {historyTimelineGroups.trailing.length > 0 && liveTimeline.length === 0 ? (
                             <StudioAgentTimeline items={historyTimelineGroups.trailing} />
                         ) : null}
@@ -929,11 +1221,29 @@ function AgentInlineEventCard({
 }) {
     const config = useEffectiveConfig();
     const { message } = App.useApp();
-    const [rhythm, setRhythm] = useState(event.splitDefaults?.rhythm || "紧凑利落");
+    const recordAgentCard = useComicDramaStore((state) => state.recordAgentCard);
+    const removeAgentEvent = useComicDramaStore((state) => state.removeAgentEvent);
+    const [rhythm, setRhythm] = useState(event.splitDefaults?.rhythm || DEFAULT_NARRATIVE_RHYTHM);
     const [shotDuration, setShotDuration] = useState<ComicDramaShotDurationLevel>(event.splitDefaults?.shotDuration || "medium");
     const [shotCount, setShotCount] = useState<number | null>(event.splitDefaults?.shotCount ?? null);
     const [focus, setFocus] = useState(event.splitDefaults?.focus || "");
     const [splitModel, setSplitModel] = useState(event.splitDefaults?.model || config.textModel || "");
+    const [composeModel, setComposeModel] = useState(event.composeDefaults?.model || config.textModel || "");
+    const [composeInstruction, setComposeInstruction] = useState(event.composeDefaults?.instruction || "");
+    const [composeMode, setComposeMode] = useState<"regenerate" | "refine">(event.composeDefaults?.mode || "regenerate");
+    const rhythmOptions = useMemo(
+        () =>
+            filterNarrativeRhythmPresets(rhythm).map((item) => ({
+                value: item.value,
+                label: (
+                    <div className="flex items-center justify-between gap-3">
+                        <span>{item.value}</span>
+                        <span className="truncate text-[11px] text-[var(--studio-muted)]">{item.hint}</span>
+                    </div>
+                ),
+            })),
+        [rhythm],
+    );
 
     if (event.status === "running" || event.kind === "running") {
         return (
@@ -946,6 +1256,111 @@ function AgentInlineEventCard({
         );
     }
 
+    if (event.kind === "composeConfig" && event.status === "pending") {
+        const defaults = event.composeDefaults;
+        const submitCompose = () => {
+            if (!composeModel) {
+                message.warning("请先选择合成提示词使用的文本模型");
+                return;
+            }
+            const payload: ComicDramaComposePromptPayload = {
+                model: composeModel,
+                instruction: composeInstruction.trim(),
+                mode: composeMode,
+                skipUnchanged: defaults?.skipUnchanged,
+            };
+            void event.onConfirm?.(payload);
+        };
+        const quickTags = ["强化电影光影", "运镜更平滑", "突出人物微表情", "精简动作防穿帮"];
+        return (
+            <NanaApprovalCard
+                title={event.title}
+                description={event.description}
+                badge="待确认"
+                actions={
+                    <>
+                        <Button
+                            size="small"
+                            onClick={() => {
+                                event.onCancel?.();
+                                recordAgentCard({
+                                    title: event.title,
+                                    tag: event.tag,
+                                    description: event.description,
+                                    outcome: "cancelled",
+                                }, { focus: false });
+                                removeAgentEvent(event.id);
+                            }}
+                        >
+                            {event.cancelLabel || "取消"}
+                        </Button>
+                        <Button size="small" type="primary" icon={<Sparkles className="size-3.5" />} onClick={submitCompose}>
+                            {event.confirmLabel || "确认生成"}
+                        </Button>
+                    </>
+                }
+            >
+                <div className="space-y-2.5 pt-1">
+                    {defaults?.manualEditWarning ? (
+                        <div className="rounded-md border border-[color-mix(in_srgb,var(--studio-warning)_40%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-warning)_10%,transparent)] px-2.5 py-1.5 text-[11px] text-[var(--studio-warning)]">
+                            当前采用的提示词包含手动精修内容；AI 重写将生成新版本并自动采用（仍可在「放大 → 历史版本」中回退）。
+                        </div>
+                    ) : null}
+                    {defaults && (defaults.missingAssetCount || 0) > 0 ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[color-mix(in_srgb,var(--studio-warning)_40%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-warning)_10%,transparent)] px-2.5 py-1.5 text-[11px] text-[var(--studio-warning)]">
+                            <span>有 {defaults.missingAssetCount} 个绑定资产尚未生成设定图，先补图可避免后续提示词过期重写。</span>
+                            {defaults.onFixMissingAssets ? (
+                                <button
+                                    type="button"
+                                    onClick={() => defaults.onFixMissingAssets?.()}
+                                    className="cursor-pointer text-[11px]! font-medium text-[var(--studio-warning)]! underline"
+                                >
+                                    先补齐资产图
+                                </button>
+                            ) : null}
+                        </div>
+                    ) : null}
+                    <div>
+                        <label className="mb-1 block text-[11px] text-[var(--studio-muted)]">文本模型</label>
+                        <ModelPicker config={config} capability="text" value={composeModel} onChange={setComposeModel} fullWidth />
+                    </div>
+                    <div>
+                        <div className="mb-1 flex items-center justify-between">
+                            <label className="block text-[11px] text-[var(--studio-muted)]">导演微调指令（可选）</label>
+                            {defaults?.mode === "refine" || composeMode === "refine" ? (
+                                <button
+                                    type="button"
+                                    onClick={() => setComposeMode((m) => (m === "refine" ? "regenerate" : "refine"))}
+                                    className="cursor-pointer text-[10px]! text-[var(--studio-action)]! underline"
+                                >
+                                    {composeMode === "refine" ? "当前：定向精修" : "当前：整体重写"}
+                                </button>
+                            ) : null}
+                        </div>
+                        <div className="mb-1.5 flex flex-wrap gap-1">
+                            {quickTags.map((tag) => (
+                                <button
+                                    key={tag}
+                                    type="button"
+                                    onClick={() => setComposeInstruction((cur) => cur.trim() ? `${cur.trim()}，${tag}` : tag)}
+                                    className="cursor-pointer rounded-full border border-[var(--studio-line)] bg-[var(--studio-panel-solid)] px-2 py-0.5 text-[10px]! text-[var(--studio-text)]! hover:border-[var(--studio-action)] hover:text-[var(--studio-action)]!"
+                                >
+                                    + {tag}
+                                </button>
+                            ))}
+                        </div>
+                        <Input.TextArea
+                            rows={2}
+                            value={composeInstruction}
+                            onChange={(e) => setComposeInstruction(e.target.value)}
+                            placeholder="留空按当前设定生成；可补充光影、运镜、表演等要求…"
+                        />
+                    </div>
+                </div>
+            </NanaApprovalCard>
+        );
+    }
+
     if (event.kind === "splitConfig" && event.status === "pending") {
         const submitSplit = () => {
             if (!splitModel) {
@@ -954,7 +1369,7 @@ function AgentInlineEventCard({
             }
             const payload: ComicDramaSplitDraftPayload = {
                 episodeId: event.splitDefaults?.episodeId,
-                rhythm,
+                rhythm: finalizeNarrativeRhythm(rhythm),
                 shotDuration,
                 shotCount,
                 focus,
@@ -974,7 +1389,13 @@ function AgentInlineEventCard({
                             size="small"
                             onClick={() => {
                                 event.onCancel?.();
-                                onUpdate({ status: "dismissed" });
+                                recordAgentCard({
+                                    title: event.title,
+                                    tag: event.tag,
+                                    description: event.description,
+                                    outcome: "cancelled",
+                                }, { focus: false });
+                                removeAgentEvent(event.id);
                             }}
                         >
                             {event.cancelLabel || "取消"}
@@ -989,24 +1410,24 @@ function AgentInlineEventCard({
                     <div className="grid grid-cols-2 gap-2">
                         <div>
                             <label className="mb-1 block text-[11px] text-[var(--studio-muted)]">叙事节奏</label>
-                            <Select
+                            <AutoComplete
                                 size="small"
-                                className="w-full"
+                                className="w-full!"
                                 value={rhythm}
-                                onChange={setRhythm}
-                                options={[
-                                    { value: "紧凑利落", label: "紧凑利落" },
-                                    { value: "高潮反转", label: "高潮反转" },
-                                    { value: "舒缓写意", label: "舒缓写意" },
-                                    { value: "激烈打斗", label: "激烈打斗" },
-                                ]}
+                                onChange={(next) => setRhythm(normalizeNarrativeRhythmInput(next))}
+                                placeholder="选择预设或自定义输入"
+                                allowClear
+                                suffixIcon={<ChevronDown className="size-3.5 text-[var(--studio-muted)]" />}
+                                popupMatchSelectWidth={false}
+                                styles={{ popup: { root: { minWidth: 240 } } }}
+                                options={rhythmOptions}
                             />
                         </div>
                         <div>
                             <label className="mb-1 block text-[11px] text-[var(--studio-muted)]">单镜时长</label>
                             <Select
                                 size="small"
-                                className="w-full"
+                                className="w-full!"
                                 value={shotDuration}
                                 onChange={setShotDuration}
                                 options={[
@@ -1014,6 +1435,7 @@ function AgentInlineEventCard({
                                     { value: "medium", label: "中等 (5~8s)" },
                                     { value: "long", label: "较长 (10~15s)" },
                                     { value: "extraLong", label: "超长 (固定 30s)" },
+                                    { value: "ultraLong", label: "超长 (固定 45s)" },
                                 ]}
                             />
                         </div>
@@ -1068,7 +1490,20 @@ function AgentInlineEventCard({
                                 size="small"
                                 onClick={() => {
                                     event.onCancel?.();
-                                    onUpdate({ status: "dismissed" });
+                                    recordAgentCard({
+                                        title: event.title,
+                                        tag: event.tag,
+                                        description: event.description,
+                                        details: event.details,
+                                        outcome: "cancelled",
+                                        badge: event.kind === "missing" ? "已忽略" : "已取消",
+                                        action: event.missingTarget ? {
+                                            type: "navigateField",
+                                            label: event.missingActionLabel || event.confirmLabel || "去修改",
+                                            target: event.missingTarget,
+                                        } : undefined,
+                                    }, { focus: false });
+                                    removeAgentEvent(event.id);
                                 }}
                             >
                                 {event.cancelLabel}
@@ -1080,7 +1515,20 @@ function AgentInlineEventCard({
                             danger={event.danger}
                             onClick={() => {
                                 if (event.kind === "missing") {
-                                    onUpdate({ status: "done" });
+                                    recordAgentCard({
+                                        title: event.title,
+                                        tag: event.tag,
+                                        description: event.description,
+                                        details: event.details,
+                                        outcome: "done",
+                                        badge: "已处理",
+                                        action: event.missingTarget ? {
+                                            type: "navigateField",
+                                            label: event.missingActionLabel || event.confirmLabel || "去修改",
+                                            target: event.missingTarget,
+                                        } : undefined,
+                                    }, { focus: false });
+                                    removeAgentEvent(event.id);
                                 }
                                 void event.onConfirm?.();
                             }}

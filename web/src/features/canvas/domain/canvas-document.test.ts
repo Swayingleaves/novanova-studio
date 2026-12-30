@@ -88,3 +88,59 @@ test("删除文档只移除指定标识", () => {
 
     assert.deepEqual(remaining, [second]);
 });
+
+test("替换场景在同引用或等值不同引用数组下短路返回原文档，仅视口或单节点变化时更新", () => {
+    const nodeA = {
+        id: "n1",
+        kind: "text" as const,
+        title: "文本",
+        frame: { position: { x: 0, y: 0 }, width: 200, height: 100 },
+        execution: { phase: "idle" as const, progress: 0 },
+        content: { text: "内容", fontSize: 20 },
+    };
+    const original = {
+        ...createCanvasDocument({ id: "document-1", title: "测试", now: "2026-07-12T00:00:00.000Z" }),
+        scene: {
+            nodes: [nodeA],
+            connections: [],
+            viewport: { offsetX: 0, offsetY: 0, zoom: 1 },
+        },
+    };
+
+    // 同引用短路
+    assert.equal(replaceCanvasScene(original, original.scene, "2026-07-12T01:00:00.000Z"), original);
+
+    // 新数组但成员引用完全相同
+    assert.equal(
+        replaceCanvasScene(original, { ...original.scene, nodes: [nodeA], connections: [] }, "2026-07-12T01:00:00.000Z"),
+        original,
+    );
+
+    // 等值新对象节点
+    assert.equal(
+        replaceCanvasScene(
+            original,
+            { ...original.scene, nodes: [{ ...nodeA, content: { ...nodeA.content } }], connections: [] },
+            "2026-07-12T01:00:00.000Z",
+        ),
+        original,
+    );
+
+    // 仅视口变化
+    const viewportUpdated = replaceCanvasScene(
+        original,
+        { ...original.scene, viewport: { offsetX: 12, offsetY: 0, zoom: 1 } },
+        "2026-07-12T01:00:00.000Z",
+    );
+    assert.notEqual(viewportUpdated, original);
+    assert.equal(viewportUpdated.scene.viewport.offsetX, 12);
+
+    // 单节点变更
+    const nodeUpdated = replaceCanvasScene(
+        original,
+        { ...original.scene, nodes: [{ ...nodeA, title: "新标题" }], connections: [] },
+        "2026-07-12T02:00:00.000Z",
+    );
+    assert.notEqual(nodeUpdated, original);
+    assert.equal(nodeUpdated.scene.nodes[0]?.title, "新标题");
+});

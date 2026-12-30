@@ -300,6 +300,38 @@ class WholeBookAdaptationPlannerTest {
                 merged, Set.copyOf(factIds), Set.of("slot-1")));
     }
 
+    /** 验证 modelAssignments 能解包外层 events 数组、关联事实语义、精简 omit 并把标识译为短序号且总长受控。 */
+    @Test
+    void shouldUnwrapEventsEnrichFactsAndRespectBudgetInModelAssignments() {
+        String longSummary = "剧情推进".repeat(600);
+        StoryBibleRepository.Item keptFact = new StoryBibleRepository.Item(
+                "uuid-fact-1", "project", "doc", "event", "茶楼暗算", longSummary,
+                JSONObject.of("participants", List.of("林知夏", "顾言"), "location", "云栖茶楼"),
+                "ai", "confirmed", false, null, "m1", 100, "初秋夜", "certain", 0);
+        StoryBibleRepository.Item omitFact = new StoryBibleRepository.Item(
+                "uuid-fact-2", "project", "doc", "event", "路人闲谈", "无关剧情",
+                new JSONObject(), "ai", "confirmed", false, null, "m2", 200, "", "certain", 0);
+        Map<String, StoryBibleRepository.Item> facts = Map.of(
+                keptFact.id(), keptFact, omitFact.id(), omitFact);
+        JSONObject wrapped = new JSONObject();
+        wrapped.put("events", List.of(
+                JSONObject.of("factId", keptFact.id(), "treatment", "merge", "episodeId", "slot-1", "reason", "核心冲突"),
+                JSONObject.of("factId", omitFact.id(), "treatment", "omit", "reason", "偏离主线")));
+        List<Slot> slots = List.of(new Slot("slot-1", 0, 1, 0), new Slot("slot-2", 0, 2, 1));
+
+        List<JSONObject> views = WholeBookAdaptationPlanner.modelAssignments(List.of(wrapped), slots, facts);
+        assertEquals(2, views.size());
+        assertEquals("e1", views.get(0).getString("factId"));
+        assertEquals("ep1", views.get(0).getString("episodeId"));
+        assertEquals("茶楼暗算", views.get(0).getString("name"));
+        assertTrue(views.get(0).getString("summary").length() <= 160);
+        assertEquals("云栖茶楼", views.get(0).getString("location"));
+        assertEquals("e2", views.get(1).getString("factId"));
+        assertEquals("omit", views.get(1).getString("treatment"));
+        assertFalse(views.get(1).containsKey("summary"));
+        assertFalse(views.get(1).containsKey("episodeId"));
+    }
+
     /** 构造一条内容完整、时长可被覆盖的分集。 */
     private ScriptDtos.EpisodeSummary episode(String id, String title, int duration) {
         return new ScriptDtos.EpisodeSummary(id, 1, title, "剧情摘要", "关键事件", "主要冲突",

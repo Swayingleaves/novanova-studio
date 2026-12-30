@@ -538,6 +538,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
     const streamingRunningRef = useRef(false);
     const sessionIdRef = useRef("");
     const syncSessionHistoryRef = useRef<(targetProjectId: string, initialLoad: boolean) => Promise<void>>(async () => undefined);
+    const pushRecordRef = useRef<(role: "user" | "assistant", text: string, metaObject?: Record<string, unknown>) => void>(() => undefined);
     const trailingHistoryTimelineRef = useRef<AgentTimelineItem[]>([]);
     const resumingHistoryTurnRef = useRef(false);
     const {
@@ -627,20 +628,11 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             turnDraftIdsRef.current = [];
             resumingHistoryTurnRef.current = false;
             setHistoryTimeline((prev) => stripTrailingTimeline(prev));
-            setMessages((prev) => [
-                ...prev,
-                {
-                    id: `local_cancel_${Date.now()}`,
-                    role: "assistant",
-                    text: stoppedMsg || "已停止生成。",
-                    meta: JSON.stringify({
-                        kind: "scriptAgent",
-                        timeline: mergedTimeline,
-                        ...(turnDraftIds.length ? { draftIds: turnDraftIds } : {}),
-                    }),
-                    createdAt: new Date().toISOString(),
-                },
-            ]);
+            pushRecordRef.current("assistant", stoppedMsg || "已停止生成。", {
+                kind: "scriptAgent",
+                timeline: mergedTimeline,
+                ...(turnDraftIds.length ? { draftIds: turnDraftIds } : {}),
+            });
         },
         onError: (err, timeline) => {
             isActiveTurnAttachedRef.current = false;
@@ -653,7 +645,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             if (preservedQuestions.length > 0) {
                 setHistoryTimeline((prev) => mergeTimelineItems(prev, preservedQuestions));
             }
-            message.error(err || `${assistantName}执行失败`);
+            const errorText = err || `${assistantName}执行失败`;
+            pushRecordRef.current("assistant", `执行失败：${errorText}`, { kind: "scriptAgent" });
+            message.error(errorText);
         },
     });
     streamingRunningRef.current = streamingRunning;
@@ -823,6 +817,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         let cancelled = false;
         setLoadingHistory(true);
         setAnimatingMsgId(null);
+        bindSession("");
         syncSessionHistory(projectId, true)
             .catch(() => {
                 if (!cancelled) {
@@ -1172,7 +1167,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 setSessionId(started.sessionId);
             }
         } catch (error) {
-            message.error(error instanceof Error ? error.message : `${assistantName}对话请求失败`);
+            const errorText = error instanceof Error ? error.message : `${assistantName}对话请求失败`;
+            pushRecordRef.current("assistant", `请求失败：${errorText}`, { kind: "scriptAgent" });
+            message.error(errorText);
         } finally {
             setSendingChat(false);
         }
@@ -1210,7 +1207,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
             );
         } catch (error) {
             resumingHistoryTurnRef.current = false;
-            message.error(error instanceof Error ? error.message : `${assistantName}恢复执行失败`);
+            const errorText = error instanceof Error ? error.message : `${assistantName}恢复执行失败`;
+            pushRecordRef.current("assistant", `恢复执行失败：${errorText}`, { kind: "scriptAgent" });
+            message.error(errorText);
         } finally {
             setSubmittingQuestion(false);
         }
@@ -1229,10 +1228,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         const blockedReason = getBlockedReason(actionType);
         if (blockedReason) {
             message.warning(blockedReason);
-            return;
-        }
-        if (saveStatus !== "saved" && saveStatus !== "idle") {
-            message.warning(translate("script.saveScriptChangesBeforeUsingAi"));
             return;
         }
         const target = resolveTargetForAction(actionType, overrideTarget);
@@ -1273,6 +1268,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         setMessages((prev) => [...prev, { id, role, text, meta, createdAt: new Date().toISOString() }]);
         void appendScriptAgentMessage({ projectId: project.id, role, text, meta }).catch(() => undefined);
     };
+    pushRecordRef.current = pushRecord;
 
     /** 把已处理（确认或取消）的审批卡片留在对话历史中。 */
     const recordApprovalCard = (card: ApprovalCardRecord, outcome: "confirmed" | "cancelled") => {
@@ -1482,8 +1478,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
     /** 用户在对话框确认卡片中点击「确认执行」后，正式调用草稿生成并在对话流中展示进度与结果卡片。 */
     const runConfirmedDraftGeneration = async (confirmed: Extract<PendingChatConfirmation, { kind: "generateDraft" }>) => {
-        if (!["saved", "idle"].includes(useScriptStore.getState().saveStatus)) {
-            message.warning(translate("script.theScriptHasNewUnsavedChangesSaveBeforeConfirmingAgain"));
+        const savedOk = await useScriptStore.getState().ensureSaved();
+        if (!savedOk) {
+            message.warning(useScriptStore.getState().saveError || translate("script.theScriptHasNewUnsavedChangesSaveBeforeConfirmingAgain"));
             return;
         }
         const latestProject = useScriptStore.getState().project;
@@ -1637,7 +1634,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     if (!name) continue;
                     const existingIndex = merged.findIndex((c) => c.name.trim() === name);
                     const base: ScriptCharacter = existingIndex >= 0 ? merged[existingIndex] : {
-                        id: nanoid(), name, identity: "", age: "", occupation: "", roleType: "", personality: "",
+                        id: nanoid(), name, gender: "", identity: "", age: "", occupation: "", roleType: "", personality: "",
                         valuesDescription: "", goal: "", desire: "", fear: "", motivation: "",
                         appearanceDescription: "", habits: "", speechStyle: "", backgroundStory: "",
                         characterArc: "", sortOrder: merged.length,
@@ -1645,6 +1642,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                     const updated: ScriptCharacter = {
                         ...base,
                         name,
+                        gender: String(raw.gender || base.gender || ""),
                         roleType: String(raw.roleType || base.roleType),
                         identity: String(raw.identity || base.identity),
                         age: String(raw.age || base.age),
@@ -1749,8 +1747,9 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
     /** 将已生成草稿应用到正式剧本（供对话卡片「确认应用」与差异弹窗共用）。 */
     const applyDraftPayload = async (draft: ScriptAiDraft, draftData: Record<string, unknown>) => {
-        if (!["saved", "idle"].includes(useScriptStore.getState().saveStatus)) {
-            message.warning(translate("script.saveScriptChangesBeforeApplyingAnAiDraft"));
+        const savedOk = await useScriptStore.getState().ensureSaved();
+        if (!savedOk) {
+            message.warning(useScriptStore.getState().saveError || translate("script.saveScriptChangesBeforeApplyingAnAiDraft"));
             return;
         }
         const latestProject = useScriptStore.getState().project;
@@ -2038,7 +2037,6 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
         }
 
         const stale = isScriptAiDraftStale(draft, project.revision);
-        const unsaved = !["saved", "idle"].includes(saveStatus);
         const isDirectionPicker = draft.actionType === "storyDirections";
         const busyOnOther = Boolean(applyingDraftId) && applyingDraftId !== draft.id;
         return (
@@ -2055,9 +2053,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                 warning={
                     stale
                         ? translate("script.thisDraftIsBasedOnAnOlderRevisionAndCannot")
-                        : unsaved
-                            ? translate("script.saveScriptChangesBeforeApplyingAnAiDraft")
-                            : undefined
+                        : undefined
                 }
                 actions={
                     <>
@@ -2083,7 +2079,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                             type="primary"
                             icon={<Check className="size-3.5" />}
                             loading={applyingDraftId === draft.id}
-                            disabled={stale || unsaved || busyOnOther || Boolean(discardingId)}
+                            disabled={stale || busyOnOther || Boolean(discardingId)}
                             onClick={() => {
                                 if (isDirectionPicker) {
                                     setPreview(draft);
@@ -2289,7 +2285,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
 
                                     {meta.approvalCard ? (
                                     <NanaApprovalCard
-                                        variant="done"
+                                        variant={meta.approvalCard.outcome === "confirmed" ? "done" : "cancelled"}
                                         title={meta.approvalCard.title}
                                         tag={meta.approvalCard.tag}
                                         badge={meta.approvalCard.outcome === "confirmed" ? "已确认" : "已取消"}
@@ -2734,7 +2730,7 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                         <Button
                             type="primary"
                             icon={<Check className="size-4" />}
-                            disabled={Boolean(preview && isScriptAiDraftStale(preview, project.revision)) || !["saved", "idle"].includes(saveStatus)}
+                            disabled={Boolean(preview && isScriptAiDraftStale(preview, project.revision))}
                             loading={runningDraft}
                             onClick={() => void applyDraft()}
                         >

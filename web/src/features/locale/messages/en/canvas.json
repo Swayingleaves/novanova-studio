@@ -1015,5 +1015,7 @@
     "overwriteCanvas": "Overwrite save",
     "canvasReloadedLatest": "Loaded latest canvas",
     "canvasOverwritten": "Saved current changes over remote version",
-    "canvasConflictActionFailed": "Failed to resolve canvas conflict. Please try again"
+    "canvasConflictActionFailed": "Failed to resolve canvas conflict. Please try again",
+    "enableAlignmentGuides": "Enable alignment guides (hold Alt while dragging to bypass)",
+    "disableAlignmentGuides": "Disable alignment guides (hold Alt while dragging to bypass)"
 }

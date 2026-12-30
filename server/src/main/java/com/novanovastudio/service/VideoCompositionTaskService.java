@@ -74,9 +74,6 @@ public class VideoCompositionTaskService {
     /** 私有存储桶读地址签发。 */
     private final MediaAccessService mediaAccessService;
 
-    /** 平台导出视频功能开关配置服务。 */
-    private final VideoExportSettingsService videoExportSettingsService;
-
     /**
      * 按已保存的项目数据生成待浏览器端合成的分镜导出快照任务。
      *
@@ -85,7 +82,7 @@ public class VideoCompositionTaskService {
      */
     public Mono<VideoCompositionDtos.VideoCompositionTaskResponse> exportStoryboardVideo(
             VideoCompositionDtos.ExportStoryboardVideoRequest request) {
-        return videoExportSettingsService.requireVideoExportEnabled().then(currentUserProvider.currentUserId().flatMap(userId ->
+        return currentUserProvider.currentUserId().flatMap(userId ->
                 persistenceService.requireStorageWritable(userId).then(Mono.defer(() -> comicDramaRepository.getProject(userId, request.projectId())
                         .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "漫剧项目不存在")))
                         .flatMap(project -> Mono.zip(comicDramaRepository.getSettings(request.projectId()),
@@ -111,7 +108,7 @@ public class VideoCompositionTaskService {
                             log.info("创建待浏览器端合成的分镜导出任务: taskId={}, projectId={}, episodeId={}",
                                     task.getId(), request.projectId(), request.episodeId());
                             return repository.createTask(task).then(taskResponse(task));
-                        })))));
+                        }))));
     }
 
     /**
@@ -122,7 +119,7 @@ public class VideoCompositionTaskService {
      */
     public Mono<VideoCompositionDtos.VideoCompositionTaskResponse> completeStoryboardExport(
             VideoCompositionDtos.CompleteStoryboardExportRequest request) {
-        return videoExportSettingsService.requireVideoExportEnabled().then(currentUserProvider.currentUserId().flatMap(userId ->
+        return currentUserProvider.currentUserId().flatMap(userId ->
                 repository.getTask(userId, request.taskId())
                         .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "分镜导出任务不存在")))
                         .flatMap(task -> {
@@ -148,7 +145,7 @@ public class VideoCompositionTaskService {
                                                 .then(repository.getTask(userId, task.getId()))
                                                 .flatMap(this::taskResponse);
                                     });
-                        })));
+                        }));
     }
 
     /**
@@ -160,7 +157,7 @@ public class VideoCompositionTaskService {
     public Mono<VideoCompositionDtos.VideoCompositionTaskResponse> saveStoryboardExport(
             VideoCompositionDtos.SaveStoryboardExportRequest request) {
         String normalizedEpisodeId = normalizeEpisodeId(request.episodeId());
-        return videoExportSettingsService.requireVideoExportEnabled().then(currentUserProvider.currentUserId().flatMap(userId ->
+        return currentUserProvider.currentUserId().flatMap(userId ->
                 persistenceService.requireStorageWritable(userId)
                         .then(comicDramaRepository.getProject(userId, request.projectId())
                                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "漫剧项目不存在"))))
@@ -201,7 +198,7 @@ public class VideoCompositionTaskService {
                             return repository.createCompletedStoryboardExport(task)
                                     .then(repository.getTask(userId, task.getId()))
                                     .flatMap(this::taskResponse);
-                        })));
+                        }));
     }
 
     /**
@@ -235,7 +232,7 @@ public class VideoCompositionTaskService {
      * @return 成片媒体键
      */
     public Mono<String> getStoryboardExportStorageKey(String taskId) {
-        return videoExportSettingsService.requireVideoExportEnabled().then(currentUserProvider.currentUserId().flatMap(userId -> repository.getTask(userId, taskId)
+        return currentUserProvider.currentUserId().flatMap(userId -> repository.getTask(userId, taskId)
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "分镜导出任务不存在")))
                 .map(task -> {
                     if (!"storyboardExport".equals(task.getTaskType()) || !STATUS_SUCCEEDED.equals(task.getStatus())) {
@@ -244,7 +241,7 @@ public class VideoCompositionTaskService {
                     String key = parseJsonObject(task.getResultData()).getString("storageKey");
                     if (!StringUtils.hasText(key)) throw new BusinessException(ErrorCode.BUSINESS_ERROR, "分镜视频媒体不存在");
                     return key;
-                })));
+                }));
     }
 
     /**

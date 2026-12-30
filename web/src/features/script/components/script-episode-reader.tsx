@@ -4,9 +4,10 @@ import { translateMessage } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { App, Button, Empty, Modal, Spin } from "antd";
+import { App, Button, Empty, Modal, Spin, Tooltip } from "antd";
 import { ArrowLeft, ArrowRight, Bot, Pencil, Plus, Sparkles, X } from "lucide-react";
 
+import { estimateEpisodeDuration, formatScriptSeconds, SCRIPT_DELIVERY_TYPES } from "../lib/script-duration";
 import { createScriptScene, replaceScriptBlock } from "../lib/script-episode-editing";
 import { useScriptStore } from "../stores/use-script-store";
 import type { ScriptBlock, ScriptCharacter, ScriptScene } from "../types";
@@ -16,19 +17,9 @@ import styles from "./script-episode-reader.module.css";
 const getBlockLabels = (translate = translateMessage): Record<ScriptBlock["blockType"], string> => ({ action: translate("script.action"), dialogue: translate("script.dialogue"), narration: translate("script.narration"), transition: translate("script.transition") });
 const getStatusLabels = (translate = translateMessage) => ({ planning: translate("script.planning"), draft: translate("script.draft"), complete: translate("script.completed") });
 
-/** 按单集目标时长与各场正文权重估算每场秒数；未设目标时长时按每 5 字约 1 秒估算。 */
+/** 使用统一口径估算各场真实秒数与整集节奏健康度。 */
 function estimateSceneSeconds(scenes: ScriptScene[], targetDurationSeconds: number): number[] {
-    if (!scenes.length) return [];
-    const weights = scenes.map((scene) => scene.blocks.reduce((sum, block) => sum + Math.max(12, block.content.trim().length), 0));
-    const totalWeight = weights.reduce((sum, value) => sum + value, 0);
-    if (targetDurationSeconds > 0) {
-        if (totalWeight <= 0) {
-            const even = Math.max(5, Math.round(targetDurationSeconds / scenes.length));
-            return scenes.map(() => even);
-        }
-        return weights.map((weight) => Math.max(5, Math.round((targetDurationSeconds * (weight || 12)) / totalWeight)));
-    }
-    return weights.map((weight) => (weight > 0 ? Math.max(5, Math.round(weight / 5)) : 0));
+    return estimateEpisodeDuration(scenes, targetDurationSeconds).sceneSeconds;
 }
 
 /** 汇总本场明确配置及对白中出现的出场人物名称（去重）。 */
@@ -90,7 +81,8 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
     const editingScene = scenes?.find((scene) => scene.id === editingPage?.sceneId);
     const totalPages = (scenes?.length || 0) + 1;
     const targetDurationSeconds = currentEpisode?.targetDurationSeconds ?? detail?.episode.targetDurationSeconds ?? 0;
-    const estimatedDurations = estimateSceneSeconds(scenes || [], targetDurationSeconds);
+    const durationStats = estimateEpisodeDuration(scenes || [], targetDurationSeconds);
+    const estimatedDurations = durationStats.sceneSeconds;
     pageIndexRef.current = pageIndex;
     selectionRef.current = { episodeId: selectedEpisodeId, sceneId: selectedSceneId };
 
@@ -295,10 +287,36 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
         : translate("script.targetDurationCountSeconds", { value0: seconds });
 
     const coverEpisode = currentEpisode ?? detail?.episode;
+    const healthMeta = durationStats.status === "balanced"
+        ? { label: translate("script.durationBalanced"), color: "var(--studio-success)" }
+        : durationStats.status === "short"
+            ? { label: translate("script.durationShort"), color: "var(--studio-info)" }
+            : durationStats.status === "long"
+                ? { label: translate("script.durationLong"), color: "var(--studio-warning)" }
+                : null;
 
     return <section className={styles.reader} onKeyDown={onKeyDown} tabIndex={-1} aria-label={translate("script.episodeScriptReader")}>
         <header className={styles.header}>
-            <div className="min-w-0"><h2 className="truncate text-base font-semibold text-[var(--studio-ink)]">{detail ? translate("script.episodeCountCount", { value0: currentEpisode?.episodeNumber ?? detail.episode.episodeNumber, value1: detail.episode.title }) : translate("script.episodeScript_110f7a")}</h2><p className="mt-1 truncate text-xs text-[var(--studio-muted)]">{currentScene ? translate("script.sceneCountCount", { value0: currentScene.sceneNumber, value1: currentScene.title }) : detail ? getStatusLabels(translate)[detail.episode.completionStatus] : translate("script.selectAnEpisodeToStartWriting")}</p></div>
+            <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="truncate text-base font-semibold text-[var(--studio-ink)]">{detail ? translate("script.episodeCountCount", { value0: currentEpisode?.episodeNumber ?? detail.episode.episodeNumber, value1: detail.episode.title }) : translate("script.episodeScript_110f7a")}</h2>
+                    {detail && durationStats.totalChars > 0 ? (
+                        <Tooltip title={translate("script.durationStatsTooltip", { value0: durationStats.totalChars, value1: durationStats.dialogueRatioPercent, value2: 100 - durationStats.dialogueRatioPercent })}>
+                            <span
+                                className="inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
+                                style={healthMeta
+                                    ? { color: healthMeta.color, background: `color-mix(in srgb, ${healthMeta.color} 14%, transparent)` }
+                                    : { color: "var(--studio-muted)", background: "var(--studio-surface-soft)" }}
+                            >
+                                ~{formatScriptSeconds(durationStats.estimatedSeconds)}
+                                {targetDurationSeconds > 0 ? ` / ${formatScriptSeconds(targetDurationSeconds)}` : ""}
+                                {healthMeta ? ` · ${healthMeta.label}` : ""}
+                            </span>
+                        </Tooltip>
+                    ) : null}
+                </div>
+                <p className="mt-1 truncate text-xs text-[var(--studio-muted)]">{currentScene ? translate("script.sceneCountCount", { value0: currentScene.sceneNumber, value1: currentScene.title }) : detail ? getStatusLabels(translate)[detail.episode.completionStatus] : translate("script.selectAnEpisodeToStartWriting")}</p>
+            </div>
             {/* 宽屏下右侧常驻「Nana助手」，这个入口只在窄屏（面板隐藏时）保留 */}
             <Button className="xl:hidden!" size="small" icon={<Bot className="size-4" />} onClick={onOpenAiGeneration}>{translate("script.generateWithAi")}</Button>
         </header>
@@ -313,8 +331,9 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
                                     <h3>{coverEpisode?.title || translate("script.untitledEpisode")}</h3>
                                     <span className={styles.rule} />
                                     <p className={styles.synopsis}>{coverEpisode?.summary || translate("script.noEpisodeSummaryYet")}</p>
-                                    {coverEpisode?.climax?.trim() || coverEpisode?.endingHook?.trim() ? (
+                                    {coverEpisode?.openingHook?.trim() || coverEpisode?.climax?.trim() || coverEpisode?.endingHook?.trim() ? (
                                         <div className={styles.coverHighlights}>
+                                            {coverEpisode.openingHook?.trim() ? <div className={styles.coverHighlight}><span className={styles.coverHighlightLabel}>{translate("script.openingHook")}：</span>{coverEpisode.openingHook}</div> : null}
                                             {coverEpisode.climax?.trim() ? <div className={styles.coverHighlight}><span className={styles.coverHighlightLabel}>{translate("script.climax")}：</span>{coverEpisode.climax}</div> : null}
                                             {coverEpisode.endingHook?.trim() ? <div className={styles.coverHighlight}><span className={`${styles.coverHighlightLabel} ${styles.coverHighlightHook}`}>{translate("script.cliffhanger")}：</span>{coverEpisode.endingHook}</div> : null}
                                         </div>
@@ -323,6 +342,8 @@ export function ScriptEpisodeReader({ selectedEpisodeId, selectedSceneId, sceneE
                                         <span>{translate("script.countScenes_e0fd98", { value0: scenes?.length || 0 })}</span>
                                         <span>{getStatusLabels(translate)[detail.episode.completionStatus]}</span>
                                         {targetDurationSeconds > 0 ? <span>{formatDurationTag(targetDurationSeconds)}</span> : null}
+                                        {durationStats.totalChars > 0 ? <span>{translate("script.wordCountTag", { value0: durationStats.totalChars })}</span> : null}
+                                        {durationStats.totalChars > 0 ? <span>{translate("script.dialogueActionRatioTag", { value0: durationStats.dialogueRatioPercent, value1: 100 - durationStats.dialogueRatioPercent })}</span> : null}
                                     </div>
                                     {scenes?.length ? null : <button type="button" className={styles.addCard} onClick={addScene} aria-label={translate("script.addScene")}><Plus className="size-5" aria-hidden="true" /><span>{translate("script.addScene")}</span></button>}
                                     {pageIndex === 1 ? <button type="button" className={styles.previewTarget} aria-label={translate("script.viewEpisodeCover")} onClick={() => selectPage(0)} /> : null}
@@ -510,11 +531,17 @@ function ScriptReadingBlock({
 }) {
     const translate = useTranslation();
     const speaker = block.blockType === "dialogue" ? characters.find((character) => character.id === block.characterId)?.name || translate("script.noCharacterSelected") : "";
+    const deliveryMeta = block.deliveryType && block.deliveryType !== "normal"
+        ? SCRIPT_DELIVERY_TYPES.find((item) => item.value === block.deliveryType)?.shortLabel || block.deliveryType.toUpperCase()
+        : "";
+    const emotionCue = (block.emotionCue || "").trim();
     const isEditing = editingValue !== null;
     return <div className={`${styles.block} ${styles[block.blockType]}`}>
         <div className={styles.blockHeader}>
             <span className={styles.blockLabel}>
                 {speaker || getBlockLabels(translate)[block.blockType]}
+                {deliveryMeta ? <span className={styles.blockOrigin}>{deliveryMeta}</span> : null}
+                {emotionCue ? <span className={styles.blockOrigin}>{emotionCue}</span> : null}
                 {block.origin === "adapted" ? <span className={styles.blockOrigin}>{translate("script.adaptation")}</span> : null}
             </span>
             {canInlineEdit && !isEditing ? (

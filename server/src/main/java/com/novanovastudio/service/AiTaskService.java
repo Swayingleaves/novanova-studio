@@ -2330,10 +2330,11 @@ public class AiTaskService {
             return Mono.just(result);
         }
         AiTaskDtos.AiChannelConfig channel = resolvedModel == null ? null : resolvedModel.channel();
-        boolean evolinkCostEnabled = channel != null
+        boolean isNanaChannel = channel != null && "nana".equalsIgnoreCase(channel.apiFormat());
+        boolean isEvolinkCostEnabled = channel != null
                 && "evolink".equalsIgnoreCase(channel.apiFormat())
                 && Boolean.TRUE.equals(channel.evolinkCostSettlementEnabled());
-        if (evolinkCostEnabled) {
+        if (isImageOrVideo(task.getTaskType()) && (isNanaChannel || isEvolinkCostEnabled)) {
             MediaTokenBillingSupport.MediaCostUsage cost = MediaTokenBillingSupport.readAttachedCost(result);
             if (cost.hasCny()) {
                 BigDecimal creditsPerYuan = channel.creditsPerYuan() == null
@@ -2370,16 +2371,16 @@ public class AiTaskService {
                                 settlement.put("roundingMode", roundingMode);
                                 settlement.put("roundingScale", roundingScale);
                                 result.put("costSettlement", settlement);
-                                log.info("Evolink实扣结算完成: taskId={}, model={}, costCny={}, preCharged={}, settled={}",
-                                        task.getId(), resolvedModel.model(), cost.cny(), preChargedCredits, settledCredits);
+                                log.info("渠道实扣结算完成: apiFormat={}, taskId={}, model={}, costCny={}, preCharged={}, settled={}",
+                                        channel.apiFormat(), task.getId(), resolvedModel.model(), cost.cny(), preChargedCredits, settledCredits);
                                 return result;
                             });
                 }
-                log.warn("Evolink实扣结算跳过：渠道换算比例或倍率非正数, taskId={}, channelId={}, creditsPerYuan={}, priceMultiplier={}",
-                        task.getId(), channel.id(), creditsPerYuan, multiplier);
+                log.warn("渠道实扣结算跳过：换算比例或倍率非正数, apiFormat={}, taskId={}, channelId={}, creditsPerYuan={}, priceMultiplier={}",
+                        channel.apiFormat(), task.getId(), channel.id(), creditsPerYuan, multiplier);
             } else {
-                log.info("Evolink响应未包含有效usage.cost.cny，保留预扣或按原规则处理: taskId={}, model={}",
-                        task.getId(), resolvedModel.model());
+                log.info("渠道响应未包含有效usage.cost.cny，保留预扣或按原规则处理: apiFormat={}, taskId={}, model={}",
+                        channel.apiFormat(), task.getId(), resolvedModel.model());
             }
         }
         if (!isMediaTokenBilling(task.getTaskType(), resolvedModel)) {

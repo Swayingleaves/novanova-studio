@@ -35,13 +35,16 @@ import io.agentscope.core.tool.Toolkit;
 import io.agentscope.core.tool.ToolkitConfig;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -49,6 +52,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
@@ -77,9 +81,12 @@ public class ScriptAgenticRunner {
             1. 先读后写与短序号约束：
                - 剧本侧通过 script_get_project_summary（以及必要时的 script_read_episode）获取最新内容；分集使用 ep1、ep2...，场次使用 sc1、sc2...；
                - 小说侧通过 novel_source_get_overview / novel_source_read_section / novel_story_bible_list_items / novel_story_bible_get_item / novel_adaptation_get_status 获取原文、知识库与拆解最新状态；章节使用 ch1、ch2...，知识库条目使用 sb1、sb2...，分集使用 ep1、ep2...。严禁编造或输出数据库 UUID。
-            2. 直接协助落稿，绝不推诿：当创作者明确要求在剧本概览/大纲/人物/世界观落稿时，调用对应的结构化写入工具（script_save_overview、script_save_outline、script_save_characters、script_save_world）。
+            2. 直接协助落稿与删除清理，绝不推诿：
+               - 写入/更新时调用 script_save_overview、script_save_outline（支持空数组与 clearEvents）、script_save_characters（支持 replaceAll 全量替换/清空）、script_save_world（支持 replaceAll 全量替换/清空）；
+               - 批量清空多个板块（如同时删除所有集、场次、大纲、人物、世界观与地点）时，必须优先单次调用 script_clear_sections（内部按安全依赖顺序串行执行，避免并行工具调用造成修订号冲突或外键引用拦截）；
+               - 单点删除/清空时按需调用 script_delete_episodes、script_delete_scenes、script_delete_characters、script_delete_world、script_clear_outline。
             3. 确认门禁（硬约束）：
-               - 剧本侧：若待写入的目标板块已有非空正式内容且创作者尚未同意覆盖，或将调用 script_generate_draft 触发扣费草稿生成但用户尚未拍板，请先调用 ask_user_questions 发起确认卡片；
+               - 剧本侧：若待写入的目标板块已有非空正式内容且创作者尚未同意覆盖，或调用任何破坏性删除/清空工具（script_delete_*、script_clear_* 或 replaceAll=true）且创作者尚未通过确认卡片明确同意删除范围，或将调用 script_generate_draft 触发扣费草稿生成但用户尚未拍板，请先调用 ask_user_questions 发起确认卡片；
                - 小说侧（全写确认）：任何会修改数据或触发任务的小说工具（包括 novel_source_rename_section、novel_source_confirm_structure、novel_source_detect_chapters、novel_story_bible_save_item、novel_story_bible_confirm_items、novel_story_bible_reject_item、novel_story_bible_start_analysis、novel_story_bible_control_analysis、novel_adaptation_start_whole_book、novel_adaptation_advance_episode_count、novel_adaptation_confirm_planning、novel_adaptation_control_job、novel_episode_bodies_start、novel_episode_bodies_control_job），在调用前都必须先调用 ask_user_questions 发起确认卡片（说明具体改动内容、影响范围；涉及文本模型扣费时需先调用对应的 quote 工具并将预计调用次数/批次数、estimatedCreditsRange 预估积分区间与 billingRate 费率写入确认卡片），待用户确认后再执行；只读查询工具可直接调用。
             4. 小说板块优先上下文原则：当 currentSection 为 source / storyBible / adaptation 且 novelContext.hasSource 为 true 时，本项目属于「导入小说改编工作台」而非空白原创项目！问候与引导必须聚焦创作者当前所在的小说板块（例如 source：核对章节结构/AI识别章节；storyBible：报价并启动知识库分析或审阅待审条目；adaptation：查看已确认事实并规划全书拆解与集数），严禁把已导入小说当成空白项目让用户从零编故事创意或建议修改原著书名。
             5. 小说异步任务提交即返回：提交知识库分析、全书拆解或逐集正文批量生成后，立即向用户汇报任务已进入后台、当前进度/预计调用次数及费率，提示用户可在中间面板实时查看进度条，无需空等或循环查询。
@@ -360,9 +367,21 @@ public class ScriptAgenticRunner {
             Map<String, String> novelRefMap) {
         AgenticLoopRunner.TimelineRecorder recorder = new AgenticLoopRunner.TimelineRecorder(
                 session.timeline() == null ? List.of() : session.timeline(), requestId);
+        List<Long> activeSkillIds = loopRequest.skillIds() == null ? List.of()
+                : loopRequest.skillIds().stream()
+                        .filter(StringUtils::hasText)
+                        .map(id -> {
+                            try {
+                                return Long.parseLong(id.trim());
+                            } catch (NumberFormatException ignored) {
+                                return null;
+                            }
+                        })
+                        .filter(java.util.Objects::nonNull)
+                        .toList();
         Toolkit toolkit = buildToolkit(
                 userId, session.id(), projectId, defaultEpisodeId, defaultTargetType,
-                defaultTargetId, defaultTargetLabel, textModel, novelRefMap, recorder);
+                defaultTargetId, defaultTargetLabel, textModel, novelRefMap, activeSkillIds, recorder);
         String sysPrompt = StringUtils.hasText(extraSkillPrompt)
                 ? SYSTEM_PROMPT + "\n\n【当前加载技能规范与流程指南】\n" + extraSkillPrompt
                 : SYSTEM_PROMPT;
@@ -412,6 +431,7 @@ public class ScriptAgenticRunner {
             String defaultTargetLabel,
             String textModel,
             Map<String, String> novelRefMap,
+            List<Long> activeSkillIds,
             AgenticLoopRunner.TimelineRecorder recorder) {
         Toolkit toolkit = new Toolkit(ToolkitConfig.builder().parallel(true).build());
         AgenticLoopRunner.registerAskUserQuestionsSchema(toolkit);
@@ -442,7 +462,7 @@ public class ScriptAgenticRunner {
                     }
                     return scriptService.getEpisode(projectId, epId)
                             .map(epDetail -> okResult(callId, "script_read_episode",
-                                    buildEpisodeDetailPayload(epDetail, buildRefMapping(project, epDetail))));
+                                    buildEpisodeDetailPayload(epDetail, buildRefMapping(project, epDetail), project.characters())));
                 }).onErrorResume(err -> Mono.just(errResult(callId, "script_read_episode", err.getMessage())))));
 
         // 3. 写入故事概览
@@ -465,20 +485,22 @@ public class ScriptAgenticRunner {
 
         // 4. 写入故事大纲结构段
         Map<String, Object> outlineParams = schema(Map.of(
-                "sections", arrayProp("大纲结构段列表", schema(Map.of(
+                "sections", arrayProp("大纲结构段列表（传空数组可清空大纲结构段）", schema(Map.of(
                         "sectionType", prop("string", "类型：act / mainPlot / subplot / characterArc"),
                         "title", prop("string", "结构段标题"),
-                        "content", prop("string", "结构段正文")), List.of("title", "content")))),
+                        "content", prop("string", "结构段正文")), List.of("title", "content"))),
+                "clearEvents", prop("boolean", "可选：是否同时清空关键事件（sections 为空且未显式传 false 时默认 true）")),
                 List.of("sections"));
         toolkit.registerAgentTool(agentTool("script_save_outline",
-                "保存剧本故事大纲结构段，保留已有关键事件。",
+                "保存或清空剧本故事大纲结构段；支持 clearEvents 控制是否同时清空关键事件。",
                 outlineParams, (callId, args) -> executeSaveOutline(userId, sessionId, callId, projectId, args)
                         .onErrorResume(err -> Mono.just(errResult(callId, "script_save_outline", err.getMessage())))));
 
         // 5. 写入/更新人物设定
         Map<String, Object> charParams = schema(Map.of(
-                "characters", arrayProp("人物列表（按人物名更新或追加，不会删除已有引用人物）", schema(Map.ofEntries(
+                "characters", arrayProp("人物列表（默认按人物名更新或追加；replaceAll=true 时按此列表全量替换，可传空数组清空）", schema(Map.ofEntries(
                         Map.entry("name", prop("string", "人物姓名")),
+                        Map.entry("gender", prop("string", "性别/视觉性别特征，必须选：male(男)/female(女)/masculine(偏男性特征)/feminine(偏女性特征)/androgynous(中性)/none(无性别)")),
                         Map.entry("roleType", prop("string", "定位，如 主角 / 反派 / 关键配角")),
                         Map.entry("identity", prop("string", "身份定位")),
                         Map.entry("age", prop("string", "年龄")),
@@ -491,10 +513,11 @@ public class ScriptAgenticRunner {
                         Map.entry("appearanceDescription", prop("string", "外貌形象描述")),
                         Map.entry("speechStyle", prop("string", "说话风格")),
                         Map.entry("backgroundStory", prop("string", "人物背景")),
-                        Map.entry("characterArc", prop("string", "人物弧光"))), List.of("name")))),
+                        Map.entry("characterArc", prop("string", "人物弧光"))), List.of("name"))),
+                "replaceAll", prop("boolean", "可选：是否全量替换人物列表（true 时允许空数组清空人物及失效关系）")),
                 List.of("characters"));
         toolkit.registerAgentTool(agentTool("script_save_characters",
-                "按人物名新增或更新人物设定并保存，自动保留现有人物关系与已被引用人物。",
+                "按人物名新增/更新人物设定并保存；传 replaceAll=true 时可全量替换或清空未被引用的人物。",
                 charParams, (callId, args) -> executeSaveCharacters(userId, sessionId, callId, projectId, args)
                         .onErrorResume(err -> Mono.just(errResult(callId, "script_save_characters", err.getMessage())))));
 
@@ -515,9 +538,10 @@ public class ScriptAgenticRunner {
                         "defaultTime", prop("string", "常用时段"),
                         "weather", prop("string", "天气"),
                         "atmosphere", prop("string", "氛围气质"),
-                        "keyObjects", prop("string", "关键陈设物件")), List.of("name")))), List.of());
+                        "keyObjects", prop("string", "关键陈设物件")), List.of("name"))),
+                "replaceAll", prop("boolean", "可选：是否全量覆盖世界观基础设定、规则条目与场景地点（允许空值/空数组清空）")), List.of());
         toolkit.registerAgentTool(agentTool("script_save_world",
-                "更新并保存世界观基础设定、规则条目与关键场景地点（自动保留已被场次引用的地点）。",
+                "更新并保存世界观基础设定、规则条目与关键场景地点；传 replaceAll=true 时可全量覆盖或清空未被场次引用的地点。",
                 worldParams, (callId, args) -> executeSaveWorld(userId, sessionId, callId, projectId, args)
                         .onErrorResume(err -> Mono.just(errResult(callId, "script_save_world", err.getMessage())))));
 
@@ -533,8 +557,64 @@ public class ScriptAgenticRunner {
                 "调用正式剧本 AI 草稿流水线生成待审核草稿（按文本模型实时计费），返回 draftId 与实际消耗积分。生成后前端会在对话回复下方直接展示草稿确认卡片。",
                 draftParams, (callId, args) -> executeGenerateDraft(
                         userId, sessionId, callId, projectId, defaultEpisodeId, defaultTargetType,
-                        defaultTargetId, defaultTargetLabel, textModel, args, recorder)
+                        defaultTargetId, defaultTargetLabel, textModel, activeSkillIds, args, recorder)
                         .onErrorResume(err -> Mono.just(errResult(callId, "script_generate_draft", err.getMessage())))));
+
+        // 8. 删除分集（含级联场次与正文）
+        Map<String, Object> deleteEpisodesParams = schema(Map.of(
+                "episodeRefs", arrayProp("可选：要删除的分集短序号数组（如 [\"ep1\",\"ep2\"]）", prop("string", "分集短序号")),
+                "deleteAll", prop("boolean", "可选：为 true 时删除项目全部分集及级联场次与正文")), List.of());
+        toolkit.registerAgentTool(agentTool("script_delete_episodes",
+                "顺序删除指定或全部分集（含级联场次与正文），自动重排剩余集号。",
+                deleteEpisodesParams, (callId, args) -> executeDeleteEpisodes(userId, sessionId, callId, projectId, args)
+                        .onErrorResume(err -> Mono.just(errResult(callId, "script_delete_episodes", err.getMessage())))));
+
+        // 9. 删除单集内指定或全部场次
+        Map<String, Object> deleteScenesParams = schema(Map.of(
+                "episodeRef", prop("string", "可选：分集短序号（如 ep1），留空则使用当前选定分集或第 1 集"),
+                "sceneRefs", arrayProp("可选：要删除的场次短序号数组（如 [\"sc1\",\"sc3\"]）", prop("string", "场次短序号")),
+                "deleteAll", prop("boolean", "可选：为 true 时清空该集全部场次（保留分集摘要）")), List.of());
+        toolkit.registerAgentTool(agentTool("script_delete_scenes",
+                "删除指定分集内的指定或全部场次，并连续重排剩余场次编号与顺序。",
+                deleteScenesParams, (callId, args) -> executeDeleteScenes(userId, sessionId, callId, projectId, defaultEpisodeId, args)
+                        .onErrorResume(err -> Mono.just(errResult(callId, "script_delete_scenes", err.getMessage())))));
+
+        // 10. 删除指定或全部人物设定（同步清理失效关系）
+        Map<String, Object> deleteCharactersParams = schema(Map.of(
+                "names", arrayProp("可选：要删除的人物姓名数组", prop("string", "人物姓名")),
+                "deleteAll", prop("boolean", "可选：为 true 时清空全部人物与人物关系")), List.of());
+        toolkit.registerAgentTool(agentTool("script_delete_characters",
+                "删除指定或全部人物设定，并自动清理指向已删除人物的人物关系（已被场次/对白引用的人物将被拒绝并提示）。",
+                deleteCharactersParams, (callId, args) -> executeDeleteCharacters(userId, sessionId, callId, projectId, args)
+                        .onErrorResume(err -> Mono.just(errResult(callId, "script_delete_characters", err.getMessage())))));
+
+        // 11. 删除世界观设定、规则条目与场景地点
+        Map<String, Object> deleteWorldParams = schema(Map.of(
+                "clearSettings", prop("boolean", "可选：清空时代/地域/社会背景/整体基调"),
+                "worldItemNames", arrayProp("可选：要删除的世界观条目名称数组", prop("string", "世界观条目名称")),
+                "locationNames", arrayProp("可选：要删除的场景地点名称数组", prop("string", "场景地点名称")),
+                "deleteAll", prop("boolean", "可选：为 true 时清空全部世界观基础设定、规则条目与场景地点")), List.of());
+        toolkit.registerAgentTool(agentTool("script_delete_world",
+                "删除世界观基础设定、指定规则条目或场景地点（已被场次引用的地点将被拒绝并提示）。",
+                deleteWorldParams, (callId, args) -> executeDeleteWorld(userId, sessionId, callId, projectId, args)
+                        .onErrorResume(err -> Mono.just(errResult(callId, "script_delete_world", err.getMessage())))));
+
+        // 12. 清空故事大纲
+        Map<String, Object> clearOutlineParams = schema(Map.of(
+                "keepEvents", prop("boolean", "可选：为 true 时保留关键事件（仅解除其对已删除大纲段的关联）")), List.of());
+        toolkit.registerAgentTool(agentTool("script_clear_outline",
+                "清空故事大纲结构段（默认同时清空关键事件，传 keepEvents=true 可保留事件）。",
+                clearOutlineParams, (callId, args) -> executeClearOutline(userId, sessionId, callId, projectId, args)
+                        .onErrorResume(err -> Mono.just(errResult(callId, "script_clear_outline", err.getMessage())))));
+
+        // 13. 按依赖顺序串行清空多个板块
+        Map<String, Object> clearSectionsParams = schema(Map.of(
+                "sections", arrayProp("要清空的板块数组，可选值：episodes / outline / characters / world / overview",
+                        prop("string", "板块标识"))), List.of("sections"));
+        toolkit.registerAgentTool(agentTool("script_clear_sections",
+                "按安全依赖顺序（episodes -> outline -> characters -> world -> overview）串行清空多个板块，避免修订号冲突和外键引用拦截。",
+                clearSectionsParams, (callId, args) -> executeClearSections(userId, sessionId, callId, projectId, args)
+                        .onErrorResume(err -> Mono.just(errResult(callId, "script_clear_sections", err.getMessage())))));
 
         if (novelAgentTools != null) {
             novelAgentTools.registerTools(toolkit, new ScriptNovelAgentTools.ToolSession(
@@ -591,8 +671,8 @@ public class ScriptAgenticRunner {
             String projectId,
             Map<String, Object> args) {
         Object raw = args == null ? null : args.get("sections");
-        if (!(raw instanceof List<?> list) || list.isEmpty()) {
-            return Mono.just(errResult(callId, "script_save_outline", "sections 不能为空"));
+        if (!(raw instanceof List<?> list)) {
+            return Mono.just(errResult(callId, "script_save_outline", "sections 必须是数组"));
         }
         return scriptService.getProject(projectId).flatMap(project -> {
             List<ScriptDtos.OutlineSection> sections = new ArrayList<>();
@@ -609,21 +689,25 @@ public class ScriptAgenticRunner {
                 sections.add(new ScriptDtos.OutlineSection(
                         UUID.randomUUID().toString(), sectionType, title, content, sortOrder++));
             }
-            if (sections.isEmpty()) {
-                return Mono.just(errResult(callId, "script_save_outline", "没有有效的大纲结构段"));
-            }
-            List<ScriptDtos.StoryEvent> existingEvents = project.storyEvents() == null ? List.of() : project.storyEvents();
+            boolean hasClearFlag = args.containsKey("clearEvents") && args.get("clearEvents") != null;
+            boolean clearEvents = hasClearFlag ? bool(args.get("clearEvents")) : sections.isEmpty();
+            List<ScriptDtos.StoryEvent> nextEvents = clearEvents
+                    ? List.of()
+                    : pruneOutlineEvents(project.storyEvents(), sections);
             return scriptService.saveOutline(new ScriptDtos.SaveOutlineRequest(
-                    projectId, project.revision(), sections, existingEvents))
+                    projectId, project.revision(), sections, nextEvents))
                     .map(mut -> {
                         Map<String, Object> out = new LinkedHashMap<>();
                         out.put("ok", true);
                         out.put("workspaceChanged", true);
                         out.put("section", "outline");
                         out.put("sectionCount", sections.size());
+                        out.put("eventCount", nextEvents.size());
                         out.put("revision", mut.revision());
-                        eventEmitter.emit(userId, AgentEvent.toolResult(
-                                sessionId, callId, true, "已保存故事大纲（" + sections.size() + " 段）", out));
+                        String summary = sections.isEmpty()
+                                ? (clearEvents ? "已清空故事大纲与关键事件" : "已清空故事大纲结构段")
+                                : "已保存故事大纲（" + sections.size() + " 段）";
+                        eventEmitter.emit(userId, AgentEvent.toolResult(sessionId, callId, true, summary, out));
                         return okResult(callId, "script_save_outline", out);
                     });
         });
@@ -636,56 +720,53 @@ public class ScriptAgenticRunner {
             String projectId,
             Map<String, Object> args) {
         Object raw = args == null ? null : args.get("characters");
-        if (!(raw instanceof List<?> list) || list.isEmpty()) {
-            return Mono.just(errResult(callId, "script_save_characters", "characters 不能为空"));
+        if (!(raw instanceof List<?> list)) {
+            return Mono.just(errResult(callId, "script_save_characters", "characters 必须是数组"));
+        }
+        boolean replaceAll = bool(args.get("replaceAll"));
+        if (!replaceAll && list.isEmpty()) {
+            return Mono.just(errResult(callId, "script_save_characters", "characters 不能为空（如需清空请传 replaceAll=true 或调用 script_delete_characters）"));
         }
         return scriptService.getProject(projectId).flatMap(project -> {
-            Map<String, ScriptDtos.Character> mergedByName = new LinkedHashMap<>();
+            Map<String, ScriptDtos.Character> existingByName = new LinkedHashMap<>();
             if (project.characters() != null) {
                 for (ScriptDtos.Character existing : project.characters()) {
-                    mergedByName.put(safe(existing.name()), existing);
+                    existingByName.put(safe(existing.name()), existing);
                 }
             }
+            Map<String, ScriptDtos.Character> mergedByName = replaceAll ? new LinkedHashMap<>() : new LinkedHashMap<>(existingByName);
             for (Object item : list) {
                 if (!(item instanceof Map<?, ?> row)) continue;
                 @SuppressWarnings("unchecked")
                 Map<String, Object> m = (Map<String, Object>) row;
                 String name = clip(str(m.get("name")), 120);
                 if (!StringUtils.hasText(name)) continue;
-                ScriptDtos.Character base = mergedByName.get(name);
+                ScriptDtos.Character base = existingByName.get(name);
                 String id = base != null ? base.id() : UUID.randomUUID().toString();
                 ScriptDtos.Character next = new ScriptDtos.Character(
                         id,
                         name,
+                        ScriptDtos.Character.normalizeGender(pickText(str(m.get("gender")), base == null ? "" : base.gender(), 40)),
                         pickText(str(m.get("identity")), base == null ? "" : base.identity(), 4000),
                         pickText(str(m.get("age")), base == null ? "" : base.age(), 40),
                         pickText(str(m.get("occupation")), base == null ? "" : base.occupation(), 120),
                         pickText(str(m.get("roleType")), base == null ? "" : base.roleType(), 80),
                         pickText(str(m.get("personality")), base == null ? "" : base.personality(), 8000),
-                        base == null ? "" : safe(base.valuesDescription()),
+                        pickText(str(m.get("valuesDescription")), base == null ? "" : base.valuesDescription(), 8000),
                         pickText(str(m.get("goal")), base == null ? "" : base.goal(), 8000),
                         pickText(str(m.get("desire")), base == null ? "" : base.desire(), 8000),
                         pickText(str(m.get("fear")), base == null ? "" : base.fear(), 8000),
                         pickText(str(m.get("motivation")), base == null ? "" : base.motivation(), 8000),
                         pickText(str(m.get("appearanceDescription")), base == null ? "" : base.appearanceDescription(), 12000),
-                        base == null ? "" : safe(base.habits()),
+                        pickText(str(m.get("habits")), base == null ? "" : base.habits(), 8000),
                         pickText(str(m.get("speechStyle")), base == null ? "" : base.speechStyle(), 8000),
                         pickText(str(m.get("backgroundStory")), base == null ? "" : base.backgroundStory(), 16000),
                         pickText(str(m.get("characterArc")), base == null ? "" : base.characterArc(), 16000),
                         0);
                 mergedByName.put(name, next);
             }
-            List<ScriptDtos.Character> ordered = new ArrayList<>();
-            int idx = 0;
-            for (ScriptDtos.Character c : mergedByName.values()) {
-                ordered.add(new ScriptDtos.Character(
-                        c.id(), c.name(), c.identity(), c.age(), c.occupation(), c.roleType(),
-                        c.personality(), c.valuesDescription(), c.goal(), c.desire(), c.fear(), c.motivation(),
-                        c.appearanceDescription(), c.habits(), c.speechStyle(), c.backgroundStory(),
-                        c.characterArc(), idx++));
-            }
-            List<ScriptDtos.CharacterRelation> relations = project.characterRelations() == null
-                    ? List.of() : project.characterRelations();
+            List<ScriptDtos.Character> ordered = resequenceCharacters(mergedByName.values());
+            List<ScriptDtos.CharacterRelation> relations = filterValidRelations(project.characterRelations(), ordered);
             return scriptService.saveCharacters(new ScriptDtos.SaveCharactersRequest(
                     projectId, project.revision(), ordered, relations))
                     .map(mut -> {
@@ -694,9 +775,12 @@ public class ScriptAgenticRunner {
                         out.put("workspaceChanged", true);
                         out.put("section", "characters");
                         out.put("characterCount", ordered.size());
+                        out.put("relationCount", relations.size());
                         out.put("revision", mut.revision());
-                        eventEmitter.emit(userId, AgentEvent.toolResult(
-                                sessionId, callId, true, "已保存人物设定（共 " + ordered.size() + " 位）", out));
+                        String summary = ordered.isEmpty()
+                                ? "已清空人物设定与人物关系"
+                                : "已保存人物设定（共 " + ordered.size() + " 位）";
+                        eventEmitter.emit(userId, AgentEvent.toolResult(sessionId, callId, true, summary, out));
                         return okResult(callId, "script_save_characters", out);
                     });
         });
@@ -708,20 +792,29 @@ public class ScriptAgenticRunner {
             String callId,
             String projectId,
             Map<String, Object> args) {
+        boolean replaceAll = bool(args.get("replaceAll"));
         return scriptService.getProject(projectId).flatMap(project -> {
             ScriptDtos.WorldSetting curSetting = project.worldSetting();
-            ScriptDtos.WorldSetting nextSetting = new ScriptDtos.WorldSetting(
-                    pickText(str(args.get("era")), curSetting == null ? "" : curSetting.era(), 160),
-                    pickText(str(args.get("region")), curSetting == null ? "" : curSetting.region(), 240),
-                    pickText(str(args.get("socialBackground")), curSetting == null ? "" : curSetting.socialBackground(), 12000),
-                    pickText(str(args.get("overallTone")), curSetting == null ? "" : curSetting.overallTone(), 8000));
+            ScriptDtos.WorldSetting nextSetting = replaceAll
+                    ? new ScriptDtos.WorldSetting(
+                            args.containsKey("era") ? clip(str(args.get("era")), 160) : (curSetting == null ? "" : safe(curSetting.era())),
+                            args.containsKey("region") ? clip(str(args.get("region")), 240) : (curSetting == null ? "" : safe(curSetting.region())),
+                            args.containsKey("socialBackground") ? clip(str(args.get("socialBackground")), 12000) : (curSetting == null ? "" : safe(curSetting.socialBackground())),
+                            args.containsKey("overallTone") ? clip(str(args.get("overallTone")), 8000) : (curSetting == null ? "" : safe(curSetting.overallTone())))
+                    : new ScriptDtos.WorldSetting(
+                            pickText(str(args.get("era")), curSetting == null ? "" : curSetting.era(), 160),
+                            pickText(str(args.get("region")), curSetting == null ? "" : curSetting.region(), 240),
+                            pickText(str(args.get("socialBackground")), curSetting == null ? "" : curSetting.socialBackground(), 12000),
+                            pickText(str(args.get("overallTone")), curSetting == null ? "" : curSetting.overallTone(), 8000));
 
-            Map<String, ScriptDtos.WorldItem> itemsByName = new LinkedHashMap<>();
+            Map<String, ScriptDtos.WorldItem> existingItemsByName = new LinkedHashMap<>();
             if (project.worldItems() != null) {
                 for (ScriptDtos.WorldItem w : project.worldItems()) {
-                    itemsByName.put(safe(w.name()), w);
+                    existingItemsByName.put(safe(w.name()), w);
                 }
             }
+            Map<String, ScriptDtos.WorldItem> itemsByName = replaceAll && args.containsKey("worldItems")
+                    ? new LinkedHashMap<>() : new LinkedHashMap<>(existingItemsByName);
             if (args.get("worldItems") instanceof List<?> rawItems) {
                 for (Object item : rawItems) {
                     if (!(item instanceof Map<?, ?> row)) continue;
@@ -729,7 +822,7 @@ public class ScriptAgenticRunner {
                     Map<String, Object> m = (Map<String, Object>) row;
                     String name = clip(str(m.get("name")), 160);
                     if (!StringUtils.hasText(name)) continue;
-                    ScriptDtos.WorldItem base = itemsByName.get(name);
+                    ScriptDtos.WorldItem base = existingItemsByName.get(name);
                     String rawType = str(m.get("itemType"));
                     String type = VALID_WORLD_ITEM_TYPES.contains(rawType)
                             ? rawType : (base != null ? base.itemType() : "rule");
@@ -738,18 +831,16 @@ public class ScriptAgenticRunner {
                             type, name, pickText(str(m.get("description")), base == null ? "" : base.description(), 12000), 0));
                 }
             }
-            List<ScriptDtos.WorldItem> orderedItems = new ArrayList<>();
-            int wIdx = 0;
-            for (ScriptDtos.WorldItem w : itemsByName.values()) {
-                orderedItems.add(new ScriptDtos.WorldItem(w.id(), w.itemType(), w.name(), w.description(), wIdx++));
-            }
+            List<ScriptDtos.WorldItem> orderedItems = resequenceWorldItems(itemsByName.values());
 
-            Map<String, ScriptDtos.Location> locsByName = new LinkedHashMap<>();
+            Map<String, ScriptDtos.Location> existingLocsByName = new LinkedHashMap<>();
             if (project.locations() != null) {
                 for (ScriptDtos.Location loc : project.locations()) {
-                    locsByName.put(safe(loc.name()), loc);
+                    existingLocsByName.put(safe(loc.name()), loc);
                 }
             }
+            Map<String, ScriptDtos.Location> locsByName = replaceAll && args.containsKey("locations")
+                    ? new LinkedHashMap<>() : new LinkedHashMap<>(existingLocsByName);
             if (args.get("locations") instanceof List<?> rawLocs) {
                 for (Object item : rawLocs) {
                     if (!(item instanceof Map<?, ?> row)) continue;
@@ -757,7 +848,7 @@ public class ScriptAgenticRunner {
                     Map<String, Object> m = (Map<String, Object>) row;
                     String name = clip(str(m.get("name")), 160);
                     if (!StringUtils.hasText(name)) continue;
-                    ScriptDtos.Location base = locsByName.get(name);
+                    ScriptDtos.Location base = existingLocsByName.get(name);
                     locsByName.put(name, new ScriptDtos.Location(
                             base != null ? base.id() : UUID.randomUUID().toString(),
                             name,
@@ -771,14 +862,7 @@ public class ScriptAgenticRunner {
                             0));
                 }
             }
-            List<ScriptDtos.Location> orderedLocs = new ArrayList<>();
-            int lIdx = 0;
-            for (ScriptDtos.Location loc : locsByName.values()) {
-                orderedLocs.add(new ScriptDtos.Location(
-                        loc.id(), loc.name(), loc.spacePurpose(), loc.narrativeRole(),
-                        loc.defaultTime(), loc.weather(), loc.atmosphere(), loc.keyObjects(),
-                        loc.mainEvents(), lIdx++));
-            }
+            List<ScriptDtos.Location> orderedLocs = resequenceLocations(locsByName.values());
 
             return scriptService.saveWorld(new ScriptDtos.SaveWorldRequest(
                     projectId, project.revision(), nextSetting, orderedItems, orderedLocs))
@@ -797,6 +881,463 @@ public class ScriptAgenticRunner {
         });
     }
 
+    private Mono<ToolResultBlock> executeDeleteEpisodes(
+            Long userId,
+            String sessionId,
+            String callId,
+            String projectId,
+            Map<String, Object> args) {
+        boolean deleteAll = bool(args.get("deleteAll"));
+        List<String> refs = toStringList(args.get("episodeRefs"));
+        if (!deleteAll && refs.isEmpty()) {
+            return Mono.just(errResult(callId, "script_delete_episodes", "请提供 episodeRefs 或设置 deleteAll=true"));
+        }
+        return scriptService.getProject(projectId).flatMap(project -> {
+            List<ScriptDtos.EpisodeSummary> allEps = project.episodes() == null ? List.of() : project.episodes();
+            List<String> targetIds = new ArrayList<>();
+            if (deleteAll) {
+                for (ScriptDtos.EpisodeSummary ep : allEps) {
+                    targetIds.add(ep.id());
+                }
+            } else {
+                RefMapping mapping = buildRefMapping(project, null);
+                Set<String> dedup = new LinkedHashSet<>();
+                List<String> unknownRefs = new ArrayList<>();
+                for (String ref : refs) {
+                    ScriptDtos.EpisodeSummary ep = mapping.refToEpisode().get(ref);
+                    if (ep != null) {
+                        dedup.add(ep.id());
+                    } else {
+                        unknownRefs.add(ref);
+                    }
+                }
+                if (!unknownRefs.isEmpty()) {
+                    return Mono.just(errResult(callId, "script_delete_episodes",
+                            "未匹配到分集短序号：" + String.join("、", unknownRefs) + "，请先调用 script_get_project_summary 确认"));
+                }
+                if (dedup.isEmpty()) {
+                    return Mono.just(errResult(callId, "script_delete_episodes", "未匹配到指定分集短序号，请先调用 script_get_project_summary 确认"));
+                }
+                targetIds.addAll(dedup);
+            }
+            AtomicLong currentRev = new AtomicLong(project.revision());
+            return deleteEpisodesSequentially(projectId, targetIds, currentRev).map(deletedCount -> {
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("ok", true);
+                out.put("workspaceChanged", deletedCount > 0);
+                out.put("section", "episodes");
+                out.put("deletedCount", deletedCount);
+                out.put("remainingEpisodeCount", Math.max(0, allEps.size() - deletedCount));
+                out.put("revision", currentRev.get());
+                eventEmitter.emit(userId, AgentEvent.toolResult(
+                        sessionId, callId, true, "已删除 " + deletedCount + " 集及其场次", out));
+                return okResult(callId, "script_delete_episodes", out);
+            });
+        });
+    }
+
+    private Mono<ToolResultBlock> executeDeleteScenes(
+            Long userId,
+            String sessionId,
+            String callId,
+            String projectId,
+            String defaultEpisodeId,
+            Map<String, Object> args) {
+        boolean deleteAll = bool(args.get("deleteAll"));
+        List<String> sceneRefs = toStringList(args.get("sceneRefs"));
+        if (!deleteAll && sceneRefs.isEmpty()) {
+            return Mono.just(errResult(callId, "script_delete_scenes", "请提供 sceneRefs 或设置 deleteAll=true"));
+        }
+        return scriptService.getProject(projectId).flatMap(project -> {
+            RefMapping baseMapping = buildRefMapping(project, null);
+            String epRef = str(args.get("episodeRef"));
+            String epId;
+            if (StringUtils.hasText(epRef)) {
+                ScriptDtos.EpisodeSummary matched = baseMapping.refToEpisode().get(epRef);
+                if (matched == null) {
+                    return Mono.just(errResult(callId, "script_delete_scenes",
+                            "未匹配到分集短序号：" + epRef + "，请先调用 script_get_project_summary 确认"));
+                }
+                epId = matched.id();
+            } else {
+                epId = StringUtils.hasText(defaultEpisodeId) ? defaultEpisodeId
+                        : (project.episodes() != null && !project.episodes().isEmpty()
+                                ? project.episodes().getFirst().id() : "");
+            }
+            if (!StringUtils.hasText(epId)) {
+                return Mono.just(errResult(callId, "script_delete_scenes", "当前项目尚无分集"));
+            }
+            return scriptService.getEpisode(projectId, epId).flatMap(epDetail -> {
+                List<ScriptDtos.Scene> allScenes = epDetail.scenes() == null ? List.of() : epDetail.scenes();
+                Set<String> deleteIds = new HashSet<>();
+                if (deleteAll) {
+                    allScenes.forEach(sc -> deleteIds.add(sc.id()));
+                } else {
+                    RefMapping mapping = buildRefMapping(project, epDetail);
+                    List<String> unknownRefs = new ArrayList<>();
+                    for (String ref : sceneRefs) {
+                        ScriptDtos.Scene sc = mapping.refToScene().get(ref);
+                        if (sc != null) {
+                            deleteIds.add(sc.id());
+                        } else {
+                            unknownRefs.add(ref);
+                        }
+                    }
+                    if (!unknownRefs.isEmpty()) {
+                        return Mono.just(errResult(callId, "script_delete_scenes",
+                                "未匹配到场次短序号：" + String.join("、", unknownRefs) + "，请先调用 script_read_episode 确认"));
+                    }
+                    if (deleteIds.isEmpty()) {
+                        return Mono.just(errResult(callId, "script_delete_scenes", "未匹配到指定场次短序号，请先调用 script_read_episode 确认"));
+                    }
+                }
+                List<ScriptDtos.Scene> remaining = new ArrayList<>();
+                int idx = 0;
+                for (ScriptDtos.Scene sc : allScenes) {
+                    if (deleteIds.contains(sc.id())) continue;
+                    remaining.add(new ScriptDtos.Scene(
+                            sc.id(), sc.locationId(), idx + 1, sc.title(), sc.interiorExterior(),
+                            sc.timeDescription(), sc.sceneGoal(), sc.actionSummary(), sc.transitionDescription(),
+                            sc.previousRelation(), sc.nextRelation(), idx,
+                            sc.characterIds() == null ? List.of() : sc.characterIds(),
+                            sc.blocks() == null ? List.of() : sc.blocks()));
+                    idx++;
+                }
+                int deletedCount = allScenes.size() - remaining.size();
+                if (deletedCount == 0) {
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("ok", true);
+                    out.put("workspaceChanged", false);
+                    out.put("section", "episodes");
+                    out.put("deletedCount", 0);
+                    out.put("remainingSceneCount", remaining.size());
+                    out.put("revision", project.revision());
+                    return Mono.just(okResult(callId, "script_delete_scenes", out));
+                }
+                return scriptService.saveEpisode(new ScriptDtos.SaveEpisodeRequest(
+                        projectId, project.revision(), new ScriptDtos.EpisodeDetail(epDetail.episode(), remaining)))
+                        .map(mut -> {
+                            Map<String, Object> out = new LinkedHashMap<>();
+                            out.put("ok", true);
+                            out.put("workspaceChanged", true);
+                            out.put("section", "episodes");
+                            out.put("episodeRef", baseMapping.episodeIdToRef().getOrDefault(epId, ""));
+                            out.put("deletedCount", deletedCount);
+                            out.put("remainingSceneCount", remaining.size());
+                            out.put("revision", mut.revision());
+                            eventEmitter.emit(userId, AgentEvent.toolResult(
+                                    sessionId, callId, true, "已删除 " + deletedCount + " 个场次", out));
+                            return okResult(callId, "script_delete_scenes", out);
+                        });
+            });
+        });
+    }
+
+    private Mono<ToolResultBlock> executeDeleteCharacters(
+            Long userId,
+            String sessionId,
+            String callId,
+            String projectId,
+            Map<String, Object> args) {
+        boolean deleteAll = bool(args.get("deleteAll"));
+        Set<String> targetNames = new LinkedHashSet<>(toStringList(args.get("names")));
+        if (!deleteAll && targetNames.isEmpty()) {
+            return Mono.just(errResult(callId, "script_delete_characters", "请提供 names 或设置 deleteAll=true"));
+        }
+        return scriptService.getProject(projectId).flatMap(project -> {
+            List<ScriptDtos.Character> current = project.characters() == null ? List.of() : project.characters();
+            List<ScriptDtos.Character> remaining = deleteAll
+                    ? List.of()
+                    : resequenceCharacters(current.stream().filter(c -> !targetNames.contains(safe(c.name()))).toList());
+            int deletedCount = current.size() - remaining.size();
+            if (!deleteAll && deletedCount == 0) {
+                return Mono.just(errResult(callId, "script_delete_characters", "未匹配到指定人物姓名"));
+            }
+            List<ScriptDtos.CharacterRelation> remainingRelations = filterValidRelations(project.characterRelations(), remaining);
+            return scriptService.saveCharacters(new ScriptDtos.SaveCharactersRequest(
+                    projectId, project.revision(), remaining, remainingRelations))
+                    .map(mut -> {
+                        Map<String, Object> out = new LinkedHashMap<>();
+                        out.put("ok", true);
+                        out.put("workspaceChanged", true);
+                        out.put("section", "characters");
+                        out.put("deletedCount", deletedCount);
+                        out.put("remainingCharacterCount", remaining.size());
+                        out.put("remainingRelationCount", remainingRelations.size());
+                        out.put("revision", mut.revision());
+                        String summary = deleteAll ? "已清空全部人物与人物关系" : "已删除 " + deletedCount + " 位人物";
+                        eventEmitter.emit(userId, AgentEvent.toolResult(sessionId, callId, true, summary, out));
+                        return okResult(callId, "script_delete_characters", out);
+                    });
+        });
+    }
+
+    private Mono<ToolResultBlock> executeDeleteWorld(
+            Long userId,
+            String sessionId,
+            String callId,
+            String projectId,
+            Map<String, Object> args) {
+        boolean deleteAll = bool(args.get("deleteAll"));
+        boolean clearSettings = deleteAll || bool(args.get("clearSettings"));
+        Set<String> itemNames = new LinkedHashSet<>(toStringList(args.get("worldItemNames")));
+        Set<String> locationNames = new LinkedHashSet<>(toStringList(args.get("locationNames")));
+        if (!deleteAll && !clearSettings && itemNames.isEmpty() && locationNames.isEmpty()) {
+            return Mono.just(errResult(callId, "script_delete_world",
+                    "请指定 deleteAll=true、clearSettings=true、worldItemNames 或 locationNames"));
+        }
+        return scriptService.getProject(projectId).flatMap(project -> {
+            ScriptDtos.WorldSetting nextSetting = clearSettings
+                    ? new ScriptDtos.WorldSetting("", "", "", "")
+                    : (project.worldSetting() == null ? new ScriptDtos.WorldSetting("", "", "", "") : project.worldSetting());
+            List<ScriptDtos.WorldItem> curItems = project.worldItems() == null ? List.of() : project.worldItems();
+            List<ScriptDtos.WorldItem> nextItems = deleteAll
+                    ? List.of()
+                    : resequenceWorldItems(curItems.stream().filter(w -> !itemNames.contains(safe(w.name()))).toList());
+            List<ScriptDtos.Location> curLocs = project.locations() == null ? List.of() : project.locations();
+            List<ScriptDtos.Location> nextLocs = deleteAll
+                    ? List.of()
+                    : resequenceLocations(curLocs.stream().filter(l -> !locationNames.contains(safe(l.name()))).toList());
+            int deletedItems = curItems.size() - nextItems.size();
+            int deletedLocs = curLocs.size() - nextLocs.size();
+            if (!deleteAll && !clearSettings && deletedItems == 0 && deletedLocs == 0) {
+                return Mono.just(errResult(callId, "script_delete_world", "未匹配到指定的世界观条目或场景地点名称"));
+            }
+            return scriptService.saveWorld(new ScriptDtos.SaveWorldRequest(
+                    projectId, project.revision(), nextSetting, nextItems, nextLocs))
+                    .map(mut -> {
+                        Map<String, Object> out = new LinkedHashMap<>();
+                        out.put("ok", true);
+                        out.put("workspaceChanged", true);
+                        out.put("section", "world");
+                        out.put("clearedSettings", clearSettings);
+                        out.put("deletedWorldItemCount", deletedItems);
+                        out.put("deletedLocationCount", deletedLocs);
+                        out.put("revision", mut.revision());
+                        String summary = deleteAll ? "已清空全部世界观与地点" : "已删除指定世界观/地点内容";
+                        eventEmitter.emit(userId, AgentEvent.toolResult(sessionId, callId, true, summary, out));
+                        return okResult(callId, "script_delete_world", out);
+                    });
+        });
+    }
+
+    private Mono<ToolResultBlock> executeClearOutline(
+            Long userId,
+            String sessionId,
+            String callId,
+            String projectId,
+            Map<String, Object> args) {
+        boolean keepEvents = bool(args.get("keepEvents"));
+        return scriptService.getProject(projectId).flatMap(project -> {
+            List<ScriptDtos.StoryEvent> nextEvents = keepEvents
+                    ? pruneOutlineEvents(project.storyEvents(), List.of())
+                    : List.of();
+            int clearedSections = project.outlineSections() == null ? 0 : project.outlineSections().size();
+            int clearedEvents = (project.storyEvents() == null ? 0 : project.storyEvents().size()) - nextEvents.size();
+            return scriptService.saveOutline(new ScriptDtos.SaveOutlineRequest(
+                    projectId, project.revision(), List.of(), nextEvents))
+                    .map(mut -> {
+                        Map<String, Object> out = new LinkedHashMap<>();
+                        out.put("ok", true);
+                        out.put("workspaceChanged", true);
+                        out.put("section", "outline");
+                        out.put("clearedSectionCount", clearedSections);
+                        out.put("clearedEventCount", clearedEvents);
+                        out.put("revision", mut.revision());
+                        eventEmitter.emit(userId, AgentEvent.toolResult(
+                                sessionId, callId, true, keepEvents ? "已清空大纲结构段（已保留事件）" : "已清空故事大纲与关键事件", out));
+                        return okResult(callId, "script_clear_outline", out);
+                    });
+        });
+    }
+
+    private Mono<ToolResultBlock> executeClearSections(
+            Long userId,
+            String sessionId,
+            String callId,
+            String projectId,
+            Map<String, Object> args) {
+        Set<String> valid = Set.of("episodes", "outline", "characters", "world", "overview");
+        Set<String> requested = new LinkedHashSet<>();
+        for (String sec : toStringList(args.get("sections"))) {
+            if (valid.contains(sec)) {
+                requested.add(sec);
+            }
+        }
+        if (requested.isEmpty()) {
+            return Mono.just(errResult(callId, "script_clear_sections",
+                    "sections 不能为空，可选值：episodes / outline / characters / world / overview"));
+        }
+        return scriptService.getProject(projectId).flatMap(project -> {
+            AtomicLong currentRev = new AtomicLong(project.revision());
+            Map<String, Object> cleared = new LinkedHashMap<>();
+            Mono<Void> chain = Mono.empty();
+
+            if (requested.contains("episodes")) {
+                List<String> epIds = project.episodes() == null ? List.of()
+                        : project.episodes().stream().map(ScriptDtos.EpisodeSummary::id).toList();
+                chain = chain.then(Mono.defer(() -> deleteEpisodesSequentially(projectId, epIds, currentRev)
+                        .doOnNext(count -> cleared.put("episodes", Map.of("deletedEpisodeCount", count)))
+                        .then()));
+            }
+            if (requested.contains("outline")) {
+                int secCount = project.outlineSections() == null ? 0 : project.outlineSections().size();
+                int evtCount = project.storyEvents() == null ? 0 : project.storyEvents().size();
+                chain = chain.then(Mono.defer(() -> scriptService.saveOutline(new ScriptDtos.SaveOutlineRequest(
+                        projectId, currentRev.get(), List.of(), List.of()))
+                        .doOnNext(mut -> {
+                            currentRev.set(mut.revision());
+                            cleared.put("outline", Map.of("clearedSectionCount", secCount, "clearedEventCount", evtCount));
+                        })
+                        .then()));
+            }
+            if (requested.contains("characters")) {
+                int charCount = project.characters() == null ? 0 : project.characters().size();
+                int relCount = project.characterRelations() == null ? 0 : project.characterRelations().size();
+                chain = chain.then(Mono.defer(() -> scriptService.saveCharacters(new ScriptDtos.SaveCharactersRequest(
+                        projectId, currentRev.get(), List.of(), List.of()))
+                        .doOnNext(mut -> {
+                            currentRev.set(mut.revision());
+                            cleared.put("characters", Map.of("clearedCharacterCount", charCount, "clearedRelationCount", relCount));
+                        })
+                        .then()));
+            }
+            if (requested.contains("world")) {
+                int itemCount = project.worldItems() == null ? 0 : project.worldItems().size();
+                int locCount = project.locations() == null ? 0 : project.locations().size();
+                chain = chain.then(Mono.defer(() -> scriptService.saveWorld(new ScriptDtos.SaveWorldRequest(
+                        projectId, currentRev.get(), new ScriptDtos.WorldSetting("", "", "", ""), List.of(), List.of()))
+                        .doOnNext(mut -> {
+                            currentRev.set(mut.revision());
+                            cleared.put("world", Map.of("clearedWorldItemCount", itemCount, "clearedLocationCount", locCount));
+                        })
+                        .then()));
+            }
+            if (requested.contains("overview")) {
+                ScriptDtos.ProjectOverview cur = project.overview();
+                ScriptDtos.ProjectOverview emptyOverview = new ScriptDtos.ProjectOverview(
+                        cur.title(), cur.contentType(), "", "", "",
+                        cur.targetDurationSeconds(), cur.targetEpisodeCount(), "", "", "", "", "");
+                chain = chain.then(Mono.defer(() -> scriptService.saveOverview(new ScriptDtos.SaveOverviewRequest(
+                        projectId, currentRev.get(), emptyOverview))
+                        .doOnNext(mut -> {
+                            currentRev.set(mut.revision());
+                            cleared.put("overview", Map.of("cleared", true));
+                        })
+                        .then()));
+            }
+
+            return chain.then(Mono.fromSupplier(() -> {
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("ok", true);
+                out.put("workspaceChanged", true);
+                out.put("clearedSections", cleared);
+                out.put("revision", currentRev.get());
+                eventEmitter.emit(userId, AgentEvent.toolResult(
+                        sessionId, callId, true, "已按依赖顺序清空选定板块：" + String.join("、", requested), out));
+                return okResult(callId, "script_clear_sections", out);
+            }));
+        });
+    }
+
+    private Mono<Integer> deleteEpisodesSequentially(String projectId, List<String> episodeIds, AtomicLong currentRev) {
+        if (episodeIds == null || episodeIds.isEmpty()) {
+            return Mono.just(0);
+        }
+        return Flux.fromIterable(episodeIds)
+                .concatMap(epId -> scriptService.deleteEpisode(
+                        new ScriptDtos.DeleteEpisodeRequest(projectId, currentRev.get(), epId))
+                        .doOnNext(mut -> currentRev.set(mut.revision())))
+                .count()
+                .map(Long::intValue);
+    }
+
+    private static List<ScriptDtos.StoryEvent> pruneOutlineEvents(
+            List<ScriptDtos.StoryEvent> events,
+            List<ScriptDtos.OutlineSection> sections) {
+        if (events == null || events.isEmpty()) {
+            return List.of();
+        }
+        Set<String> sectionIds = new HashSet<>();
+        for (ScriptDtos.OutlineSection s : sections) {
+            sectionIds.add(s.id());
+        }
+        List<ScriptDtos.StoryEvent> out = new ArrayList<>();
+        int idx = 0;
+        for (ScriptDtos.StoryEvent e : events) {
+            String nextSectionId = StringUtils.hasText(e.outlineSectionId()) && sectionIds.contains(e.outlineSectionId())
+                    ? e.outlineSectionId() : null;
+            out.add(new ScriptDtos.StoryEvent(
+                    e.id(), nextSectionId, e.episodeId(), e.sceneId(),
+                    e.eventType(), e.title(), e.description(), idx++));
+        }
+        return out;
+    }
+
+    private static List<ScriptDtos.Character> resequenceCharacters(java.util.Collection<ScriptDtos.Character> chars) {
+        if (chars == null || chars.isEmpty()) {
+            return List.of();
+        }
+        List<ScriptDtos.Character> ordered = new ArrayList<>();
+        int idx = 0;
+        for (ScriptDtos.Character c : chars) {
+            ordered.add(new ScriptDtos.Character(
+                    c.id(), c.name(), c.gender(), c.identity(), c.age(), c.occupation(), c.roleType(),
+                    c.personality(), c.valuesDescription(), c.goal(), c.desire(), c.fear(), c.motivation(),
+                    c.appearanceDescription(), c.habits(), c.speechStyle(), c.backgroundStory(),
+                    c.characterArc(), idx++));
+        }
+        return ordered;
+    }
+
+    private static List<ScriptDtos.CharacterRelation> filterValidRelations(
+            List<ScriptDtos.CharacterRelation> relations,
+            List<ScriptDtos.Character> remainingCharacters) {
+        if (relations == null || relations.isEmpty() || remainingCharacters == null || remainingCharacters.isEmpty()) {
+            return List.of();
+        }
+        Set<String> validIds = new HashSet<>();
+        for (ScriptDtos.Character c : remainingCharacters) {
+            validIds.add(c.id());
+        }
+        List<ScriptDtos.CharacterRelation> out = new ArrayList<>();
+        int idx = 0;
+        for (ScriptDtos.CharacterRelation r : relations) {
+            if (!validIds.contains(r.sourceCharacterId()) || !validIds.contains(r.targetCharacterId())) continue;
+            out.add(new ScriptDtos.CharacterRelation(
+                    r.id(), r.sourceCharacterId(), r.targetCharacterId(), r.relationshipType(),
+                    r.relationshipDirection(), r.storyStage(), r.conflictDescription(), r.description(), idx++));
+        }
+        return out;
+    }
+
+    private static List<ScriptDtos.WorldItem> resequenceWorldItems(java.util.Collection<ScriptDtos.WorldItem> items) {
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        List<ScriptDtos.WorldItem> ordered = new ArrayList<>();
+        int idx = 0;
+        for (ScriptDtos.WorldItem w : items) {
+            ordered.add(new ScriptDtos.WorldItem(w.id(), w.itemType(), w.name(), w.description(), idx++));
+        }
+        return ordered;
+    }
+
+    private static List<ScriptDtos.Location> resequenceLocations(java.util.Collection<ScriptDtos.Location> locs) {
+        if (locs == null || locs.isEmpty()) {
+            return List.of();
+        }
+        List<ScriptDtos.Location> ordered = new ArrayList<>();
+        int idx = 0;
+        for (ScriptDtos.Location loc : locs) {
+            ordered.add(new ScriptDtos.Location(
+                    loc.id(), loc.name(), loc.spacePurpose(), loc.narrativeRole(),
+                    loc.defaultTime(), loc.weather(), loc.atmosphere(), loc.keyObjects(),
+                    loc.mainEvents(), idx++));
+        }
+        return ordered;
+    }
+
     private Mono<ToolResultBlock> executeGenerateDraft(
             Long userId,
             String sessionId,
@@ -807,6 +1348,7 @@ public class ScriptAgenticRunner {
             String defaultTargetId,
             String defaultTargetLabel,
             String textModel,
+            List<Long> activeSkillIds,
             Map<String, Object> args,
             AgenticLoopRunner.TimelineRecorder recorder) {
         String actionType = str(args.get("actionType"));
@@ -835,7 +1377,8 @@ public class ScriptAgenticRunner {
                     defaultTargetType, defaultTargetId, defaultTargetLabel);
             ScriptDtos.GenerateDraftRequest draftReq = new ScriptDtos.GenerateDraftRequest(
                     projectId, project.revision(), actionType, target.targetType(),
-                    emptyToNull(target.targetId()), instruction, textModel, durationSeconds, targetEpisodeCount);
+                    emptyToNull(target.targetId()), instruction, textModel, durationSeconds, targetEpisodeCount,
+                    activeSkillIds == null || activeSkillIds.isEmpty() ? null : activeSkillIds);
             return scriptAgentService.generateDraft(draftReq).map(draft -> {
                 if (recorder != null) {
                     recorder.appendMessageMeta("draftIds", draft.id());
@@ -994,7 +1537,7 @@ public class ScriptAgenticRunner {
             ctx.put("currentTarget", targetObj);
         }
         if (selectedEpisode != null) {
-            ctx.put("selectedEpisodeDetail", buildEpisodeDetailPayload(selectedEpisode, mapping));
+            ctx.put("selectedEpisodeDetail", buildEpisodeDetailPayload(selectedEpisode, mapping, project.characters()));
         }
         String content = request.message().trim() + "\n\n【当前剧本实时上下文】\n" + ctx.toJSONString();
         msgs.add(UserMessage.builder().content(List.of(TextBlock.builder().text(content).build())).build());
@@ -1043,8 +1586,12 @@ public class ScriptAgenticRunner {
                 ScriptDtos.Character ch = project.characters().get(i);
                 JSONObject item = new JSONObject();
                 item.put("name", safe(ch.name()));
+                item.put("gender", safe(ch.gender()));
                 item.put("roleType", safe(ch.roleType()));
                 item.put("identity", clip(ch.identity(), 160));
+                item.put("personality", clip(ch.personality(), 160));
+                item.put("speechStyle", clip(ch.speechStyle(), 160));
+                item.put("habits", clip(ch.habits(), 120));
                 item.put("goal", clip(ch.goal(), 160));
                 charArr.add(item);
             }
@@ -1097,37 +1644,66 @@ public class ScriptAgenticRunner {
         return root;
     }
 
-    private JSONObject buildEpisodeDetailPayload(ScriptDtos.EpisodeDetail ep, RefMapping mapping) {
+    private JSONObject buildEpisodeDetailPayload(ScriptDtos.EpisodeDetail ep, RefMapping mapping,
+                                                 List<ScriptDtos.Character> characters) {
+        Map<String, String> charNames = new LinkedHashMap<>();
+        if (characters != null) {
+            for (ScriptDtos.Character ch : characters) {
+                charNames.put(ch.id(), safe(ch.name()));
+            }
+        }
         JSONObject out = new JSONObject();
         out.put("episodeNumber", ep.episode().episodeNumber());
         out.put("title", safe(ep.episode().title()));
+        out.put("openingHook", clip(ep.episode().openingHook(), 240));
         out.put("summary", clip(ep.episode().summary(), 400));
+        out.put("endingHook", clip(ep.episode().endingHook(), 240));
         JSONArray scenesArr = new JSONArray();
-        mapping.refToScene().forEach((ref, scene) -> {
+        int remainingChars = 18_000;
+        boolean truncated = false;
+        for (Map.Entry<String, ScriptDtos.Scene> entry : mapping.refToScene().entrySet()) {
+            ScriptDtos.Scene scene = entry.getValue();
             JSONObject s = new JSONObject();
-            s.put("ref", ref);
+            s.put("ref", entry.getKey());
             s.put("sceneNumber", scene.sceneNumber());
             s.put("title", safe(scene.title()));
             s.put("sceneGoal", clip(scene.sceneGoal(), 240));
-            s.put("excerpt", buildSceneExcerpt(scene));
+            JSONArray blocksArr = new JSONArray();
+            if (scene.blocks() != null) {
+                for (ScriptDtos.ScriptBlock block : scene.blocks()) {
+                    if (!StringUtils.hasText(block.content())) continue;
+                    String content = block.content().trim();
+                    if (remainingChars <= 0) {
+                        truncated = true;
+                        break;
+                    }
+                    if (content.length() > remainingChars) {
+                        content = content.substring(0, remainingChars);
+                        truncated = true;
+                    }
+                    remainingChars -= content.length();
+                    JSONObject b = new JSONObject();
+                    b.put("blockType", safe(block.blockType()));
+                    if ("dialogue".equals(block.blockType())) {
+                        String speaker = charNames.getOrDefault(block.characterId(), "");
+                        if (StringUtils.hasText(speaker)) b.put("characterName", speaker);
+                    }
+                    String delivery = ScriptDtos.ScriptBlock.normalizeDeliveryType(block.deliveryType());
+                    if (!"normal".equals(delivery)) b.put("deliveryType", delivery);
+                    if (StringUtils.hasText(block.emotionCue())) b.put("emotionCue", block.emotionCue().trim());
+                    b.put("content", content);
+                    blocksArr.add(b);
+                }
+            }
+            s.put("blocks", blocksArr);
             scenesArr.add(s);
-        });
+            if (truncated) break;
+        }
         out.put("scenes", scenesArr);
+        if (truncated) {
+            out.put("truncated", true);
+        }
         return out;
-    }
-
-    private String buildSceneExcerpt(ScriptDtos.Scene scene) {
-        if (scene.blocks() == null || scene.blocks().isEmpty()) {
-            return clip(scene.actionSummary(), 320);
-        }
-        StringBuilder sb = new StringBuilder();
-        for (ScriptDtos.ScriptBlock block : scene.blocks()) {
-            if (!StringUtils.hasText(block.content())) continue;
-            if (!sb.isEmpty()) sb.append(" / ");
-            sb.append(block.content().trim());
-            if (sb.length() >= 360) break;
-        }
-        return clip(sb.toString(), 360);
     }
 
     private boolean isActionUnlocked(String actionType, boolean overviewReady, boolean outlineReady, boolean hasEpisodes) {
@@ -1272,6 +1848,23 @@ public class ScriptAgenticRunner {
                         "error", message == null ? "执行失败" : message))).build(),
                 Map.of())
                 .withState(io.agentscope.core.message.ToolResultState.ERROR);
+    }
+
+    private static List<String> toStringList(Object raw) {
+        if (!(raw instanceof List<?> list)) return List.of();
+        List<String> out = new ArrayList<>();
+        for (Object item : list) {
+            String text = item == null ? "" : String.valueOf(item).trim();
+            if (StringUtils.hasText(text)) {
+                out.add(text);
+            }
+        }
+        return out;
+    }
+
+    private static boolean bool(Object raw) {
+        if (raw instanceof Boolean b) return b;
+        return raw != null && "true".equalsIgnoreCase(String.valueOf(raw).trim());
     }
 
     private static String pickText(String incoming, String fallback, int maxLen) {

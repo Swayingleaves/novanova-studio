@@ -148,11 +148,12 @@ export function saveServerVideoCover(videoStorageKey: string, file: Blob) {
     return serverFetch<boolean>("/media/saveVideoCover", { method: "POST", body: formData });
 }
 
-export async function downloadServerMedia(storageKey: string) {
+export async function downloadServerMedia(storageKey: string, signal?: AbortSignal) {
     const response = await requestServer("/media/downloadMedia", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ storageKey }),
+        signal,
     });
     if (response.status === 404) {
         return null;
@@ -161,7 +162,11 @@ export async function downloadServerMedia(storageKey: string) {
         const payload = (await response.json().catch(() => null)) as ApiResponse<never> | null;
         throw new Error(payload?.msg || translate("common.downloadFailed", { value0: response.status }));
     }
-    return response.blob();
+    const blob = await response.blob();
+    if (signal?.aborted) {
+        throw new DOMException("下载已取消", "AbortError");
+    }
+    return blob;
 }
 
 /** 流式读取已完成的分镜导出视频。 */

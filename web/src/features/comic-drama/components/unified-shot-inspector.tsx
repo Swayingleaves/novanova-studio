@@ -6,7 +6,7 @@ import { AtSign, Loader2, Maximize2, Play, Save, Sparkles, Square, Trash2, Video
 
 import { readComicDramaMediaUrl } from "@/services/api/comic-drama";
 import { unlinkShotAssetVersion } from "../lib/link-library-asset";
-import { readPromptBody, syncSubtitleInPromptBody } from "../lib/prompt-references";
+import { computePromptStaleReason, readPromptBody, syncSubtitleInPromptBody } from "../lib/prompt-references";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaAssetType, ComicDramaMediaResult, ComicDramaPromptVersion, ComicDramaShot } from "../types";
 import { FinalPromptPreviewModal } from "./final-prompt-preview-modal";
@@ -45,7 +45,7 @@ type UnifiedShotInspectorProps = {
     stoppingMediaId?: string | null;
     onOpenBigPreview: () => void;
     onMentionInAgent: (shotId: string) => void;
-    onComposePrompt: (shot: ComicDramaShot) => void;
+    onComposePrompt: (shot: ComicDramaShot, options?: { instruction?: string; mode?: "regenerate" | "refine" }) => void;
     onGenerateVideo: (shotId: string) => void;
     onStopVideo?: (media: ComicDramaMediaResult) => void;
     onGenerateShotAssets: (shot: ComicDramaShot, assetType?: ComicDramaAssetType, onlyMissing?: boolean) => void;
@@ -78,6 +78,7 @@ export function UnifiedShotInspector({
     onDeleteShot,
 }: UnifiedShotInspectorProps) {
     const { message, modal } = App.useApp();
+    const workspaceSettings = useComicDramaStore((state) => state.workspace?.settings);
     const saveShot = useComicDramaStore((state) => state.saveShot);
     const savePrompt = useComicDramaStore((state) => state.savePrompt);
     const focusAssetVersion = useComicDramaStore((state) => state.focusAssetVersion);
@@ -97,17 +98,30 @@ export function UnifiedShotInspector({
     const [promptModalOpen, setPromptModalOpen] = useState(false);
     const [highlightedField, setHighlightedField] = useState<string | null>(null);
     const containerRef = useRef<HTMLDivElement>(null);
+    const lastShotIdRef = useRef<string | null>(null);
+    const promptDirtyRef = useRef(false);
 
+    // 仅在切换镜头时全量重置镜头设定字段，避免后台刷新/异步合成覆盖用户正在编辑的未保存草稿。
     useEffect(() => {
         if (!shot) return;
-        setShotSize(shot.shotSize || "中景");
-        setCameraMovement(shot.cameraMovement || "固定镜头");
-        setDurationSeconds(Number(shot.durationSeconds || 5));
-        setVisualDescription(shot.visualDescription || "");
-        setDialogueVoiceover(shot.dialogueVoiceover || "");
-        setLightingAtmosphere(shot.lightingAtmosphere || "");
-        setSoundDescription(shot.soundDescription || "");
-        setIncludeSubtitles(Boolean(shot.includeSubtitles));
+        if (lastShotIdRef.current !== shot.id) {
+            lastShotIdRef.current = shot.id;
+            promptDirtyRef.current = false;
+            setShotSize(shot.shotSize || "中景");
+            setCameraMovement(shot.cameraMovement || "固定镜头");
+            setDurationSeconds(Number(shot.durationSeconds || 5));
+            setVisualDescription(shot.visualDescription || "");
+            setDialogueVoiceover(shot.dialogueVoiceover || "");
+            setLightingAtmosphere(shot.lightingAtmosphere || "");
+            setSoundDescription(shot.soundDescription || "");
+            setIncludeSubtitles(Boolean(shot.includeSubtitles));
+            setPromptDraft(readPromptBody(adoptedPrompt || null));
+        }
+    }, [shot, adoptedPrompt]);
+
+    // 同一镜头后台提示词刷新时，仅在提示词输入框未脏时更新 promptDraft。
+    useEffect(() => {
+        if (!shot || lastShotIdRef.current !== shot.id || promptDirtyRef.current) return;
         setPromptDraft(readPromptBody(adoptedPrompt || null));
     }, [shot, adoptedPrompt]);
 
@@ -143,8 +157,22 @@ export function UnifiedShotInspector({
 
     const mediaUrl = media ? readComicDramaMediaUrl(media.resultData) : "";
     const isVideo = media?.mediaType === "video" && Boolean(mediaUrl);
+    const storyboardImageUrl = media?.mediaType === "image" ? mediaUrl : "";
+    const promptStaleReason = computePromptStaleReason(
+        shot, adoptedPrompt || null, workspaceSettings || null, assetImageByVersionId, Boolean(storyboardImageUrl),
+    );
+    const hasUnsavedShotChanges = Boolean(
+        shotSize !== (shot.shotSize || "中景")
+        || cameraMovement !== (shot.cameraMovement || "固定镜头")
+        || Number(durationSeconds || 0) !== Number(shot.durationSeconds || 0)
+        || visualDescription !== (shot.visualDescription || "")
+        || dialogueVoiceover !== (shot.dialogueVoiceover || "")
+        || lightingAtmosphere !== (shot.lightingAtmosphere || "")
+        || soundDescription !== (shot.soundDescription || "")
+        || Boolean(includeSubtitles) !== Boolean(shot.includeSubtitles),
+    );
 
-    const handleSave = async () => {
+    const handleSave = async (): Promise<boolean> => {
         setSaving(true);
         try {
             await saveShot({
@@ -174,14 +202,39 @@ export function UnifiedShotInspector({
                 .sort((a, b) => b.versionNumber - a.versionNumber)[0] || adoptedPrompt || null;
             const trimmedPrompt = promptDraft.trim();
             if (trimmedPrompt && trimmedPrompt !== readPromptBody(latestPromptAfterSave)) {
-                await savePrompt(shot.id, trimmedPrompt, undefined, latestPromptAfterSave?.id);
+                // 若存在参考图或设定变更，同步刷新参考图快照避免继续误报过期。
+                await savePrompt(shot.id, trimmedPrompt, undefined, latestPromptAfterSave?.id, Boolean(promptStaleReason));
             }
+            promptDirtyRef.current = false;
             message.success(`镜头 #${shot.shotNumber} 修改已保存`);
+            return true;
         } catch (error) {
             message.error(error instanceof Error ? error.message : "保存镜头失败");
+            return false;
         } finally {
             setSaving(false);
         }
+    };
+
+    const handleComposeClick = (options?: { instruction?: string; mode?: "regenerate" | "refine" }) => {
+        if (hasUnsavedShotChanges) {
+            modal.confirm({
+                title: "当前镜头有未保存的改动",
+                content: "AI 将基于已保存的镜头描述、时长和对白生成提示词。是否先保存改动再开始合成？",
+                okText: "先保存并 AI 合成",
+                cancelText: "不保存，直接合成",
+                onOk: async () => {
+                    const ok = await handleSave();
+                    if (ok) {
+                        const freshShot = useComicDramaStore.getState().workspace?.shots.find((s) => s.id === shot.id) || shot;
+                        onComposePrompt(freshShot, options);
+                    }
+                },
+                onCancel: () => onComposePrompt(shot, options),
+            });
+            return;
+        }
+        onComposePrompt(shot, options);
     };
 
     const clearIfHighlighted = (field: string) => {
@@ -233,22 +286,53 @@ export function UnifiedShotInspector({
                     ) : mediaUrl ? (
                         <img src={mediaUrl} alt={`镜头 #${shot.shotNumber}`} className="h-full w-full object-contain" />
                     ) : media?.status === "processing" || media?.status === "queued" ? (
-                        <div className="flex flex-col items-center gap-2 p-4 text-center">
-                            <Loader2 className="size-6 animate-spin text-[var(--studio-info)]" />
-                            <span className="text-xs text-[var(--studio-info)]">视频正在渲染中…</span>
-                            {media.taskId && onStopVideo ? (
-                                <Button
-                                    size="small"
-                                    danger
-                                    icon={<Square className="size-3" />}
-                                    loading={stoppingMediaId === media.id}
-                                    disabled={Boolean(stoppingMediaId && stoppingMediaId !== media.id)}
-                                    onClick={() => onStopVideo(media)}
+                        (() => {
+                            const stopping = stoppingMediaId === media.id;
+                            const isQueued = media.status === "queued";
+                            const statusText = stopping ? "正在停止…" : isQueued ? "排队等待中" : "视频渲染中";
+                            return (
+                                <div
+                                    className="relative flex h-full w-full flex-col items-center justify-center gap-2.5 overflow-hidden bg-[var(--studio-surface-raised)] p-4 text-center"
+                                    role="status"
+                                    aria-live="polite"
+                                    aria-label={statusText}
                                 >
-                                    停止生成
-                                </Button>
-                            ) : null}
-                        </div>
+                                    <div className="studio-skeleton studio-skeleton-media pointer-events-none absolute inset-0 opacity-55" aria-hidden="true" />
+                                    <div
+                                        className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_90%_at_50%_0%,color-mix(in_srgb,var(--studio-info)_16%,transparent)_0%,transparent_72%)]"
+                                        aria-hidden="true"
+                                    />
+                                    <div className="relative z-10 flex flex-col items-center gap-1">
+                                        <div className="flex items-center gap-1.5">
+                                            <Loader2 className="size-4 shrink-0 animate-spin text-[var(--studio-info)]" aria-hidden="true" />
+                                            <span className="text-xs font-medium text-[var(--studio-ink)]">{statusText}</span>
+                                        </div>
+                                        <span className="text-[11px] text-[var(--studio-muted)]">
+                                            {isQueued ? "等待调度执行，完成后自动更新" : "完成后自动更新预览"}
+                                        </span>
+                                    </div>
+                                    {media.taskId && onStopVideo ? (
+                                        <button
+                                            type="button"
+                                            disabled={Boolean(stoppingMediaId && !stopping)}
+                                            onClick={() => onStopVideo(media)}
+                                            className="relative z-10 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--studio-line-strong)] bg-[color-mix(in_srgb,var(--studio-surface)_86%,transparent)] px-3 py-1 text-[11px]! font-medium leading-none text-[var(--studio-muted)]! transition-colors hover:border-[color-mix(in_srgb,var(--studio-danger)_55%,var(--studio-line))] hover:bg-[color-mix(in_srgb,var(--studio-danger)_12%,var(--studio-surface))] hover:text-[var(--studio-danger)]! disabled:cursor-not-allowed disabled:opacity-55"
+                                        >
+                                            {stopping ? (
+                                                <Loader2 className="size-2.5 shrink-0 animate-spin" aria-hidden="true" />
+                                            ) : (
+                                                <Square className="size-2.5 shrink-0 fill-current" aria-hidden="true" />
+                                            )}
+                                            <span>{stopping ? "停止中" : "停止生成"}</span>
+                                        </button>
+                                    ) : null}
+                                    <div
+                                        className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] animate-pulse bg-[color-mix(in_srgb,var(--studio-info)_55%,transparent)] motion-reduce:animate-none"
+                                        aria-hidden="true"
+                                    />
+                                </div>
+                            );
+                        })()
                     ) : (
                         <div className="flex flex-col items-center gap-2 p-4 text-center">
                             <Video className="size-6 text-[var(--studio-muted)]" />
@@ -332,14 +416,20 @@ export function UnifiedShotInspector({
                 <div data-comic-drama-field="finalPrompt" className={fieldHighlightClass("finalPrompt")}>
                     <div className="mb-1 flex items-center justify-between gap-2">
                         <label className="block text-xs text-[var(--studio-muted)]">
-                            最终视频提示词 {adoptedPrompt ? `(v${adoptedPrompt.versionNumber})` : "(未生成)"}{highlightTag("finalPrompt")}
+                            最终视频提示词 {adoptedPrompt ? `(v${adoptedPrompt.versionNumber})` : "(未生成)"}
+                            {promptStaleReason ? (
+                                <span className="ml-1.5 rounded bg-[color-mix(in_srgb,var(--studio-warning)_16%,transparent)] px-1.5 py-0.5 text-[10px] text-[var(--studio-warning)]">
+                                    需更新
+                                </span>
+                            ) : null}
+                            {highlightTag("finalPrompt")}
                         </label>
                         <div className="flex items-center gap-0.5">
                             <Button
                                 size="small"
                                 type="text"
                                 icon={<Maximize2 className="size-3" />}
-                                title="放大查看/编辑最终提示词"
+                                title="放大查看/历史版本/精修"
                                 aria-label="放大查看或编辑最终提示词"
                                 onClick={() => setPromptModalOpen(true)}
                             >
@@ -350,16 +440,34 @@ export function UnifiedShotInspector({
                                 type="text"
                                 icon={<Sparkles className="size-3" />}
                                 loading={composingPrompt}
-                                onClick={() => onComposePrompt(shot)}
+                                disabled={composingPrompt}
+                                onClick={() => handleComposeClick()}
                             >
-                                AI 合成
+                                {composingPrompt ? "合成中…" : adoptedPrompt ? "AI 重写" : "AI 写提示词"}
                             </Button>
                         </div>
                     </div>
+                    {promptStaleReason ? (
+                        <div className="mb-1.5 flex items-center justify-between gap-2 rounded-md border border-[color-mix(in_srgb,var(--studio-warning)_35%,var(--studio-line))] bg-[color-mix(in_srgb,var(--studio-warning)_8%,transparent)] px-2 py-1 text-[11px] text-[var(--studio-warning)]">
+                            <span className="truncate">{promptStaleReason}</span>
+                            <button
+                                type="button"
+                                disabled={composingPrompt}
+                                onClick={() => handleComposeClick()}
+                                className="shrink-0 cursor-pointer text-[11px]! font-medium text-[var(--studio-warning)]! underline disabled:opacity-50"
+                            >
+                                同步重写
+                            </button>
+                        </div>
+                    ) : null}
                     <Input.TextArea
                         rows={4}
                         value={promptDraft}
-                        onChange={(e) => { setPromptDraft(e.target.value); clearIfHighlighted("finalPrompt"); }}
+                        onChange={(e) => {
+                            promptDirtyRef.current = true;
+                            setPromptDraft(e.target.value);
+                            clearIfHighlighted("finalPrompt");
+                        }}
                         placeholder="保存时将自动采用为最新提示词，视频生成直接读取这里的内容…"
                     />
                 </div>
@@ -405,7 +513,7 @@ export function UnifiedShotInspector({
                                                         type="button"
                                                         onClick={() => focusAssetVersion(versionId)}
                                                         className="flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] p-1 pr-2 text-xs! text-[var(--studio-ink)]! hover:border-[var(--studio-action)]"
-                                                        title={meta ? `${meta.assetName} · ${meta.versionName}（点击在资产库查看）` : "点击在资产库中查看"}
+                                                        title={meta ? `${meta.assetName}（点击在资产库查看）` : "点击在资产库中查看"}
                                                     >
                                                         {imgUrl ? (
                                                             <img src={imgUrl} alt={displayName} className="size-7 rounded object-cover" />
@@ -478,11 +586,16 @@ export function UnifiedShotInspector({
                 promptVersion={adoptedPrompt || null}
                 overrideText={promptDraft}
                 onApplyDraft={(nextText) => {
+                    promptDirtyRef.current = true;
                     setPromptDraft(nextText);
                     clearIfHighlighted("finalPrompt");
                 }}
-                onComposePrompt={onComposePrompt}
+                onComposePrompt={(_shot, options) => handleComposeClick(options)}
                 composingPrompt={composingPrompt}
+                syncReferencesOnSave={Boolean(promptStaleReason)}
+                referenceChangedHint={promptStaleReason || undefined}
+                assetImageByVersionId={assetImageByVersionId}
+                storyboardImageUrl={storyboardImageUrl}
                 onClose={() => setPromptModalOpen(false)}
             />
         </div>

@@ -22,6 +22,7 @@ import com.novanovastudio.ai.MediaTokenBillingSupport;
 import com.novanovastudio.ai.SeedanceFrameSupport;
 import com.novanovastudio.ai.TextTaskUsageSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
+import com.novanovastudio.ai.VideoPromptReferenceDialect;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
@@ -639,9 +640,10 @@ public class NanaProviderAdapter implements AiProviderAdapter {
                                                      JSONObject customBodyParameters) {
         String mode = VideoGenerationMode.defaultIfBlank(videoGenerationMode);
         List<Map<String, Object>> content = new ArrayList<>();
-        content.add(Map.of("type", "text", "text", referenceAwarePrompt(prompt, imageUrls.size(), videoUrls.size(), audioUrls.size())));
         List<String> resolvedImageRoles = VideoGenerationMode.resolveNonMixedImageRoles(
                 imageRoles, imageUrls.size(), mode, !videoUrls.isEmpty() || !audioUrls.isEmpty());
+        String adaptedPrompt = VideoPromptReferenceDialect.adaptForSeedance(prompt, imageRoles, resolvedImageRoles, mode);
+        content.add(Map.of("type", "text", "text", referenceAwarePrompt(adaptedPrompt, imageUrls.size(), videoUrls.size(), audioUrls.size())));
         for (int index = 0; index < imageUrls.size(); index++) {
             content.add(Map.of("type", "image_url", "image_url", Map.of("url", imageUrls.get(index)),
                     "role", resolvedImageRoles.get(index)));
@@ -767,10 +769,11 @@ public class NanaProviderAdapter implements AiProviderAdapter {
 
         Map<String, Object> payload = new LinkedHashMap<>();
         if ("text-to-video".equals(endpoint)) {
-            payload.put("prompt", referenceAwarePrompt(prompt, 0, 0, 0));
+            payload.put("prompt", referenceAwarePrompt(VideoPromptReferenceDialect.adaptForKling(prompt, imageRoles, mode, 0), 0, 0, 0));
         } else {
             List<Map<String, Object>> contents = new ArrayList<>();
-            String promptText = referenceAwarePrompt(prompt, imageUrls.size(), videoUrls.size(), 0);
+            String adaptedKlingPrompt = VideoPromptReferenceDialect.adaptForKling(prompt, imageRoles, mode, imageUrls.size());
+            String promptText = referenceAwarePrompt(adaptedKlingPrompt, imageUrls.size(), videoUrls.size(), 0);
             if (StringUtils.hasText(promptText)) {
                 contents.add(Map.of("type", "prompt", "text", promptText));
             }

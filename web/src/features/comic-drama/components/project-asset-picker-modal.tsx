@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { App, Button, Checkbox, Empty, Input, Modal, Segmented, Select, Spin, Tag } from "antd";
+import { App, Button, Checkbox, Empty, Input, Modal, Segmented, Spin, Tag } from "antd";
 import { ImagePlus, Search } from "lucide-react";
 
 import { listComicDramaAssetVersions } from "@/services/api/comic-drama";
+import { hasAnyLinkedVersionForAsset, resolvePrimaryAssetVersion } from "../lib/asset-primary-version";
 import { resolveAssetVersionImageSource } from "../lib/asset-image-download";
 import { COMIC_DRAMA_ASSET_TYPE_LABELS } from "../lib/link-library-asset";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
@@ -30,7 +31,7 @@ const TYPE_TAG_COLORS: Record<ComicDramaAssetType, string> = {
     prop: "orange",
 };
 
-/** 从当前漫剧项目的视觉资产库中多选（并支持多版本切换）关联到指定镜头。 */
+/** 从当前漫剧项目的视觉资产库中多选关联到指定镜头。 */
 export function ProjectAssetPickerModal({
     open,
     targetShot,
@@ -39,14 +40,13 @@ export function ProjectAssetPickerModal({
 }: ProjectAssetPickerModalProps) {
     const { message } = App.useApp();
     const workspace = useComicDramaStore((state) => state.workspace);
-    const saveAssetVersion = useComicDramaStore((state) => state.saveAssetVersion);
+    const saveAsset = useComicDramaStore((state) => state.saveAsset);
     const saveShot = useComicDramaStore((state) => state.saveShot);
 
     const [typeFilter, setTypeFilter] = useState<TypeFilter>(defaultAssetType);
     const [keyword, setKeyword] = useState("");
     const [loadingVersions, setLoadingVersions] = useState(false);
     const [versionsByAsset, setVersionsByAsset] = useState<Record<string, ComicDramaAssetVersion[]>>({});
-    const [selectedVersionByAsset, setSelectedVersionByAsset] = useState<Record<string, string>>({});
     const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
     const [saving, setSaving] = useState(false);
 
@@ -68,7 +68,6 @@ export function ProjectAssetPickerModal({
         setTypeFilter(defaultAssetType);
         setKeyword("");
         setSelectedAssetIds([]);
-        setSelectedVersionByAsset({});
         let cancelled = false;
         setLoadingVersions(true);
         Promise.all(
@@ -80,17 +79,14 @@ export function ProjectAssetPickerModal({
             .then((entries) => {
                 if (cancelled) return;
                 const map: Record<string, ComicDramaAssetVersion[]> = {};
-                const defaults: Record<string, string> = {};
                 for (const [assetId, versions] of entries) {
                     map[assetId] = versions;
-                    if (versions[0]) defaults[assetId] = versions[0].id;
                 }
                 setVersionsByAsset(map);
-                setSelectedVersionByAsset(defaults);
             })
             .catch((error) => {
                 if (!cancelled) {
-                    message.error(error instanceof Error ? error.message : "加载当前项目资产版本失败");
+                    message.error(error instanceof Error ? error.message : "加载当前项目资产失败");
                 }
             })
             .finally(() => {
@@ -113,16 +109,12 @@ export function ProjectAssetPickerModal({
         });
     }, [projectAssets, typeFilter, keyword]);
 
-    const getActiveVersion = (assetId: string): ComicDramaAssetVersion | null => {
-        const versions = versionsByAsset[assetId] || [];
-        if (versions.length === 0) return null;
-        const selectedId = selectedVersionByAsset[assetId];
-        return versions.find((item) => item.id === selectedId) || versions[0];
-    };
+    const getPrimaryVersion = (assetId: string): ComicDramaAssetVersion | null =>
+        resolvePrimaryAssetVersion(versionsByAsset[assetId] || [], mediaList);
 
     const toggleAsset = (asset: ComicDramaAsset) => {
-        const activeVersion = getActiveVersion(asset.id);
-        if (activeVersion && linkedVersionIds.has(activeVersion.id)) return;
+        const versions = versionsByAsset[asset.id] || [];
+        if (hasAnyLinkedVersionForAsset(versions, Array.from(linkedVersionIds))) return;
         setSelectedAssetIds((current) =>
             current.includes(asset.id)
                 ? current.filter((id) => id !== asset.id)
@@ -138,21 +130,22 @@ export function ProjectAssetPickerModal({
             for (const assetId of selectedAssetIds) {
                 const asset = projectAssets.find((item) => item.id === assetId);
                 if (!asset) continue;
-                let version = getActiveVersion(asset.id);
+                let version = getPrimaryVersion(asset.id);
                 if (!version) {
-                    version = await saveAssetVersion({
-                        id: `ver_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-                        assetId: asset.id,
-                        versionName: "默认外观",
-                        variantType: "default",
-                        appearanceDescription: asset.description || "",
-                        referenceMedia: [],
-                        attributes: {},
-                        status: "active",
-                        revision: 0,
+                    await saveAsset({
+                        id: asset.id,
+                        assetType: asset.assetType,
+                        sourceEntityId: asset.sourceEntityId ?? null,
+                        name: asset.name,
+                        description: asset.description || "",
+                        voicePreference: asset.voicePreference || {},
+                        usageStatus: asset.usageStatus || "active",
+                        revision: asset.revision,
                     });
+                    const refreshed = await listComicDramaAssetVersions(workspace.projectId, asset.id);
+                    version = resolvePrimaryAssetVersion(refreshed, mediaList);
                 }
-                if (!linkedVersionIds.has(version.id) && !newVersionIds.includes(version.id)) {
+                if (version && !linkedVersionIds.has(version.id) && !newVersionIds.includes(version.id)) {
                     newVersionIds.push(version.id);
                 }
             }
@@ -160,7 +153,7 @@ export function ProjectAssetPickerModal({
             const latestShot = useComicDramaStore.getState().workspace?.shots.find((item) => item.id === targetShot.id) || targetShot;
             const mergedIds = Array.from(new Set([...(latestShot.assetVersionIds || []), ...newVersionIds]));
             if (mergedIds.length === (latestShot.assetVersionIds || []).length) {
-                message.info("所选资产版本均已关联到该镜头");
+                message.info("所选资产均已关联到该镜头");
                 onClose();
                 return;
             }
@@ -269,11 +262,11 @@ export function ProjectAssetPickerModal({
                     <div className="grid max-h-[58vh] grid-cols-2 gap-3 overflow-y-auto pr-1 sm:grid-cols-3 lg:grid-cols-4">
                         {filteredAssets.map((asset) => {
                             const versions = versionsByAsset[asset.id] || [];
-                            const activeVersion = getActiveVersion(asset.id);
-                            const imgUrl = activeVersion
-                                ? resolveAssetVersionImageSource(activeVersion, mediaList)?.url || ""
+                            const primaryVersion = getPrimaryVersion(asset.id);
+                            const imgUrl = primaryVersion
+                                ? resolveAssetVersionImageSource(primaryVersion, mediaList)?.url || ""
                                 : "";
-                            const isLinked = Boolean(activeVersion && linkedVersionIds.has(activeVersion.id));
+                            const isLinked = hasAnyLinkedVersionForAsset(versions, Array.from(linkedVersionIds));
                             const isSelected = !isLinked && selectedAssetIds.includes(asset.id);
 
                             return (
@@ -328,34 +321,6 @@ export function ProjectAssetPickerModal({
                                         <div className="truncate text-xs font-medium text-[var(--studio-ink)]" title={asset.name}>
                                             {asset.name}
                                         </div>
-                                        {versions.length > 1 ? (
-                                            <div onClick={(e) => e.stopPropagation()}>
-                                                <Select
-                                                    size="small"
-                                                    className="w-full"
-                                                    value={activeVersion?.id}
-                                                    options={versions.map((ver) => ({
-                                                        value: ver.id,
-                                                        label: linkedVersionIds.has(ver.id)
-                                                            ? `${ver.versionName}（已关联）`
-                                                            : ver.versionName,
-                                                    }))}
-                                                    onChange={(versionId) => {
-                                                        setSelectedVersionByAsset((prev) => ({
-                                                            ...prev,
-                                                            [asset.id]: versionId,
-                                                        }));
-                                                        if (linkedVersionIds.has(versionId)) {
-                                                            setSelectedAssetIds((prev) => prev.filter((id) => id !== asset.id));
-                                                        }
-                                                    }}
-                                                />
-                                            </div>
-                                        ) : versions.length === 0 ? (
-                                            <div className="text-[11px] text-[var(--studio-faint)]">
-                                                暂无版本（关联时自动创建）
-                                            </div>
-                                        ) : null}
                                     </div>
                                 </div>
                             );

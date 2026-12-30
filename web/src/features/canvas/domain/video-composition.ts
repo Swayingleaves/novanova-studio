@@ -102,7 +102,7 @@ export function reorderVideoCompositionInputIds(inputVideoNodeIds: string[], dra
  * @param videoById 视频节点映射
  * @return 是否存在2至20段已完成且已持久化的视频
  */
-export function canComposeVideo(node: CanvasVideoCompositionNode, videoById: Map<string, CanvasVideoNode>): boolean {
+export function canComposeVideo(node: CanvasVideoCompositionNode, videoById: ReadonlyMap<string, CanvasVideoNode>): boolean {
     const inputIds = node.composition.inputVideoNodeIds;
     return inputIds.length >= 2
         && inputIds.length <= MAXIMUM_VIDEO_COMPOSITION_INPUT_COUNT

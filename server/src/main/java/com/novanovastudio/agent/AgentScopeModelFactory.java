@@ -560,6 +560,7 @@ public class AgentScopeModelFactory {
      */
     private GenerateOptions anthropicGenerateOptions(boolean thinkingEnabled, String reasoningEffort, JSONObject customBodyParameters) {
         GenerateOptions.Builder builder = GenerateOptions.builder()
+                .cacheControl(true)
                 .additionalBodyParams(customBodyParameters == null ? Map.of() : customBodyParameters);
         if (thinkingEnabled) {
             int budgetTokens = ThinkingEffortSupport.anthropicThinkingBudget(reasoningEffort);

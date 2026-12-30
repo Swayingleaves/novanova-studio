@@ -18,38 +18,55 @@ type ScriptSaveSchedulerOptions = {
 export function createScriptSaveScheduler(options: ScriptSaveSchedulerOptions) {
     const pendingJobs = new Map<string, SaveJob>();
     let running = false;
+    let activeRun: Promise<void> | null = null;
     let paused = false;
     let failedJob: [string, SaveJob] | null = null;
     let generation = 0;
 
-    const run = async () => {
-        if (running || paused) return;
+    const run = async (): Promise<void> => {
+        if (running) {
+            if (activeRun) {
+                await activeRun;
+            }
+            if (!paused && pendingJobs.size) {
+                return run();
+            }
+            return;
+        }
+        if (paused) return;
         const runGeneration = generation;
         running = true;
-        try {
-            while (pendingJobs.size && !paused && runGeneration === generation) {
-                const next = pendingJobs.entries().next().value as [string, SaveJob] | undefined;
-                if (!next) break;
-                pendingJobs.delete(next[0]);
-                options.onStatusChange("saving");
-                try {
-                    await next[1]();
-                    if (runGeneration !== generation) return;
-                    failedJob = null;
-                } catch (error) {
-                    if (runGeneration !== generation) return;
-                    failedJob = next;
-                    const conflict = options.isConflict(error);
-                    paused = true;
-                    options.onStatusChange(conflict ? "conflict" : "error", error);
-                    return;
+        const loop = (async () => {
+            try {
+                while (pendingJobs.size && !paused && runGeneration === generation) {
+                    const next = pendingJobs.entries().next().value as [string, SaveJob] | undefined;
+                    if (!next) break;
+                    pendingJobs.delete(next[0]);
+                    options.onStatusChange("saving");
+                    try {
+                        await next[1]();
+                        if (runGeneration !== generation) return;
+                        failedJob = null;
+                    } catch (error) {
+                        if (runGeneration !== generation) return;
+                        failedJob = next;
+                        const conflict = options.isConflict(error);
+                        paused = true;
+                        options.onStatusChange(conflict ? "conflict" : "error", error);
+                        return;
+                    }
+                }
+                if (runGeneration === generation) options.onStatusChange("saved");
+            } finally {
+                // generation 变了说明期间发生过 reset，旧循环不能再去动 running，否则会放走新循环的占用
+                if (runGeneration === generation) {
+                    running = false;
+                    activeRun = null;
                 }
             }
-            if (runGeneration === generation) options.onStatusChange("saved");
-        } finally {
-            // generation 变了说明期间发生过 reset，旧循环不能再去动 running，否则会放走新循环的占用
-            if (runGeneration === generation) running = false;
-        }
+        })();
+        activeRun = loop;
+        await loop;
     };
 
     return {
@@ -114,6 +131,7 @@ export function createScriptSaveScheduler(options: ScriptSaveSchedulerOptions) {
             // generation 变了，正在 await 的旧循环会在 finally 里跳过 running 赋值，所以这里必须手动放开，
             // 否则旧循环退出后 running 会永远卡在 true，之后所有 flush 都会被静默跳过
             running = false;
+            activeRun = null;
         },
     };
 }

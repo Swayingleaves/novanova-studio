@@ -45,6 +45,7 @@ import { buildNodeGenerationReferences, labelForKind, type CanvasPendingMediaRef
 import { autoLinkPromptReferences } from "../utils/canvas-auto-link";
 import { audioReferenceIdentityKeys, mergeAudioReferences } from "../utils/audio-references";
 import { useCanvasTheme } from "./canvas-theme-provider";
+import { clampPromptEditorHeight, useCanvasUiStore } from "../stores/use-canvas-ui-store";
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
 import type { GenerationStyleOption, GenerationStyleSnapshot } from "@/services/api/server-content";
 import { GenerationStyleChips, GenerationStyleMenu, useGenerationStyles } from "@/features/generation/components/generation-style-picker";
@@ -127,7 +128,6 @@ export function CanvasNodePromptPanel({
     const [pendingMentionReference, setPendingMentionReference] = useState<CanvasResourceReference | null>(null);
     const promptEditorRef = useRef<PromptEditorHandle>(null);
     const promptPanelRef = useRef<HTMLDivElement>(null);
-    const libraryPromptRef = useRef<string | null>(null);
     const config = buildNodeConfig(globalConfig, node, mode);
     const isCustomVideoModel = mode === "video" && Boolean(readVideoModelConfiguration(config)?.isCustomModel);
     const nodePrompt = readNodePrompt(node);
@@ -136,6 +136,15 @@ export function CanvasNodePromptPanel({
     const hasImageContent = isImageNode(node) && Boolean(node.content.source);
     // 已有图片内容时，输入框是“修改指令”，不写回节点已有的提示词
     const isEditingExistingContent = hasImageContent;
+    const usesLocalDraft = !isolatedPrompt && (isTextNode(node) || isEditingExistingContent);
+    const readInitialPrompt = () => {
+        if (isolatedPrompt) return "";
+        if (usesLocalDraft) {
+            const draft = useCanvasUiStore.getState().promptDraftsByNodeId[node.id];
+            if (draft !== undefined) return draft;
+        }
+        return nodePrompt;
+    };
     const displayReferences = useMemo<DisplayReference[]>(() => {
         const references: DisplayReference[] = [];
         const mediaKeys = new Set<string>();
@@ -160,7 +169,7 @@ export function CanvasNodePromptPanel({
         let audioIndex = 0;
         return references.map((item) => (item.reference.kind === "audio" ? { ...item, reference: { ...item.reference, label: translate("canvas.audio_770332", { value0: ++audioIndex }) } } : item));
     }, [mentionReferences, node, translate.locale]);
-    const [prompt, setPrompt] = useState(isolatedPrompt ? "" : nodePrompt);
+    const [prompt, setPrompt] = useState(readInitialPrompt);
     const filteredMentionCandidates = useMemo(() => {
         const query = mentionQuery.trim().toLowerCase();
         // 图片/视频节点的 @ 仅允许引用与当前节点关联的素材（连线素材及节点已保存的参考素材）。
@@ -295,17 +304,13 @@ export function CanvasNodePromptPanel({
 
     useEffect(() => {
         if (isolatedPrompt) return;
-        if (nodePrompt) {
-            setPrompt(nodePrompt);
+        if (usesLocalDraft) {
+            const draft = useCanvasUiStore.getState().promptDraftsByNodeId[node.id];
+            setPrompt(draft !== undefined ? draft : nodePrompt);
             return;
         }
-        if (isEditingExistingContent) {
-            setPrompt(libraryPromptRef.current ?? "");
-            libraryPromptRef.current = null;
-            return;
-        }
-        setPrompt("");
-    }, [isolatedPrompt, isEditingExistingContent, node.id, nodePrompt]);
+        setPrompt(nodePrompt || "");
+    }, [isolatedPrompt, node.id, nodePrompt, usesLocalDraft]);
 
     // 从连线及节点关联素材中提取标签，用于点击缩略图或 @ 选择后生成引用芯片
     const editorReferences = useMemo(() => {
@@ -328,8 +333,13 @@ export function CanvasNodePromptPanel({
 
     const updatePrompt = (value: string) => {
         setPrompt(value);
-        // 文本节点正文不写回；已有图片内容时输入框是修改指令，同样不写回
-        if (!isolatedPrompt && !isTextNode(node) && !isEditingExistingContent) onPromptChange(node.id, value);
+        if (isolatedPrompt) return;
+        // 文本节点正文与已有图片的历史提示词不写回节点，改为保存在内存草稿中避免收回面板后丢失。
+        if (usesLocalDraft) {
+            useCanvasUiStore.getState().setPromptDraft(node.id, value);
+            return;
+        }
+        onPromptChange(node.id, value);
     };
     const canSubmit = Boolean(prompt.trim()) || canGenerateWithoutPrompt || singleVideoMode;
     const filteredStyles = useMemo(() => filterGenerationStyles(styleCatalog.styles, styleQuery), [styleCatalog.styles, styleQuery, translate.locale]);
@@ -383,9 +393,7 @@ export function CanvasNodePromptPanel({
     };
 
     const applyPromptFromLibrary = (value: string) => {
-        libraryPromptRef.current = value;
-        setPrompt(value);
-        if (!isolatedPrompt && !isTextNode(node) && !isEditingExistingContent) onPromptChange(node.id, value);
+        updatePrompt(value);
     };
 
     const handleAutoLink = () => {
@@ -1975,9 +1983,14 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
     );
 
     const isEmpty = !prompt;
-    const [editorHeight, setEditorHeight] = useState(128);
+    const storedEditorHeight = useCanvasUiStore((state) => state.promptEditorHeight);
+    const [editorHeight, setEditorHeight] = useState(storedEditorHeight);
     const [promptModalOpen, setPromptModalOpen] = useState(false);
     promptModalOpenRef.current = promptModalOpen;
+
+    useEffect(() => {
+        setEditorHeight(storedEditorHeight);
+    }, [storedEditorHeight]);
 
     useEffect(() => {
         const editor = editorRef.current;
@@ -2009,21 +2022,36 @@ const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(function 
         });
     }, []);
 
+    const resizeCleanupRef = useRef<(() => void) | null>(null);
+    useEffect(() => () => resizeCleanupRef.current?.(), []);
+
     const handleResizeMouseDown = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+        if (event.button !== 0) return;
         event.preventDefault();
         event.stopPropagation();
+        resizeCleanupRef.current?.();
         const startY = event.clientY;
         const startHeight = editorHeight;
+        let latestHeight = startHeight;
+        let finished = false;
         const onMove = (moveEvent: MouseEvent) => {
-            const next = Math.max(80, Math.min(480, Math.round(startHeight + (moveEvent.clientY - startY))));
+            const next = clampPromptEditorHeight(startHeight + (moveEvent.clientY - startY));
+            latestHeight = next;
             setEditorHeight(next);
         };
-        const onUp = () => {
+        const finishResize = () => {
+            if (finished) return;
+            finished = true;
             window.removeEventListener("mousemove", onMove);
-            window.removeEventListener("mouseup", onUp);
+            window.removeEventListener("mouseup", finishResize);
+            window.removeEventListener("blur", finishResize);
+            if (resizeCleanupRef.current === finishResize) resizeCleanupRef.current = null;
+            useCanvasUiStore.getState().setPromptEditorHeight(latestHeight);
         };
+        resizeCleanupRef.current = finishResize;
         window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
+        window.addEventListener("mouseup", finishResize);
+        window.addEventListener("blur", finishResize);
     }, [editorHeight]);
 
     const handleEditorMouseOver = useCallback((event: React.MouseEvent) => {

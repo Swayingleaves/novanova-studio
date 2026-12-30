@@ -180,6 +180,19 @@ class ComicDramaAgentServiceTest {
         assertEquals(1, shots.getJSONObject(1).getIntValue("missingAssetImageCount"));
     }
 
+    @Test
+    void shouldAppendAssistantAndUserMessagesWithTrimmedText() {
+        String meta = "{\"kind\":\"comicDramaCard\",\"recordId\":\"card_1\"}";
+        service.appendMessage(new ComicDramaDtos.AppendAgentMessageRequest(
+                "project", "assistant", "  待确认 · 批量合成提示词（已确认）  ", meta)).block();
+        verify(sessionService).appendAssistantMessage(
+                eq("session-1"), anyString(), eq("待确认 · 批量合成提示词（已确认）"), eq(meta));
+
+        service.appendMessage(new ComicDramaDtos.AppendAgentMessageRequest(
+                "project", "user", "  确认执行  ", null)).block();
+        verify(sessionService).appendUserMessage(eq("session-1"), anyString(), eq("确认执行"));
+    }
+
     private ComicDramaDtos.Workspace workspaceWithMedia(List<ComicDramaDtos.MediaResult> media) {
         ScriptDtos.ProjectDetail scriptProject = mock(ScriptDtos.ProjectDetail.class);
         ScriptDtos.ProjectOverview overview = mock(ScriptDtos.ProjectOverview.class);

@@ -85,6 +85,8 @@ type ScriptStore = {
     loadEpisode: (episodeId: string) => Promise<EpisodeDetail>;
     loadSupportingData: () => Promise<void>;
     saveAll: () => Promise<boolean>;
+    /** 确保所有待保存修改已落盘：idle/saved 直接返回 true，conflict 返回 false，dirty/error/saving 自动执行 saveAll()。 */
+    ensureSaved: () => Promise<boolean>;
     /** 丢弃本地未保存的修改：清空保存队列并重载云端版本。 */
     discardUnsaved: () => void;
     updateOverview: (overview: ScriptOverview) => void;
@@ -299,6 +301,11 @@ export const useScriptStore = create<ScriptStore>()((set, get) => ({
         });
     },
     updateCharacters: (characters, characterRelations) => {
+        const current = get().project;
+        if (current && JSON.stringify(current.characters) === JSON.stringify(characters)
+                && JSON.stringify(current.characterRelations) === JSON.stringify(characterRelations)) {
+            return;
+        }
         const saveGeneration = projectLoadGeneration;
         set((state) => state.project ? { project: { ...state.project, characters, characterRelations } } : {});
         saveScheduler.schedule("characters", async () => {
@@ -309,11 +316,14 @@ export const useScriptStore = create<ScriptStore>()((set, get) => ({
         });
     },
     deleteCharacters: async (characterIds) => {
-        const project = get().project;
-        if (!project || !characterIds.length) return;
-        if (get().saveStatus !== "saved" && get().saveStatus !== "idle") {
-            throw new Error(translate("script.waitUntilChangesAreSavedBeforeDeletingCharacters"));
+        const initialProject = get().project;
+        if (!initialProject || !characterIds.length) return;
+        const saved = await get().ensureSaved();
+        if (!saved) {
+            throw new Error(get().saveError || translate("script.waitUntilChangesAreSavedBeforeDeletingCharacters"));
         }
+        const project = get().project;
+        if (!project) return;
         const removing = new Set(characterIds);
         const characters = project.characters.filter((character) => !removing.has(character.id))
             .map((character, sortOrder) => ({ ...character, sortOrder }));
@@ -352,7 +362,7 @@ export const useScriptStore = create<ScriptStore>()((set, get) => ({
             : 180;
         const targetDurationSeconds = Math.min(600, Math.max(30, derivedSeconds));
         get().updateEpisode({
-            episode: { id, episodeNumber, title: translate("script.episodeCount", { value0: episodeNumber }), summary: "", keyEvents: "", mainConflict: "", climax: "", endingHook: "", targetDurationSeconds, completionStatus: "planning", sortOrder: project.episodes.length },
+            episode: { id, episodeNumber, title: translate("script.episodeCount", { value0: episodeNumber }), summary: "", keyEvents: "", mainConflict: "", climax: "", endingHook: "", openingHook: "", targetDurationSeconds, completionStatus: "planning", sortOrder: project.episodes.length },
             scenes: [],
         });
         return id;
@@ -425,11 +435,14 @@ export const useScriptStore = create<ScriptStore>()((set, get) => ({
             }
             return;
         }
-        if (get().saveStatus !== "saved" && get().saveStatus !== "idle") {
-            throw new Error(translate("script.waitUntilChangesAreSavedBeforeDeletingAnEpisode"));
+        const saved = await get().ensureSaved();
+        if (!saved) {
+            throw new Error(get().saveError || translate("script.waitUntilChangesAreSavedBeforeDeletingAnEpisode"));
         }
-        const result = await deleteScriptEpisode(project.id, project.revision, episodeId);
-        applyMutation(project.id, result);
+        const latestProject = get().project;
+        if (!latestProject) return;
+        const result = await deleteScriptEpisode(latestProject.id, latestProject.revision, episodeId);
+        applyMutation(latestProject.id, result);
         try {
             await get().reloadProject();
         } catch {
@@ -472,6 +485,12 @@ export const useScriptStore = create<ScriptStore>()((set, get) => ({
         const success = await saveScheduler.flush();
         storeReference.setState({ hasUnsaved: !success && saveScheduler.hasPending() });
         return success;
+    },
+    ensureSaved: async () => {
+        const status = get().saveStatus;
+        if (status === "idle" || status === "saved") return true;
+        if (status === "conflict") return false;
+        return get().saveAll();
     },
     discardUnsaved: () => {
         saveScheduler.reset();

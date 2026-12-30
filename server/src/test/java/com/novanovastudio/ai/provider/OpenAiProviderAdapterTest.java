@@ -167,6 +167,76 @@ class OpenAiProviderAdapterTest {
     }
 
     /**
+     * minimax_h3_fast 携带参考图时必须保留【参考资产】和 @图片N 锚定标签；
+     * 无参考图或通用 sora-2 模型仍走剥离降级且不能产生「陈钥 陈钥」叠词。
+     */
+    @Test
+    void shouldPreserveImageReferenceTagsForMinimaxH3WithImagesAndDeduplicateForGenericModels() {
+        AiHttpClient aiHttpClient = mock(AiHttpClient.class);
+        AiMediaSupport mediaSupport = mock(AiMediaSupport.class);
+        OpenAiProviderAdapter adapter = new OpenAiProviderAdapter(aiHttpClient, mediaSupport, new NovanovaProperties());
+        AiTaskDtos.AiTaskMediaReference imageRef = new AiTaskDtos.AiTaskMediaReference("img-1", "陈钥", "image/png", "image:1", "https://example.com/1.png");
+        when(mediaSupport.resolveReferenceUrl(1L, imageRef)).thenReturn(Mono.just("https://example.com/1.png"));
+
+        List<JSONObject> payloads = new ArrayList<>();
+        when(aiHttpClient.sendJsonRequest(any(AiTaskDtos.AiChannelConfig.class), eq("POST"), eq("/videos"), any()))
+                .thenAnswer(invocation -> {
+                    payloads.add(JSON.parseObject(JSON.toJSONString(invocation.getArgument(3))));
+                    return Mono.error(new IllegalStateException("captured"));
+                });
+
+        String prompt = """
+                【视觉风格与约束】
+                国漫写实 3D。
+
+                【参考资产】
+                @图片1 为角色「陈钥」的外观与服装参考。
+
+                【分镜时间轴（6秒）】
+                0-6秒（近景）：@图片1 陈钥仍半靠舱内。
+                """;
+        AiGenerationTask task = new AiGenerationTask();
+        task.setId("task-h3-1");
+        task.setTaskType(AiTaskTypes.VIDEO);
+        task.setUserId(1L);
+        AiTaskDtos.AiChannelConfig channel = new AiTaskDtos.AiChannelConfig("channel-1", "NANA", "https://api.example.com", "test-key", "nana", List.of("minimax_h3_fast", "sora-2"));
+
+        AiTaskExecutionContext h3WithImages = new AiTaskExecutionContext(task, channel, "minimax_h3_fast", false, "",
+                new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, prompt, "minimax_h3_fast",
+                        Map.of("seconds", "6", "size", "9:16", "resolution", "768p"),
+                        List.of(imageRef), List.of(), "comicDrama", null, null, "image-to-video", List.of()),
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty());
+        Assertions.assertThrows(IllegalStateException.class, () -> adapter.execute(h3WithImages).block());
+
+        AiTaskExecutionContext h3NoImages = new AiTaskExecutionContext(task, channel, "minimax_h3_fast", false, "",
+                new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, prompt, "minimax_h3_fast",
+                        Map.of("seconds", "6", "size", "9:16", "resolution", "768p"),
+                        List.of(), List.of(), "comicDrama", null, null, "text-to-video", List.of()),
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty());
+        Assertions.assertThrows(IllegalStateException.class, () -> adapter.execute(h3NoImages).block());
+
+        AiTaskExecutionContext soraWithImages = new AiTaskExecutionContext(task, channel, "sora-2", false, "",
+                new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.VIDEO, prompt, "sora-2",
+                        Map.of("seconds", "6", "size", "9:16", "resolution", "720p"),
+                        List.of(imageRef), List.of(), "comicDrama", null, null, "image-to-video", List.of()),
+                () -> Mono.just(false), progress -> Mono.empty(), delta -> Mono.empty());
+        Assertions.assertThrows(IllegalStateException.class, () -> adapter.execute(soraWithImages).block());
+
+        Assertions.assertEquals(3, payloads.size());
+        Assertions.assertTrue(payloads.get(0).getString("prompt").contains("【参考资产】"));
+        Assertions.assertTrue(payloads.get(0).getString("prompt").contains("@图片1"));
+
+        Assertions.assertFalse(payloads.get(1).getString("prompt").contains("【参考资产】"));
+        Assertions.assertFalse(payloads.get(1).getString("prompt").contains("@图片1"));
+
+        String soraPrompt = payloads.get(2).getString("prompt");
+        Assertions.assertFalse(soraPrompt.contains("【参考资产】"));
+        Assertions.assertFalse(soraPrompt.contains("@图片1"));
+        Assertions.assertFalse(soraPrompt.contains("陈钥 陈钥"));
+        Assertions.assertTrue(soraPrompt.contains("陈钥仍半靠舱内"));
+    }
+
+    /**
      * 构建文本任务上下文。
      *
      * @param thinkingEnabled boolean 是否开启思考模式

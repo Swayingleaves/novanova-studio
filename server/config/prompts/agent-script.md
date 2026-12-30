@@ -29,6 +29,7 @@
 | `OutlineSection.sectionType` | `act`、`mainPlot`、`subplot`、`characterArc` |
 | `StoryEvent.eventType` | `plot`、`conflict`、`suspense`、`twist`、`climax`、`ending` |
 | `CharacterRelation.relationshipDirection` | `directed`、`bidirectional` |
+| `Character.gender` | `male`（男）、`female`（女）、`masculine`（偏男性特征）、`feminine`（偏女性特征）、`androgynous`（中性）、`none`（无性别） |
 | `WorldItem.itemType` | `rule`、`organization`、`faction`、`hierarchy`、`restriction`、`history` |
 | `EpisodeSummary.completionStatus` | `planning`、`draft`、`complete` |
 | `Scene.interiorExterior` | `interior`、`exterior`、`mixed` |
@@ -131,7 +132,7 @@
 
 ## 人物草稿严格格式
 
-当 `targetType` 为 `characters` 时，`characters` 和 `relations` 必须是对象数组。人物关系对象的 `relationshipDirection` 是机器枚举值，**只能精确填写** `directed` 或 `bidirectional`，不得填写“单向”“双向”“单箭头”“双箭头”、中文翻译或任何其他值。
+当 `targetType` 为 `characters` 时，`characters` 和 `relations` 必须是对象数组。每个人物**必须填写** `gender`（严禁留空），只能精确填写 `male`（男）、`female`（女）、`masculine`（偏男性特征，适合男性向非人类/灵兽/机关人）、`feminine`（偏女性特征，适合女性向非人类/AI）、`androgynous`（中性）或 `none`（无性别非人类实体）。人物关系对象的 `relationshipDirection` 是机器枚举值，**只能精确填写** `directed` 或 `bidirectional`，不得填写“单向”“双向”“单箭头”“双箭头”、中文翻译或任何其他值。
 
 - `directed`：仅表示从 `sourceCharacterId` 指向 `targetCharacterId` 的单向关系。
 - `bidirectional`：表示两个人物之间的双向关系。
@@ -144,6 +145,7 @@
       {
         "id": "character-protagonist",
         "name": "林知夏",
+        "gender": "female",
         "identity": "返乡创业者",
         "age": "28岁",
         "occupation": "民宿主理人",
@@ -164,6 +166,7 @@
       {
         "id": "character-antagonist",
         "name": "周启明",
+        "gender": "male",
         "identity": "连锁酒店投资人",
         "age": "35岁",
         "occupation": "投资公司负责人",
@@ -248,3 +251,10 @@
 - 当 `scopeType` 为 `project` 且问题属于项目整体（例如主题、主线、人物群像或分集间节奏）时，`episodeId`、`sceneId`、`blockId` 必须全部填写空字符串 `""`，不得编造分集标识。
 - 当问题定位到分集时，`episodeId` 必须填写输入中的真实分集标识；填写 `sceneId` 或 `blockId` 时，必须同时填写其所属的真实 `episodeId`，且 `blockId` 必须属于所填 `sceneId`。
 - 当 `scopeType` 为 `episode` 时，每个问题的 `episodeId` 必须等于输入的 `scopeId`。
+
+# 视听扩展字段约定（兼容缺省）
+
+- 分集摘要（`episodes[]` / `episode`）可填写 `openingHook`：一句可直接拍成第一镜的前 3 秒视觉或强冲突开场钩子。
+- 正文块（`blocks[]`）除既有字段外，可填写：
+  - `deliveryType`：仅允许 `normal`（开口对白，默认）、`os`（内心独白，下游闭口演微表情）、`vo`（画外音）、`phone`（电话/通话音）、`broadcast`（广播/电视音）。
+  - `emotionCue`：简短语气或微表情提示（如「压低声音、故作平静」），保持 `content` 为纯净可配音台词，严禁把 `（OS）` 或 `（冷笑）` 塞进 `content`。

@@ -378,6 +378,226 @@ class ScriptAgenticRunnerTest {
                         && started.requestId().equals(e.requestId())));
     }
 
+    @Test
+    void shouldClearMultipleSectionsSequentiallyWithRevisionChaining() {
+        AtomicInteger turn = new AtomicInteger(0);
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                if (turn.incrementAndGet() == 1) {
+                    return Flux.just(ChatResponse.builder()
+                            .id("sc-clr-1")
+                            .content(List.of(toolUse("call-clr-1", "script_clear_sections", Map.of(
+                                    "sections", List.of("world", "characters", "outline", "episodes")))))
+                            .build());
+                }
+                return Flux.just(ChatResponse.builder()
+                        .id("sc-clr-2")
+                        .content(List.of(TextBlock.builder().text("已按安全依赖顺序清空全部目标板块。").build()))
+                        .build());
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-script-model";
+            }
+        };
+
+        Harness h = newHarness(fakeModel);
+        ScriptDtos.ProjectDetail project = richProject();
+        List<String> callOrder = new CopyOnWriteArrayList<>();
+        Mockito.when(h.scriptService.getProject("sc-proj-1")).thenReturn(Mono.just(project));
+        Mockito.when(h.scriptService.deleteEpisode(Mockito.any())).thenAnswer(inv -> {
+            ScriptDtos.DeleteEpisodeRequest req = inv.getArgument(0);
+            callOrder.add("deleteEpisode:" + req.episodeId() + "@rev" + req.expectedRevision());
+            return Mono.just(new ScriptDtos.MutationResult(req.expectedRevision() + 1, "episodes", 10, OffsetDateTime.now()));
+        });
+        Mockito.when(h.scriptService.saveOutline(Mockito.any())).thenAnswer(inv -> {
+            ScriptDtos.SaveOutlineRequest req = inv.getArgument(0);
+            callOrder.add("saveOutline:s" + req.sections().size() + ",e" + req.events().size() + "@rev" + req.expectedRevision());
+            return Mono.just(new ScriptDtos.MutationResult(req.expectedRevision() + 1, "outline", 5, OffsetDateTime.now()));
+        });
+        Mockito.when(h.scriptService.saveCharacters(Mockito.any())).thenAnswer(inv -> {
+            ScriptDtos.SaveCharactersRequest req = inv.getArgument(0);
+            callOrder.add("saveCharacters:c" + req.characters().size() + ",r" + req.relations().size() + "@rev" + req.expectedRevision());
+            return Mono.just(new ScriptDtos.MutationResult(req.expectedRevision() + 1, "characters", 2, OffsetDateTime.now()));
+        });
+        Mockito.when(h.scriptService.saveWorld(Mockito.any())).thenAnswer(inv -> {
+            ScriptDtos.SaveWorldRequest req = inv.getArgument(0);
+            callOrder.add("saveWorld:i" + req.worldItems().size() + ",l" + req.locations().size() + "@rev" + req.expectedRevision());
+            return Mono.just(new ScriptDtos.MutationResult(req.expectedRevision() + 1, "world", 0, OffsetDateTime.now()));
+        });
+
+        ScriptDtos.AgentChatRequest req = new ScriptDtos.AgentChatRequest(
+                "sc-proj-1", "episodes", null, null, null, null,
+                "我已确认清空所有集、大纲、人物、世界观与地点", "ch-1::deepseek");
+        AgenticLoopRunner.TurnOutcome outcome = h.runner
+                .executeTurn(1L, defaultSession("sess-sc-clear"), req, "req-sc-clear")
+                .block();
+
+        Assertions.assertNotNull(outcome);
+        Assertions.assertEquals("success", outcome.status());
+        Assertions.assertEquals(List.of(
+                "deleteEpisode:ep-1@rev1",
+                "deleteEpisode:ep-2@rev2",
+                "saveOutline:s0,e0@rev3",
+                "saveCharacters:c0,r0@rev4",
+                "saveWorld:i0,l0@rev5"), callOrder);
+        Assertions.assertTrue(h.events.stream().anyMatch(e ->
+                "tool-result".equals(e.type())
+                        && Boolean.TRUE.equals(e.resultOk())
+                        && e.resultData() != null
+                        && Boolean.TRUE.equals(e.resultData().get("workspaceChanged"))));
+    }
+
+    @Test
+    void shouldDeleteScenesCharactersWorldAndClearOutlineViaDedicatedTools() {
+        AtomicInteger turn = new AtomicInteger(0);
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                int step = turn.incrementAndGet();
+                return switch (step) {
+                    case 1 -> Flux.just(ChatResponse.builder().id("dt-1").content(List.of(
+                            toolUse("c-ds", "script_delete_scenes", Map.of("episodeRef", "ep1", "sceneRefs", List.of("sc1"))))).build());
+                    case 2 -> Flux.just(ChatResponse.builder().id("dt-2").content(List.of(
+                            toolUse("c-dc", "script_delete_characters", Map.of("names", List.of("林晚"))))).build());
+                    case 3 -> Flux.just(ChatResponse.builder().id("dt-3").content(List.of(
+                            toolUse("c-dw", "script_delete_world", Map.of("deleteAll", true)))).build());
+                    case 4 -> Flux.just(ChatResponse.builder().id("dt-4").content(List.of(
+                            toolUse("c-co", "script_clear_outline", Map.of()))).build());
+                    case 5 -> Flux.just(ChatResponse.builder().id("dt-5").content(List.of(
+                            toolUse("c-so", "script_save_outline", Map.of("sections", List.of())))).build());
+                    default -> Flux.just(ChatResponse.builder().id("dt-6").content(List.of(
+                            TextBlock.builder().text("各项删除与清空操作已完成。").build())).build());
+                };
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-script-model";
+            }
+        };
+
+        Harness h = newHarness(fakeModel);
+        ScriptDtos.ProjectDetail project = richProject();
+        ScriptDtos.EpisodeSummary ep1 = project.episodes().getFirst();
+        ScriptDtos.Scene sc1 = new ScriptDtos.Scene("sc-1", "loc-1", 1, "第一场", "interior", "夜", "", "", "", "", "", 0, List.of("char-1"), List.of());
+        ScriptDtos.Scene sc2 = new ScriptDtos.Scene("sc-2", "loc-1", 2, "第二场", "interior", "夜", "", "", "", "", "", 1, List.of("char-1"), List.of());
+        ScriptDtos.Scene sc3 = new ScriptDtos.Scene("sc-3", "loc-1", 3, "第三场", "exterior", "雨", "", "", "", "", "", 2, List.of("char-2"), List.of());
+        Mockito.when(h.scriptService.getProject("sc-proj-1")).thenReturn(Mono.just(project));
+        Mockito.when(h.scriptService.getEpisode("sc-proj-1", "ep-1"))
+                .thenReturn(Mono.just(new ScriptDtos.EpisodeDetail(ep1, List.of(sc1, sc2, sc3))));
+        Mockito.when(h.scriptService.saveEpisode(Mockito.any()))
+                .thenReturn(Mono.just(new ScriptDtos.MutationResult(2L, "episodes", 15, OffsetDateTime.now())));
+        Mockito.when(h.scriptService.saveCharacters(Mockito.any()))
+                .thenReturn(Mono.just(new ScriptDtos.MutationResult(3L, "characters", 10, OffsetDateTime.now())));
+        Mockito.when(h.scriptService.saveWorld(Mockito.any()))
+                .thenReturn(Mono.just(new ScriptDtos.MutationResult(4L, "world", 5, OffsetDateTime.now())));
+        Mockito.when(h.scriptService.saveOutline(Mockito.any()))
+                .thenReturn(Mono.just(new ScriptDtos.MutationResult(5L, "outline", 0, OffsetDateTime.now())));
+
+        ScriptDtos.AgentChatRequest req = new ScriptDtos.AgentChatRequest(
+                "sc-proj-1", "episodes", "ep-1", null, null, null,
+                "执行分项删除与清空测试", "ch-1::deepseek");
+        AgenticLoopRunner.TurnOutcome outcome = h.runner
+                .executeTurn(1L, defaultSession("sess-sc-del-tools"), req, "req-sc-del-tools")
+                .block();
+
+        Assertions.assertNotNull(outcome);
+        Assertions.assertEquals("success", outcome.status());
+        // 场次删除后剩余 sc2/sc3 应连续重排为 sceneNumber 1,2 / sortOrder 0,1
+        Mockito.verify(h.scriptService).saveEpisode(Mockito.argThat(r ->
+                r.episodeDetail().scenes().size() == 2
+                        && "sc-2".equals(r.episodeDetail().scenes().get(0).id())
+                        && r.episodeDetail().scenes().get(0).sceneNumber() == 1
+                        && r.episodeDetail().scenes().get(0).sortOrder() == 0
+                        && "sc-3".equals(r.episodeDetail().scenes().get(1).id())
+                        && r.episodeDetail().scenes().get(1).sceneNumber() == 2
+                        && r.episodeDetail().scenes().get(1).sortOrder() == 1));
+        // 删除林晚后仅剩沈砚，且指向林晚的人物关系被自动清理
+        Mockito.verify(h.scriptService).saveCharacters(Mockito.argThat(r ->
+                r.characters().size() == 1
+                        && "沈砚".equals(r.characters().getFirst().name())
+                        && r.relations().isEmpty()));
+        // 世界观 deleteAll 清空基础设定、规则条目与地点
+        Mockito.verify(h.scriptService).saveWorld(Mockito.argThat(r ->
+                "".equals(r.worldSetting().era())
+                        && "".equals(r.worldSetting().overallTone())
+                        && r.worldItems().isEmpty()
+                        && r.locations().isEmpty()));
+        // script_clear_outline 与 script_save_outline(sections=[]) 均允许清空结构段和事件
+        Mockito.verify(h.scriptService, Mockito.times(2)).saveOutline(Mockito.argThat(r ->
+                r.sections().isEmpty() && r.events().isEmpty()));
+    }
+
+    @Test
+    void shouldRejectUnknownRefsAndNoOpWorldDelete() {
+        AtomicInteger turn = new AtomicInteger(0);
+        Model fakeModel = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                return switch (turn.incrementAndGet()) {
+                    case 1 -> Flux.just(ChatResponse.builder().id("rj-1").content(List.of(
+                            toolUse("c-bad-ep", "script_delete_scenes", Map.of("episodeRef", "ep99", "deleteAll", true)))).build());
+                    case 2 -> Flux.just(ChatResponse.builder().id("rj-2").content(List.of(
+                            toolUse("c-bad-world", "script_delete_world", Map.of("locationNames", List.of("不存在的地点"))))).build());
+                    default -> Flux.just(ChatResponse.builder().id("rj-3").content(List.of(
+                            TextBlock.builder().text("已拦截无效引用并避免空写。").build())).build());
+                };
+            }
+
+            @Override
+            public String getModelName() {
+                return "fake-script-model";
+            }
+        };
+
+        Harness h = newHarness(fakeModel);
+        ScriptDtos.ProjectDetail project = richProject();
+        Mockito.when(h.scriptService.getProject("sc-proj-1")).thenReturn(Mono.just(project));
+        Mockito.when(h.scriptService.getEpisode("sc-proj-1", "ep-1"))
+                .thenReturn(Mono.just(new ScriptDtos.EpisodeDetail(project.episodes().getFirst(), List.of())));
+
+        ScriptDtos.AgentChatRequest req = new ScriptDtos.AgentChatRequest(
+                "sc-proj-1", "episodes", "ep-1", null, null, null,
+                "测试无效引用拦截", "ch-1::deepseek");
+        AgenticLoopRunner.TurnOutcome outcome = h.runner
+                .executeTurn(1L, defaultSession("sess-sc-reject"), req, "req-sc-reject")
+                .block();
+
+        Assertions.assertNotNull(outcome);
+        Assertions.assertEquals("success", outcome.status());
+        Mockito.verify(h.scriptService, Mockito.never()).saveEpisode(Mockito.any());
+        Mockito.verify(h.scriptService, Mockito.never()).saveWorld(Mockito.any());
+    }
+
+    private ScriptDtos.ProjectDetail richProject() {
+        ScriptDtos.ProjectOverview overview = new ScriptDtos.ProjectOverview(
+                "雨夜验尸官", "comicDrama", "民国悬疑", "旧创意", "旧梗概", 180, 2, "", "", "", "", "");
+        List<ScriptDtos.OutlineSection> sections = List.of(
+                new ScriptDtos.OutlineSection("out-1", "act", "第一幕", "开端", 0));
+        List<ScriptDtos.StoryEvent> events = List.of(
+                new ScriptDtos.StoryEvent("evt-1", "out-1", "ep-1", null, "twist", "假签名", "发现验尸单签名", 0));
+        List<ScriptDtos.Character> chars = List.of(
+                new ScriptDtos.Character("char-1", "沈砚", "法医", "28", "法医", "主角", "冷静", "", "", "", "", "", "", "", "", "", "", 0),
+                new ScriptDtos.Character("char-2", "林晚", "记者", "25", "记者", "主角", "敏锐", "", "", "", "", "", "", "", "", "", "", 1));
+        List<ScriptDtos.CharacterRelation> relations = List.of(
+                new ScriptDtos.CharacterRelation("rel-1", "char-1", "char-2", "搭档", "bidirectional", "开端", "", "", 0));
+        List<ScriptDtos.WorldItem> worldItems = List.of(
+                new ScriptDtos.WorldItem("wi-1", "rule", "夜禁", "雨夜封锁", 0));
+        List<ScriptDtos.Location> locations = List.of(
+                new ScriptDtos.Location("loc-1", "老城停尸房", "停尸", "主舞台", "夜", "暴雨", "冷白", "白布", "", 0));
+        List<ScriptDtos.EpisodeSummary> episodes = List.of(
+                new ScriptDtos.EpisodeSummary("ep-1", 1, "死人还在领钱", "", "", "", "", "", "", 90, "draft", 0),
+                new ScriptDtos.EpisodeSummary("ep-2", 2, "照片没拍到的那一下", "", "", "", "", "", "", 90, "planning", 1));
+        return new ScriptDtos.ProjectDetail(
+                "sc-proj-1", null, overview, sections, events, chars, relations,
+                new ScriptDtos.WorldSetting("民国", "老城", "战乱", "冷峻阴雨"),
+                worldItems, locations, episodes,
+                "episodes", 60, false, 1L, null, null, "");
+    }
+
     private Harness newHarness(Model fakeModel) {
         AgentScopeModelFactory modelFactory = Mockito.mock(AgentScopeModelFactory.class);
         SkillPromptAssembler skillAssembler = Mockito.mock(SkillPromptAssembler.class);
