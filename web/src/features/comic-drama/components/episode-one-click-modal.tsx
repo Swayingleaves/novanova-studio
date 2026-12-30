@@ -31,7 +31,6 @@ import {
     saveShotGenerationLastUsedSettings,
 } from "../lib/shot-generation-last-used-settings";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
-import { useVideoExportSettingsStore } from "../stores/use-video-export-settings-store";
 import type { ComicDramaEpisodePipeline, ComicDramaShot } from "../types";
 
 type EpisodeOneClickModalProps = {
@@ -54,7 +53,6 @@ export function EpisodeOneClickModal({
     const { handleGenerationError } = useComicDramaErrorGuide();
     const config = useEffectiveConfig();
     const workspace = useComicDramaStore((state) => state.workspace);
-    const videoExportEnabled = useVideoExportSettingsStore((state) => state.enabled);
     const [highlightedModelField, setHighlightedModelField] = useState<"textModel" | "imageModel" | "videoModel" | null>(null);
     const modelSectionRef = useRef<HTMLDivElement>(null);
 
@@ -374,13 +372,11 @@ export function EpisodeOneClickModal({
                         </span>
                     </label>
 
-                    {videoExportEnabled ? (
-                        <Alert
-                            type="info"
-                            showIcon
-                            title="全部镜头视频就绪后，可在「成片预览」页一键使用浏览器本地合成 MP4，预览满意后再下载或上传保存到服务端。"
-                        />
-                    ) : null}
+                    <Alert
+                        type="info"
+                        showIcon
+                        title="全部镜头视频就绪后，可在「成片预览」页一键使用浏览器本地合成 MP4，预览满意后再下载或上传保存到服务端。"
+                    />
                 </div>
 
                 {/* 执行策略 */}

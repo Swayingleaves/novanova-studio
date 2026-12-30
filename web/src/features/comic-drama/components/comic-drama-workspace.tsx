@@ -30,7 +30,6 @@ import {
 } from "@/services/api/comic-drama";
 import { resolveComicDramaMissingGuide, useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
-import { useVideoExportSettingsStore } from "../stores/use-video-export-settings-store";
 import type { ComicDramaEpisodePipeline } from "../types";
 import { EpisodeOneClickModal } from "./episode-one-click-modal";
 import { StageAssets } from "./stage-assets";
@@ -78,7 +77,6 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
     const setEpisodeExport = useComicDramaStore((state) => state.setEpisodeExport);
     const requestEpisodeExportView = useComicDramaStore((state) => state.requestEpisodeExportView);
     const episodeExportStatus = useComicDramaStore((state) => state.episodeExportStatus);
-    const videoExportEnabled = useVideoExportSettingsStore((state) => state.enabled);
 
     const [oneClickOpen, setOneClickOpen] = useState(false);
     const [pipeline, setPipeline] = useState<ComicDramaEpisodePipeline | null>(null);
@@ -159,7 +157,6 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
     useEffect(() => {
         if (projectId) {
             void loadWorkspace(projectId);
-            void useVideoExportSettingsStore.getState().refresh();
         }
         return () => resetWorkspace();
     }, [projectId, loadWorkspace, resetWorkspace]);
@@ -333,10 +330,6 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
     const exportPercent = Math.max(0, Math.min(100, Math.round(episodeExportStatus?.percent ?? 0)));
 
     const openEpisodeExport = (autoStart: boolean) => {
-        if (!videoExportEnabled) {
-            message.warning("当前系统未开启视频导出功能，请前往「管理后台 → 系统配置」开启视频导出开关");
-            return;
-        }
         if (isCurrentEpisodeExporting) {
             requestEpisodeExportView(effectiveEpisodeId, false);
             message.info(

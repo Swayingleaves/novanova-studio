@@ -53,7 +53,6 @@ import { usePendingImpactTargets } from "../hooks/use-pending-impact-targets";
 import { formatCardErrorMessage, formatSplitConfigDetails } from "../lib/agent-card-history";
 import { DEFAULT_NARRATIVE_RHYTHM } from "../lib/narrative-rhythm";
 import { useComicDramaStore, type ComicDramaComposePromptPayload, type ComicDramaSplitDraftPayload } from "../stores/use-comic-drama-store";
-import { useVideoExportSettingsStore } from "../stores/use-video-export-settings-store";
 import {
     listComicDramaAssetVersions,
     listComicDramaAssetVersionsByIds,
@@ -150,7 +149,6 @@ export function UnifiedStudioStage({
     const copyText = useCopyText();
     const config = useEffectiveConfig();
     const pendingImpactTargets = usePendingImpactTargets();
-    const videoExportEnabled = useVideoExportSettingsStore((state) => state.enabled);
 
     const workspace = useComicDramaStore((state) => state.workspace);
     const syncMedia = useComicDramaStore((state) => state.syncMedia);
@@ -1002,11 +1000,6 @@ export function UnifiedStudioStage({
     // 响应外部「合成成片 / 一键导出 / 5.成片」跳转请求
     useEffect(() => {
         if (!episodeExportRequest) return;
-        if (!videoExportEnabled) {
-            clearEpisodeExportRequest();
-            message.warning("当前系统未开启视频导出功能，请在「管理后台 → 系统配置」开启后再导出");
-            return;
-        }
         setViewMode("preview");
         setPreviewSubMode("merged");
         setPreviewPlaying(false);
@@ -1014,7 +1007,7 @@ export function UnifiedStudioStage({
             setMergedAutoStartNonce((n) => n + 1);
         }
         clearEpisodeExportRequest();
-    }, [episodeExportRequest, videoExportEnabled, clearEpisodeExportRequest, message]);
+    }, [episodeExportRequest, clearEpisodeExportRequest]);
 
     const openMergedPreview = (autoStart = false) => {
         setViewMode("preview");
@@ -1026,10 +1019,6 @@ export function UnifiedStudioStage({
     };
 
     const handleExportCurrentEpisode = async (): Promise<boolean> => {
-        if (!videoExportEnabled) {
-            message.info("当前系统未开启视频导出功能");
-            return false;
-        }
         openMergedPreview(true);
         return true;
     };
@@ -1828,7 +1817,7 @@ export function UnifiedStudioStage({
                                             批量生视频
                                         </Button>
                                     ) : null}
-                                    {videoExportEnabled && episodeShots.length > 0 ? (
+                                    {episodeShots.length > 0 ? (
                                         <Tooltip title={episodeShots.length - stats.missingVideo === 0 ? "请先生成至少一个镜头视频" : "在浏览器端本地合成 MP4 并预览"}>
                                             <Button
                                                 size="small"
@@ -1892,37 +1881,35 @@ export function UnifiedStudioStage({
                                 ) : viewMode === "preview" ? (
                                     /* 成片预览视图：支持「逐镜连播」与「本集成片（本地合成 / 预览 / 上传）」切换 */
                                     <div className="mx-auto flex h-full max-w-4xl flex-col gap-3">
-                                        {videoExportEnabled ? (
-                                            <div className="flex shrink-0 items-center justify-between gap-2">
-                                                <div className="inline-flex rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] p-0.5">
-                                                    {([
-                                                        { key: "shots" as const, label: "逐镜连播" },
-                                                        { key: "merged" as const, label: "本集成片" },
-                                                    ]).map((tab) => (
-                                                        <button
-                                                            key={tab.key}
-                                                            type="button"
-                                                            onClick={() => {
-                                                                setPreviewSubMode(tab.key);
-                                                                if (tab.key === "merged") setPreviewPlaying(false);
-                                                            }}
-                                                            className={`cursor-pointer rounded-md px-3 py-1 text-xs! font-medium transition-colors ${
-                                                                previewSubMode === tab.key
-                                                                    ? "bg-[var(--studio-surface-raised)] text-[var(--studio-ink)]!"
-                                                                    : "text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]!"
-                                                            }`}
-                                                        >
-                                                            {tab.label}
-                                                        </button>
-                                                    ))}
-                                                </div>
-                                                <Button size="small" onClick={() => setViewMode("timeline")}>
-                                                    进入多轨精剪
-                                                </Button>
+                                        <div className="flex shrink-0 items-center justify-between gap-2">
+                                            <div className="inline-flex rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] p-0.5">
+                                                {([
+                                                    { key: "shots" as const, label: "逐镜连播" },
+                                                    { key: "merged" as const, label: "本集成片" },
+                                                ]).map((tab) => (
+                                                    <button
+                                                        key={tab.key}
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setPreviewSubMode(tab.key);
+                                                            if (tab.key === "merged") setPreviewPlaying(false);
+                                                        }}
+                                                        className={`cursor-pointer rounded-md px-3 py-1 text-xs! font-medium transition-colors ${
+                                                            previewSubMode === tab.key
+                                                                ? "bg-[var(--studio-surface-raised)] text-[var(--studio-ink)]!"
+                                                                : "text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]!"
+                                                        }`}
+                                                    >
+                                                        {tab.label}
+                                                    </button>
+                                                ))}
                                             </div>
-                                        ) : null}
+                                            <Button size="small" onClick={() => setViewMode("timeline")}>
+                                                进入多轨精剪
+                                            </Button>
+                                        </div>
 
-                                        {videoExportEnabled && previewSubMode === "merged" ? (
+                                        {previewSubMode === "merged" ? (
                                             <EpisodeMergedVideoPanel
                                                 episodeId={episodeId}
                                                 autoStartNonce={mergedAutoStartNonce}
@@ -2077,17 +2064,15 @@ export function UnifiedStudioStage({
                                                         精调当前镜
                                                     </Button>
                                                 ) : null}
-                                                {videoExportEnabled ? (
-                                                    <Button
-                                                        size="small"
-                                                        type="primary"
-                                                        icon={<Film className="size-3.5" />}
-                                                        disabled={episodeShots.length - stats.missingVideo === 0}
-                                                        onClick={() => openMergedPreview(true)}
-                                                    >
-                                                        合成整集 MP4
-                                                    </Button>
-                                                ) : null}
+                                                <Button
+                                                    size="small"
+                                                    type="primary"
+                                                    icon={<Film className="size-3.5" />}
+                                                    disabled={episodeShots.length - stats.missingVideo === 0}
+                                                    onClick={() => openMergedPreview(true)}
+                                                >
+                                                    合成整集 MP4
+                                                </Button>
                                                 <Button size="small" onClick={() => setViewMode("timeline")}>
                                                     进入多轨精剪
                                                 </Button>
@@ -2590,16 +2575,14 @@ export function UnifiedStudioStage({
                         <Button size="small" icon={<ChevronUp className="size-3.5" />} onClick={() => setViewMode("timeline")}>
                             展开多轨精剪
                         </Button>
-                        {videoExportEnabled ? (
-                            <Button
-                                size="small"
-                                icon={<Download className="size-3.5" />}
-                                disabled={episodeShots.length - stats.missingVideo === 0}
-                                onClick={() => void handleExportCurrentEpisode()}
-                            >
-                                合成成片
-                            </Button>
-                        ) : null}
+                        <Button
+                            size="small"
+                            icon={<Download className="size-3.5" />}
+                            disabled={episodeShots.length - stats.missingVideo === 0}
+                            onClick={() => void handleExportCurrentEpisode()}
+                        >
+                            合成成片
+                        </Button>
                     </div>
                 </footer>
             ) : null}

@@ -68,7 +68,6 @@ public class TokenAuthenticationWebFilter implements WebFilter {
             PathPatternParser.defaultInstance.parse("/api/v1/platform/getExternalLinkConfig"),
             PathPatternParser.defaultInstance.parse("/api/v1/platform/listNavigationMenuConfigs"),
             PathPatternParser.defaultInstance.parse("/api/v1/platform/listCreationComposerConfigs"),
-            PathPatternParser.defaultInstance.parse("/api/v1/platform/getVideoExportSettings"),
             PathPatternParser.defaultInstance.parse("/api/v1/platform/getClientDownloadSettings"),
             PathPatternParser.defaultInstance.parse("/api/v1/platform/getSiteSettings"),
             PathPatternParser.defaultInstance.parse("/api/v1/team/getPublicTeam"),
