@@ -1455,25 +1455,46 @@ export function UnifiedStudioStage({
         }
         if (media?.status === "queued" || media?.status === "processing") {
             const stopping = stoppingMediaId === media.id;
+            const isQueued = media.status === "queued";
+            const statusText = stopping ? "正在停止…" : isQueued ? "排队等待中" : "视频渲染中";
             return (
-                <div className={`flex ${boxCls} flex-col items-center justify-center gap-1.5 rounded-lg border border-[var(--studio-info)] bg-[var(--studio-surface-raised)] p-2 text-center`}>
-                    <Loader2 className="size-4 animate-spin text-[var(--studio-info)]" />
-                    <span className="text-xs text-[var(--studio-info)]">视频渲染中</span>
+                <div
+                    className={`relative flex ${boxCls} flex-col items-center justify-center gap-2 overflow-hidden rounded-lg border border-[color-mix(in_srgb,var(--studio-info)_35%,var(--studio-line))] bg-[var(--studio-surface-raised)] p-2 text-center`}
+                    role="status"
+                    aria-live="polite"
+                    aria-label={statusText}
+                >
+                    <div className="studio-skeleton studio-skeleton-media pointer-events-none absolute inset-0 opacity-55" aria-hidden="true" />
+                    <div
+                        className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_90%_at_50%_0%,color-mix(in_srgb,var(--studio-info)_16%,transparent)_0%,transparent_72%)]"
+                        aria-hidden="true"
+                    />
+                    <div className="relative z-10 flex items-center gap-1.5">
+                        <Loader2 className="size-3.5 shrink-0 animate-spin text-[var(--studio-info)]" aria-hidden="true" />
+                        <span className="text-xs font-medium text-[var(--studio-ink)]">{statusText}</span>
+                    </div>
                     {media.taskId ? (
-                        <Button
-                            size="small"
-                            danger
-                            icon={<Square className="size-3" />}
-                            loading={stopping}
+                        <button
+                            type="button"
                             disabled={Boolean(stoppingMediaId && !stopping)}
                             onClick={(e) => {
                                 e.stopPropagation();
                                 void handleStopMedia(media);
                             }}
+                            className="relative z-10 inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--studio-line-strong)] bg-[color-mix(in_srgb,var(--studio-surface)_86%,transparent)] px-2.5 py-1 text-[11px]! font-medium leading-none text-[var(--studio-muted)]! transition-colors hover:border-[color-mix(in_srgb,var(--studio-danger)_55%,var(--studio-line))] hover:bg-[color-mix(in_srgb,var(--studio-danger)_12%,var(--studio-surface))] hover:text-[var(--studio-danger)]! disabled:cursor-not-allowed disabled:opacity-55"
                         >
-                            停止生成
-                        </Button>
+                            {stopping ? (
+                                <Loader2 className="size-2.5 shrink-0 animate-spin" aria-hidden="true" />
+                            ) : (
+                                <Square className="size-2.5 shrink-0 fill-current" aria-hidden="true" />
+                            )}
+                            <span>{stopping ? "停止中" : "停止生成"}</span>
+                        </button>
                     ) : null}
+                    <div
+                        className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] animate-pulse bg-[color-mix(in_srgb,var(--studio-info)_55%,transparent)] motion-reduce:animate-none"
+                        aria-hidden="true"
+                    />
                 </div>
             );
         }

@@ -286,22 +286,53 @@ export function UnifiedShotInspector({
                     ) : mediaUrl ? (
                         <img src={mediaUrl} alt={`镜头 #${shot.shotNumber}`} className="h-full w-full object-contain" />
                     ) : media?.status === "processing" || media?.status === "queued" ? (
-                        <div className="flex flex-col items-center gap-2 p-4 text-center">
-                            <Loader2 className="size-6 animate-spin text-[var(--studio-info)]" />
-                            <span className="text-xs text-[var(--studio-info)]">视频正在渲染中…</span>
-                            {media.taskId && onStopVideo ? (
-                                <Button
-                                    size="small"
-                                    danger
-                                    icon={<Square className="size-3" />}
-                                    loading={stoppingMediaId === media.id}
-                                    disabled={Boolean(stoppingMediaId && stoppingMediaId !== media.id)}
-                                    onClick={() => onStopVideo(media)}
+                        (() => {
+                            const stopping = stoppingMediaId === media.id;
+                            const isQueued = media.status === "queued";
+                            const statusText = stopping ? "正在停止…" : isQueued ? "排队等待中" : "视频渲染中";
+                            return (
+                                <div
+                                    className="relative flex h-full w-full flex-col items-center justify-center gap-2.5 overflow-hidden bg-[var(--studio-surface-raised)] p-4 text-center"
+                                    role="status"
+                                    aria-live="polite"
+                                    aria-label={statusText}
                                 >
-                                    停止生成
-                                </Button>
-                            ) : null}
-                        </div>
+                                    <div className="studio-skeleton studio-skeleton-media pointer-events-none absolute inset-0 opacity-55" aria-hidden="true" />
+                                    <div
+                                        className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_90%_at_50%_0%,color-mix(in_srgb,var(--studio-info)_16%,transparent)_0%,transparent_72%)]"
+                                        aria-hidden="true"
+                                    />
+                                    <div className="relative z-10 flex flex-col items-center gap-1">
+                                        <div className="flex items-center gap-1.5">
+                                            <Loader2 className="size-4 shrink-0 animate-spin text-[var(--studio-info)]" aria-hidden="true" />
+                                            <span className="text-xs font-medium text-[var(--studio-ink)]">{statusText}</span>
+                                        </div>
+                                        <span className="text-[11px] text-[var(--studio-muted)]">
+                                            {isQueued ? "等待调度执行，完成后自动更新" : "完成后自动更新预览"}
+                                        </span>
+                                    </div>
+                                    {media.taskId && onStopVideo ? (
+                                        <button
+                                            type="button"
+                                            disabled={Boolean(stoppingMediaId && !stopping)}
+                                            onClick={() => onStopVideo(media)}
+                                            className="relative z-10 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--studio-line-strong)] bg-[color-mix(in_srgb,var(--studio-surface)_86%,transparent)] px-3 py-1 text-[11px]! font-medium leading-none text-[var(--studio-muted)]! transition-colors hover:border-[color-mix(in_srgb,var(--studio-danger)_55%,var(--studio-line))] hover:bg-[color-mix(in_srgb,var(--studio-danger)_12%,var(--studio-surface))] hover:text-[var(--studio-danger)]! disabled:cursor-not-allowed disabled:opacity-55"
+                                        >
+                                            {stopping ? (
+                                                <Loader2 className="size-2.5 shrink-0 animate-spin" aria-hidden="true" />
+                                            ) : (
+                                                <Square className="size-2.5 shrink-0 fill-current" aria-hidden="true" />
+                                            )}
+                                            <span>{stopping ? "停止中" : "停止生成"}</span>
+                                        </button>
+                                    ) : null}
+                                    <div
+                                        className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] animate-pulse bg-[color-mix(in_srgb,var(--studio-info)_55%,transparent)] motion-reduce:animate-none"
+                                        aria-hidden="true"
+                                    />
+                                </div>
+                            );
+                        })()
                     ) : (
                         <div className="flex flex-col items-center gap-2 p-4 text-center">
                             <Video className="size-6 text-[var(--studio-muted)]" />
