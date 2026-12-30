@@ -77,7 +77,7 @@ export const AudioNode = memo(function AudioNode({ data, selected }: NodeProps<N
     }, [duration, trimEnd, trimStart, updatePlaybackTime]);
 
     const handleSeekPointerDown = useCallback((event: PointerEvent<HTMLDivElement>) => {
-        if (!selected || !duration) return;
+        if (!selected || !duration || event.ctrlKey || event.metaKey || event.shiftKey) return;
         event.preventDefault();
         event.stopPropagation();
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -192,7 +192,7 @@ export const AudioNode = memo(function AudioNode({ data, selected }: NodeProps<N
                             ref={waveformRef}
                             className="relative h-full w-full"
                             onPointerDown={(event) => {
-                                waveformPointerRef.current = selected && duration && event.button === 0
+                                waveformPointerRef.current = selected && duration && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey
                                     ? { x: event.clientX, y: event.clientY, moved: false }
                                     : null;
                             }}

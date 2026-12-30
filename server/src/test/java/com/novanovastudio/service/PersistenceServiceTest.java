@@ -860,6 +860,58 @@ class PersistenceServiceTest {
     }
 
     /**
+     * 流式下载媒体应走 openRemoteMediaStream 而非整文件缓冲 downloadRemoteBinary。
+     */
+    @Test
+    void shouldStreamMediaWithoutBufferingWholeFile() {
+        PersistenceRecords.MediaFileRecord record = new PersistenceRecords.MediaFileRecord();
+        record.setStorageKey("video:large");
+        record.setUserId(9L);
+        record.setKind("video");
+        record.setSourceUrl("https://example.com/large.mp4");
+        record.setMimeType("video/mp4");
+        byte[] content = "large-video-bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        long expectedLength = 150L * 1024 * 1024;
+        org.springframework.core.io.buffer.DataBuffer buffer = org.springframework.core.io.buffer.DefaultDataBufferFactory.sharedInstance.wrap(content);
+        java.util.concurrent.atomic.AtomicInteger closeCalls = new java.util.concurrent.atomic.AtomicInteger();
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(9L));
+        when(repository.getMedia(9L, "video:large")).thenReturn(Mono.just(record));
+        when(aiHttpClient.openRemoteMediaStream("https://example.com/large.mp4", "video/mp4"))
+                .thenReturn(Mono.just(new AiHttpClient.RemoteMediaStream(Flux.just(buffer), "video/mp4", expectedLength, closeCalls::incrementAndGet)));
+
+        PersistenceDtos.StreamedMedia streamed = service.streamMedia("video:large").block();
+
+        Assertions.assertNotNull(streamed);
+        Assertions.assertEquals("video/mp4", streamed.mimeType());
+        Assertions.assertEquals("generated-video.mp4", streamed.fileName());
+        Assertions.assertEquals(expectedLength, streamed.contentLength());
+        streamed.closeIfUnconsumed().run();
+        Assertions.assertEquals(1, closeCalls.get());
+        byte[] received = org.springframework.core.io.buffer.DataBufferUtils.join(streamed.content())
+                .map(joined -> {
+                    byte[] bytes = new byte[joined.readableByteCount()];
+                    joined.read(bytes);
+                    org.springframework.core.io.buffer.DataBufferUtils.release(joined);
+                    return bytes;
+                })
+                .block();
+        Assertions.assertArrayEquals(content, received);
+        verify(aiHttpClient, times(1)).openRemoteMediaStream("https://example.com/large.mp4", "video/mp4");
+        verify(aiHttpClient, times(0)).downloadRemoteBinary(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+
+        PersistenceService mockedService = org.mockito.Mockito.mock(PersistenceService.class);
+        when(mockedService.streamMedia("video:wildcard")).thenReturn(Mono.just(
+                new PersistenceDtos.StreamedMedia(Flux.empty(), "*/*", "generated-video.mp4", null)));
+        com.novanovastudio.controller.PersistenceController controller = new com.novanovastudio.controller.PersistenceController(
+                mockedService, null, null, null, null, null, null, null);
+        org.springframework.http.ResponseEntity<Flux<org.springframework.core.io.buffer.DataBuffer>> response = controller
+                .downloadMedia(new PersistenceDtos.MediaInfoRequest("video:wildcard"))
+                .block();
+        Assertions.assertNotNull(response);
+        Assertions.assertEquals(org.springframework.http.MediaType.APPLICATION_OCTET_STREAM, response.getHeaders().getContentType());
+    }
+
+    /**
      * AI供应商返回的远程结果地址应按统一远程媒体链路登记。
      */
     @Test

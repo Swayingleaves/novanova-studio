@@ -12,6 +12,8 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import java.util.List;
 import java.util.Map;
+import org.springframework.core.io.buffer.DataBuffer;
+import reactor.core.publisher.Flux;
 
 /**
  * @title        PersistenceDtos.java
@@ -884,6 +886,24 @@ public final class PersistenceDtos {
      * @param fileName String 下载文件名
      */
     public record DownloadedMedia(byte[] data, String mimeType, String fileName) {
+    }
+
+    /**
+     * 流式下载媒体内容。
+     *
+     * @param content Flux<DataBuffer> 媒体数据流
+     * @param mimeType String 媒体MIME类型
+     * @param fileName String 下载文件名
+     * @param contentLength Long 媒体字节数，未知时为空
+     * @param closeIfUnconsumed Runnable 数据流在被订阅前取消或丢弃时的兜底关闭回调
+     */
+    public record StreamedMedia(Flux<DataBuffer> content, String mimeType, String fileName, Long contentLength,
+                                Runnable closeIfUnconsumed) {
+
+        /** 兼容无需自定义释放回调的构造调用。 */
+        public StreamedMedia(Flux<DataBuffer> content, String mimeType, String fileName, Long contentLength) {
+            this(content, mimeType, fileName, contentLength, () -> {});
+        }
     }
 
     /**

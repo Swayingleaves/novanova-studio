@@ -38,7 +38,7 @@ import { captureCanvasVideoFrame } from "../services/canvas-video-frame";
 import { downloadMedia, resolveMediaBlob } from "@/features/storage/services/media-download";
 import { createMediaDownloadFileName } from "@/features/storage/services/media-download-name";
 import { isAudioFile, readAudioMetadata, uploadAudioFile } from "@/features/storage/services/audio-storage";
-import { getMediaBlob, uploadMediaFile, type UploadedFile } from "@/features/storage/services/file-storage";
+import { getMediaBlob, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/features/storage/services/file-storage";
 import { findMissingReferenceObjectStorageAudios, findMissingReferenceObjectStorageImages, uploadMissingReferenceAudiosToObjectStorage, uploadMissingReferenceImagesToObjectStorage } from "@/features/storage/services/reference-object-storage";
 import { nanoid } from "nanoid";
 import { getDataUrlByteSize } from "@/features/generation/lib/image-utils";
@@ -63,7 +63,7 @@ import { applyCanvasNodeAttributes, clampSpeechLanguage, clampSpeechPitch, clamp
 import { applyCanvasNodeConfig, centeredNodeFrame, generationNodeSize, videoSourceSize, applyGeneratedImageToBatchNodes, arrangeCanvasAgentTaskNodes, findCanvasConnectionDropTarget, findNonOverlappingCanvasNodePosition, resolveConnectedNodeDropPosition, moveCanvasNodesFromOrigins, expandBackgroundBoardsToMembers, reconcileBackgroundBoardMembership, normalizeBackgroundBoardMembers, createBackgroundLabel, updateBackgroundBoardFrame, updateBackgroundBoardLabels, normalizeCanvasConnection, readCanvasNodePrompt, resetInterruptedCanvasNodes, selectCanvasNodesInRectangle, synchronizeImageBatchRootExecution, updateCanvasNodeSelection } from "../domain/canvas-page-node";
 import { canComposeVideo, readVideoCompositionConnectionError, synchronizeVideoCompositionInputs } from "../domain/video-composition";
 import { arrangeCanvasLayout } from "../domain/canvas-layout";
-import { canvasNodeContainsPoint, planBatchNodesToVideoConnections, readCanvasNodesBounds } from "../domain/canvas-batch-connection";
+import { canvasNodeContainsPoint, isBatchConnectionSourceNode, planBatchNodesToVideoConnections, readCanvasNodesBounds } from "../domain/canvas-batch-connection";
 import { createFirstLastFrameVideoTemplate } from "../domain/canvas-first-last-frame-template";
 import { CanvasChatPanel } from "../components/canvas-chat-panel";
 import { getAgentSessionSkills, getCanvasAgentState, updateAgentSessionSkills, type AgentTimelineItem, type AgentWorkspaceDoc, type SuspendedQuestionPayload } from "../../../services/api/canvas-agent";
@@ -104,7 +104,7 @@ import { useCanvasViewportGeometry } from "../hooks/canvas-viewport-geometry";
 import { useCanvasGenerationRequests } from "../hooks/use-canvas-generation-requests";
 import { buildAgentChatHistory, CanvasEmptyHint, CanvasLoadingShell, type CanvasClipboard, type CanvasHistoryEntry, ConnectionCreateMenu, createCanvasNode, type ConnectionDropTarget, type EdgeDeletePopover, isHiddenBatchChild, PendingConnectionLine, type PendingConnectionCreate, type PendingConnectionCreateNodeType } from "./canvas-client-page-helpers";
 import { useCanvasStore } from "../stores/use-canvas-store";
-import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
+import { PROMPT_EDITOR_DEFAULT_HEIGHT, useCanvasUiStore } from "../stores/use-canvas-ui-store";
 import { readCanvasSystemClipboard } from "../services/canvas-system-clipboard";
 import { layoutUploadedCanvasNodes, uploadCanvasFiles } from "../services/canvas-media-upload";
 import { readCanvasLastUsedGenerationSettings, saveCanvasLastUsedGenerationSettings } from "../services/canvas-last-used-generation-settings";
@@ -200,9 +200,10 @@ function CanvasWorkspacePage() {
     const audioUploadScope = useRef(new Map<string, object>());
     useEffect(
         () => () => {
-            const { finishNodeUpload } = useCanvasUiStore.getState();
+            const { finishNodeUpload, clearAllPromptDrafts } = useCanvasUiStore.getState();
             audioUploadScope.current.forEach((_, nodeId) => finishNodeUpload(nodeId));
             audioUploadScope.current.clear();
+            clearAllPromptDrafts();
             stopCanvasAudio();
         },
         [projectId],
@@ -1280,14 +1281,26 @@ function CanvasWorkspacePage() {
                 return;
             }
             const defaultStoryboardModel = type === "storyboard" ? normalizeModelOptionValue(effectiveConfig.textModel, effectiveConfig.channels) : "";
+            // 仅接入视频参考时才预设全能参考，图片预设图生视频；音频不再强制切换模式。
+            const initialVideoMode = type !== "video"
+                ? undefined
+                : sourceNodes.some(isVideoNode)
+                    ? ("reference-to-video" as const)
+                    : sourceNodes.some(isImageNode)
+                        ? ("image-to-video" as const)
+                        : undefined;
             const hasAudioSource = type === "video" && sourceNodes.some(isAudioNode);
-            const defaultVideoModelSupportsAudio = hasAudioSource
-                && Boolean(effectiveConfig.modelCapabilities.find((item) => item.model === effectiveConfig.videoModel)?.capabilities.includes("audio-input"));
+            const supportsAudioAndMode = (candidate: string, requireTargetMode: boolean) => {
+                const capabilities = canvasEffectiveConfig.modelCapabilities.find((item) => item.model === candidate)?.capabilities || [];
+                if (!capabilities.includes("audio-input")) return false;
+                if (requireTargetMode && initialVideoMode) return capabilities.includes(initialVideoMode);
+                return capabilities.some((cap) => cap === "text-to-video" || cap === "image-to-video" || cap === "first-last-frame-to-video" || cap === "reference-to-video");
+            };
+            const defaultVideoModelSupportsAudio = hasAudioSource && supportsAudioAndMode(canvasEffectiveConfig.videoModel, true);
             const defaultAudioVideoModel = hasAudioSource && !defaultVideoModelSupportsAudio
-                ? effectiveConfig.videoModels.find((candidate) => {
-                      const capabilities = effectiveConfig.modelCapabilities.find((item) => item.model === candidate)?.capabilities || [];
-                      return capabilities.includes("audio-input") && capabilities.some((cap) => cap === "text-to-video" || cap === "image-to-video" || cap === "first-last-frame-to-video" || cap === "reference-to-video");
-                  }) || ""
+                ? canvasEffectiveConfig.videoModels.find((candidate) => supportsAudioAndMode(candidate, true))
+                    || canvasEffectiveConfig.videoModels.find((candidate) => supportsAudioAndMode(candidate, false))
+                    || ""
                 : "";
             const settingGraph = settingGraphSkill
                 ? ({
@@ -1298,14 +1311,6 @@ function CanvasWorkspacePage() {
                       aspectRatio: settingGraphSkill.aspectRatio || "16:9",
                   } satisfies CanvasSettingGraphSkillSnapshot)
                 : undefined;
-            // 仅接入视频参考时才预设全能参考，图片预设图生视频；音频不再强制切换模式。
-            const initialVideoMode = type !== "video"
-                ? undefined
-                : sourceNodes.some(isVideoNode)
-                    ? ("reference-to-video" as const)
-                    : sourceNodes.some(isImageNode)
-                        ? ("image-to-video" as const)
-                        : undefined;
             const initialNode = {
                 ...createCanvasNode(type, pending.position, {
                     ...(defaultStoryboardModel ? { model: defaultStoryboardModel } : {}),
@@ -1357,7 +1362,7 @@ function CanvasWorkspacePage() {
             setPendingConnectionCreate(null);
             setConnecting(null);
         },
-        [effectiveConfig.channels, effectiveConfig.modelCapabilities, effectiveConfig.size, effectiveConfig.textModel, effectiveConfig.videoModel, effectiveConfig.videoModels, message, readVideoReferenceAdditionIssue, requestFocusNodes, setConnecting],
+        [canvasEffectiveConfig.modelCapabilities, canvasEffectiveConfig.videoModel, canvasEffectiveConfig.videoModels, effectiveConfig.channels, effectiveConfig.size, effectiveConfig.textModel, message, readVideoReferenceAdditionIssue, requestFocusNodes, setConnecting],
     );
 
     const cancelPendingConnectionCreate = useCallback(() => {
@@ -1470,24 +1475,26 @@ function CanvasWorkspacePage() {
             naturalHeight,
         };
     }, [repaintImageNode, viewport.k, viewport.x, viewport.y]);
-    const promptPanelNode = dialogNode && dialogNode.id !== angleImageNode?.id && !selectionBox && !isStoryboardNode(dialogNode) && !isVideoCompositionNode(dialogNode) && !isDirectorDeskNode(dialogNode) ? dialogNode : null;
+    const promptPanelNode = dialogNode && dialogNode.id !== angleImageNode?.id && selectedNodeIds.size <= 1 && !selectionBox && !isStoryboardNode(dialogNode) && !isVideoCompositionNode(dialogNode) && !isDirectorDeskNode(dialogNode) ? dialogNode : null;
     const promptPanelCanGenerateWithoutPrompt = useMemo(() => {
         if (!promptPanelNode) return false;
         if (!isImageNode(promptPanelNode) || !promptPanelNode.generation.settingGraph) return false;
         return hasNodeGenerationInputs(promptPanelNode.id, nodes, connections, { assets });
     }, [assets, connections, nodes, promptPanelNode, translate.locale]);
+    const promptEditorHeight = useCanvasUiStore((state) => state.promptEditorHeight);
     const floatingPanelStyle = useMemo(() => {
         if (!promptPanelNode) return null;
         const canvasRect = containerRef.current?.getBoundingClientRect();
         const left = viewport.x + (promptPanelNode.frame.position.x + promptPanelNode.frame.width / 2) * viewport.k - PROMPT_PANEL_WIDTH / 2;
         const top = viewport.y + (promptPanelNode.frame.position.y + promptPanelNode.frame.height) * viewport.k + PROMPT_PANEL_GAP;
-        const panelHeight = isAudioNode(promptPanelNode) ? (audioSettingsOpen ? 520 : 360) : PROMPT_PANEL_HEIGHT;
+        const extraEditorHeight = Math.max(0, promptEditorHeight - PROMPT_EDITOR_DEFAULT_HEIGHT);
+        const panelHeight = (isAudioNode(promptPanelNode) ? (audioSettingsOpen ? 520 : 360) : PROMPT_PANEL_HEIGHT) + extraEditorHeight;
         return {
             left: Math.max(PROMPT_PANEL_GAP, Math.min((canvasRect?.width || size.width) - PROMPT_PANEL_WIDTH - PROMPT_PANEL_GAP, left)),
             top: Math.max(PROMPT_PANEL_GAP, Math.min((canvasRect?.height || size.height) - panelHeight - PROMPT_PANEL_GAP, top)),
             bottomLimit: isVideoNode(promptPanelNode) && isSingleVideoMode(promptPanelNode.generation.videoGenerationMode) ? (canvasRect?.height || size.height) - PROMPT_PANEL_GAP : undefined,
         };
-    }, [audioSettingsOpen, promptPanelNode, size.height, size.width, viewport.k, viewport.x, viewport.y, translate.locale]);
+    }, [audioSettingsOpen, promptEditorHeight, promptPanelNode, size.height, size.width, viewport.k, viewport.x, viewport.y, translate.locale]);
     const anglePanelStyle = useMemo(() => {
         if (!angleImageNode) return null;
         const container = containerRef.current;
@@ -1928,10 +1935,11 @@ function CanvasWorkspacePage() {
             if ([...allIds].some((id) => nodesRef.current.some((node) => node.id === id && isAudioNode(node)))) {
                 stopCanvasAudio();
             }
-            const { finishNodeUpload } = useCanvasUiStore.getState();
+            const { finishNodeUpload, clearPromptDraft } = useCanvasUiStore.getState();
             allIds.forEach((id) => {
                 audioUploadScope.current.delete(id);
                 finishNodeUpload(id);
+                clearPromptDraft(id);
             });
             setNodes((prev) => {
                 const next = prev.filter((node) => !allIds.has(node.id));
@@ -2085,11 +2093,12 @@ function CanvasWorkspacePage() {
         const allNodeIds = new Set(nodesRef.current.map((node) => node.id));
         cancelVideoCompositionTasksForDeletedNodes(allNodeIds);
         stopCanvasAudio();
-        const { finishNodeUpload } = useCanvasUiStore.getState();
+        const { finishNodeUpload, clearAllPromptDrafts } = useCanvasUiStore.getState();
         allNodeIds.forEach((id) => {
             audioUploadScope.current.delete(id);
             finishNodeUpload(id);
         });
+        clearAllPromptDrafts();
         setNodes([]);
         setConnections([]);
         setInfoNodeId(null);
@@ -3960,14 +3969,18 @@ function CanvasWorkspacePage() {
             return current && isVideoNode(current) && current.content.source === source && current.content.storageKey === storageKey ? current : null;
         };
         try {
-            const videoUrl = typeof video === "string" ? source : video.currentSrc;
+            const rawUrl = typeof video === "string" ? source : video.currentSrc || source;
+            const videoUrl = storageKey && !rawUrl.startsWith("blob:")
+                ? await resolveMediaUrl(storageKey, rawUrl)
+                : rawUrl;
+            if (signal.aborted || !findCurrentVideo()) return;
             const frame = await captureCanvasVideoFrame(video, async () => {
-                const stored = storageKey ? await getMediaBlob(storageKey) : null;
+                const stored = storageKey ? await getMediaBlob(storageKey, signal) : null;
                 if (stored) return stored;
                 if (!videoUrl) return null;
                 const response = await fetch(videoUrl, { signal });
                 return response.ok ? response.blob() : null;
-            }, signal);
+            }, signal, videoUrl);
             if (signal.aborted || !findCurrentVideo()) return;
             const image = await uploadImage(frame, { compress: false });
             const current = findCurrentVideo();
@@ -6940,7 +6953,7 @@ function CanvasWorkspacePage() {
     // Phase 2-3: 转换为 React Flow 格式
     const hiddenBatchNodeIds = useMemo(() => new Set(nodes.filter((node) => isHiddenBatchChild(node, nodes, collapsingBatchIds)).map((node) => node.id)), [collapsingBatchIds, nodes, translate.locale]);
     const selectedSourceNodes = useMemo(
-        () => nodes.filter((node) => selectedNodeIds.has(node.id) && (isImageNode(node) || isVideoNode(node)) && !hiddenBatchNodeIds.has(node.id)),
+        () => nodes.filter((node) => selectedNodeIds.has(node.id) && isBatchConnectionSourceNode(node) && !hiddenBatchNodeIds.has(node.id)),
         [hiddenBatchNodeIds, nodes, selectedNodeIds],
     );
     const selectedSourceBounds = useMemo(() => {
@@ -6955,7 +6968,7 @@ function CanvasWorkspacePage() {
         };
     }, [selectedSourceNodes, viewport.k, viewport.x, viewport.y]);
 
-    // 多选图片/视频进入批量连线状态时收起节点提示面板，避免面板挡住选区左右两侧的圆点。
+    // 多选图片/视频/音频进入批量连线状态时收起节点提示面板，避免面板挡住选区左右两侧的圆点。
     useEffect(() => {
         if (selectedSourceNodes.length >= 2) setDialogNodeId(null);
     }, [selectedSourceNodes.length]);
@@ -7120,10 +7133,11 @@ function CanvasWorkspacePage() {
                 if ([...allIds].some((id) => nodesRef.current.some((node) => node.id === id && isAudioNode(node)))) {
                     stopCanvasAudio();
                 }
-                const { finishNodeUpload } = useCanvasUiStore.getState();
+                const { finishNodeUpload, clearPromptDraft } = useCanvasUiStore.getState();
                 allIds.forEach((id) => {
                     audioUploadScope.current.delete(id);
                     finishNodeUpload(id);
+                    clearPromptDraft(id);
                 });
                 setAudioTrimNodeId((current) => (current && allIds.has(current) ? null : current));
                 setVideoTrimNodeId((current) => (current && allIds.has(current) ? null : current));
@@ -7416,7 +7430,8 @@ function CanvasWorkspacePage() {
         const target = event.target;
         if (!(target instanceof Element) || !target.closest("[data-background-label]")) setSelectedBackgroundLabel(null);
         const node = nodesRef.current.find((item) => item.id === nodeId);
-        setDialogNodeId(node && !isBackgroundNode(node) ? nodeId : null);
+        const isMultiSelecting = event.ctrlKey || event.metaKey || event.shiftKey || selectedNodeIdsRef.current.size > 1;
+        setDialogNodeId(node && !isBackgroundNode(node) && !isMultiSelecting ? nodeId : null);
         setContextMenu(null);
         setEdgeDeletePopover(null);
         setPendingConnectionCreate(null);
@@ -7773,7 +7788,9 @@ function CanvasWorkspacePage() {
                         style={{
                             left: floatingPanelStyle.left,
                             top: floatingPanelStyle.top,
-                            transform: floatingPanelStyle.bottomLimit ? `translateY(min(0px, calc(${floatingPanelStyle.bottomLimit - floatingPanelStyle.top}px - 100%)))` : undefined,
+                            transform: floatingPanelStyle.bottomLimit
+                                ? `translateY(max(${PROMPT_PANEL_GAP - floatingPanelStyle.top}px, min(0px, calc(${floatingPanelStyle.bottomLimit - floatingPanelStyle.top}px - 100%))))`
+                                : undefined,
                             width: PROMPT_PANEL_WIDTH,
                         }}
                     >

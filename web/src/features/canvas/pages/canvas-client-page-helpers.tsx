@@ -325,7 +325,12 @@ function ConnectionCreateSettingGraphOption({
     const [error, setError] = useState<string | null>(null);
     const availableSources = sourceNodes?.length ? sourceNodes : sourceNode ? [sourceNode] : [];
     const available = availableSources.length > 0 && availableSources.every((node) => isTextNode(node) || isImageNode(node));
-    const disabledReason = sourceNode ? settingGraphDisabledReason(sourceNode) : translate("canvas.referenceSheetsSupportTextAndImageNodes");
+    const unsupportedSource = availableSources.find((node) => !isTextNode(node) && !isImageNode(node)) ?? sourceNode;
+    const disabledReason = availableSources.length > 1
+        ? translate("canvas.referenceSheetsSupportTextAndImageNodes")
+        : unsupportedSource
+            ? settingGraphDisabledReason(unsupportedSource)
+            : translate("canvas.referenceSheetsSupportTextAndImageNodes");
     const menuButtonRef = useRef<HTMLButtonElement>(null);
     const skillButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
     const [highlightedIndex, setHighlightedIndex] = useState(0);

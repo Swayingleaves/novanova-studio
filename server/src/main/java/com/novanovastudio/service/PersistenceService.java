@@ -724,6 +724,41 @@ public class PersistenceService {
     }
 
     /**
+     * 以流式方式下载当前用户的已登记媒体。
+     * <p>
+     * 服务端校验媒体归属后按分块转发本地文件或上游响应流，不将完整文件加载到 JVM 堆内存，
+     * 避免大视频下载受 100MB 内存上限限制。
+     *
+     * @param storageKey String 当前用户的媒体存储键
+     * @return Mono<StreamedMedia> 流式下载媒体内容
+     */
+    public Mono<PersistenceDtos.StreamedMedia> streamMedia(String storageKey) {
+        String normalizedStorageKey = firstNonEmpty(storageKey);
+        if (!StringUtils.hasText(normalizedStorageKey)) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, SystemMessage.of("business.mediaStorageKeyIsRequired")));
+        }
+        return currentUserProvider.currentUserId().flatMap(userId -> repository.getMedia(userId, normalizedStorageKey).flatMap(sharedCopyMediaAccessService::resolve)
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.mediaNotFound"))))
+                .flatMap(record -> {
+                    String defaultMimeType = firstNonEmpty(record.getMimeType(), "application/octet-stream");
+                    log.info("开始流式下载媒体: userId={}, storageKey={}", userId, normalizedStorageKey);
+                    return readableUrl(record, MediaAccessService.Purpose.DOWNLOAD)
+                            .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.mediaHasNoDownloadURL"))))
+                            .flatMap(sourceUrl -> aiHttpClient.openRemoteMediaStream(sourceUrl, defaultMimeType)
+                                    .map(stream -> {
+                                        String mimeType = firstNonEmpty(stream.mimeType(), defaultMimeType);
+                                        return new PersistenceDtos.StreamedMedia(
+                                                stream.content(),
+                                                mimeType,
+                                                "generated-" + normalizeMediaKind(record.getKind()) + mediaFileExtension(mimeType),
+                                                stream.contentLength(),
+                                                stream.closeIfUnconsumed());
+                                    }));
+                }))
+                .doOnDiscard(PersistenceDtos.StreamedMedia.class, media -> media.closeIfUnconsumed().run());
+    }
+
+    /**
      * 验证当前用户的成片归属并返回流式下载内容。
      * @param storageKey 成片媒体键
      * @return 媒体数据流

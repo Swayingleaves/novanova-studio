@@ -20,6 +20,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
@@ -36,6 +37,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -1155,6 +1157,102 @@ public class AiHttpClient {
     }
 
     /**
+     * 远程或本地媒体的流式下载结果。
+     *
+     * @param content Flux<DataBuffer> 媒体数据流
+     * @param mimeType String 媒体MIME类型
+     * @param contentLength Long 媒体字节数，未知时为空
+     * @param closeIfUnconsumed Runnable 数据流在被订阅前取消或丢弃时的兜底关闭回调
+     */
+    public record RemoteMediaStream(Flux<DataBuffer> content, String mimeType, Long contentLength,
+                                    Runnable closeIfUnconsumed) {
+
+        /** 兼容无需自定义释放回调的构造调用。 */
+        public RemoteMediaStream(Flux<DataBuffer> content, String mimeType, Long contentLength) {
+            this(content, mimeType, contentLength, () -> {});
+        }
+    }
+
+    /**
+     * 打开本地或远程媒体的流式下载句柄。
+     * <p>
+     * 在返回响应头前完成地址校验、本地文件打开或上游 HTTP 握手，避免上游异常在 200 响应头提交后才暴露；
+     * 实际内容按 64KB 分块流式转发，不将完整文件加载到 JVM 堆内存，因此不受 100MB 内存上限约束。
+     *
+     * @param url String 本地签名或远程媒体地址
+     * @param defaultMimeType String 默认MIME类型
+     * @return Mono<RemoteMediaStream> 流式媒体响应
+     */
+    public Mono<RemoteMediaStream> openRemoteMediaStream(String url, String defaultMimeType) {
+        return callBlocking(() -> {
+            Optional<LocalFileObjectStorageProviderAdapter.LocalReadableMedia> localMedia = resolveLocalMedia(url);
+            if (localMedia.isPresent()) {
+                Path file = localMedia.get().file();
+                long size = Files.size(file);
+                String mimeType = TextUtils.firstNonEmpty(localMedia.get().mimeType(), defaultMimeType);
+                InputStream inputStream = Files.newInputStream(file);
+                return wrapInputStream(inputStream, mimeType, size);
+            }
+            URI uri = validateRemoteMediaUri(url);
+            HttpResponse<InputStream> response = sendMediaGetRequest(uri, Duration.ofMinutes(15), 0L, null);
+            try {
+                int status = response.statusCode();
+                if (status < 200 || status >= 300) {
+                    closeQuietly(response.body());
+                    throw AiErrorSupport.providerException(status, "", "download");
+                }
+                String mimeType = TextUtils.firstNonEmpty(response.headers().firstValue("Content-Type").orElse(defaultMimeType), defaultMimeType);
+                Long contentLength = parseContentLength(response.headers());
+                return wrapInputStream(response.body(), mimeType, contentLength);
+            } catch (Throwable error) {
+                closeQuietly(response.body());
+                throw error;
+            }
+        }).doOnDiscard(RemoteMediaStream.class, stream -> stream.closeIfUnconsumed().run());
+    }
+
+    /**
+     * 将已打开的输入流包装为带一次性未订阅释放保护的流式响应。
+     *
+     * @param inputStream InputStream 已打开的媒体输入流
+     * @param mimeType String 媒体MIME类型
+     * @param contentLength Long 媒体字节数，未知时为空
+     * @return RemoteMediaStream 带兜底释放回调的流式结果
+     */
+    private static RemoteMediaStream wrapInputStream(InputStream inputStream, String mimeType, Long contentLength) {
+        AtomicBoolean consumed = new AtomicBoolean(false);
+        Flux<DataBuffer> flux = Flux.defer(() -> {
+            consumed.set(true);
+            return toDataBufferFlux(inputStream);
+        });
+        Runnable closeIfUnconsumed = () -> {
+            if (consumed.compareAndSet(false, true)) {
+                closeQuietly(inputStream);
+            }
+        };
+        return new RemoteMediaStream(flux, mimeType, contentLength, closeIfUnconsumed);
+    }
+
+    /**
+     * 安全解析响应头中的 Content-Length，非法数值或缺失时返回 null，避免异常导致已打开流泄漏。
+     *
+     * @param headers HttpHeaders HTTP 响应头
+     * @return Long 非负字节数，缺失或非法时为 null
+     */
+    private static Long parseContentLength(HttpHeaders headers) {
+        Optional<String> raw = headers.firstValue("Content-Length");
+        if (raw.isEmpty()) {
+            return null;
+        }
+        try {
+            long value = Long.parseLong(raw.get().trim());
+            return value >= 0 ? value : null;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    /**
      * 经远程媒体地址校验后，以数据流方式转发媒体。
      * @param url 媒体下载地址
      * @return 媒体数据流
@@ -1185,9 +1283,34 @@ public class AiHttpClient {
                 throw new BusinessException(ErrorCode.BUSINESS_ERROR, "导出视频下载失败");
             }
         }, stream -> DataBufferUtils.readInputStream(() -> stream, new DefaultDataBufferFactory(), 65536),
-                stream -> {
-                    try { stream.close(); } catch (Exception ignored) { /* 连接释放失败由HTTP客户端处理。 */ }
-                });
+                AiHttpClient::closeQuietly);
+    }
+
+    /**
+     * 将已打开的输入流包装为按 64KB 分块的响应式数据流，并在终止或取消时自动关闭底层流。
+     *
+     * @param inputStream InputStream 已打开的媒体输入流
+     * @return Flux<DataBuffer> 响应式数据流
+     */
+    private static Flux<DataBuffer> toDataBufferFlux(InputStream inputStream) {
+        return Flux.using(
+                () -> inputStream,
+                stream -> DataBufferUtils.readInputStream(() -> stream, DefaultDataBufferFactory.sharedInstance, 65536),
+                AiHttpClient::closeQuietly
+        ).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    /**
+     * 静默关闭输入流，释放底层文件句柄或 HTTP 连接。
+     *
+     * @param stream InputStream 待关闭的输入流
+     */
+    private static void closeQuietly(InputStream stream) {
+        try {
+            stream.close();
+        } catch (Exception ignored) {
+            // 连接释放失败由HTTP客户端或操作系统回收处理。
+        }
     }
 
     private Optional<LocalFileObjectStorageProviderAdapter.LocalReadableMedia> resolveLocalMedia(String url) {

@@ -440,6 +440,70 @@ class AiHttpClientTest {
         Assertions.assertTrue(exception.getMessage().contains("不支持HTTP方法"));
     }
 
+    /** 验证流式读取远程媒体返回正确的元数据与完整字节，且上游非 2xx 立即抛出异常。 */
+    @Test
+    void shouldStreamRemoteMediaAndRejectNonSuccessStatus() throws IOException {
+        byte[] payload = "streamed-video-payload".getBytes(StandardCharsets.UTF_8);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/ok.mp4", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "video/mp4");
+            exchange.sendResponseHeaders(200, payload.length);
+            exchange.getResponseBody().write(payload);
+            exchange.close();
+        });
+        server.createContext("/missing.mp4", exchange -> {
+            exchange.sendResponseHeaders(404, 0);
+            exchange.close();
+        });
+        server.createContext("/chunked.mp4", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "video/mp4");
+            exchange.sendResponseHeaders(200, 0);
+            exchange.getResponseBody().write(payload);
+            exchange.close();
+        });
+        server.createContext("/bad-length.mp4", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "video/mp4");
+            exchange.getResponseHeaders().set("Content-Length", "not-a-number");
+            exchange.sendResponseHeaders(200, 0);
+            exchange.getResponseBody().write(payload);
+            exchange.close();
+        });
+        server.start();
+        try {
+            AiHttpClient client = new AiHttpClient();
+            AiHttpClient.RemoteMediaStream stream = client.openRemoteMediaStream(baseUrl(server) + "/ok.mp4", "application/octet-stream").block();
+            Assertions.assertNotNull(stream);
+            Assertions.assertEquals("video/mp4", stream.mimeType());
+            Assertions.assertEquals((long) payload.length, stream.contentLength());
+            byte[] received = org.springframework.core.io.buffer.DataBufferUtils.join(stream.content())
+                    .map(buffer -> {
+                        byte[] bytes = new byte[buffer.readableByteCount()];
+                        buffer.read(bytes);
+                        org.springframework.core.io.buffer.DataBufferUtils.release(buffer);
+                        return bytes;
+                    })
+                    .block();
+            Assertions.assertArrayEquals(payload, received);
+
+            AiHttpClient.RemoteMediaStream chunked = client.openRemoteMediaStream(baseUrl(server) + "/chunked.mp4", "application/octet-stream").block();
+            Assertions.assertNotNull(chunked);
+            Assertions.assertNull(chunked.contentLength());
+            Assertions.assertDoesNotThrow(() -> {
+                chunked.closeIfUnconsumed().run();
+                chunked.closeIfUnconsumed().run();
+            });
+
+            // JDK HttpClient 在解析响应阶段即拒绝非数字 Content-Length，确认异常能正常传播而不挂起。
+            Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> client.openRemoteMediaStream(baseUrl(server) + "/bad-length.mp4", "application/octet-stream").block());
+
+            Assertions.assertThrows(RuntimeException.class,
+                    () -> client.openRemoteMediaStream(baseUrl(server) + "/missing.mp4", "video/mp4").block());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     /**
      * 创建返回固定JSON的本地HTTP测试服务。
      *
