@@ -424,6 +424,25 @@ function CanvasWorkspacePage() {
             return next;
         });
     }, []);
+    const [alignmentGuidesEnabled, setAlignmentGuidesEnabled] = useState(() => {
+        if (typeof window === "undefined") return true;
+        try {
+            return window.localStorage.getItem("novanova:canvas:alignment_guides_enabled") !== "0";
+        } catch {
+            return true;
+        }
+    });
+    const toggleAlignmentGuides = useCallback(() => {
+        setAlignmentGuidesEnabled((current) => {
+            const next = !current;
+            try {
+                window.localStorage.setItem("novanova:canvas:alignment_guides_enabled", next ? "1" : "0");
+            } catch {
+                // 忽略本地存储异常
+            }
+            return next;
+        });
+    }, []);
     const [showImageInfo, setShowImageInfo] = useState(false);
     const [canvasDefaultModels, setCanvasDefaultModels] = useState<CanvasDefaultModels>({});
     const [canvasModelSettingsOpen, setCanvasModelSettingsOpen] = useState(false);
@@ -7655,6 +7674,7 @@ function CanvasWorkspacePage() {
                         ref={flowHandleRef}
                         defaultViewport={defaultReactFlowViewport}
                         backgroundMode={backgroundMode}
+                        alignmentGuidesEnabled={alignmentGuidesEnabled}
                         onMoveStart={handleMoveStart}
                         onViewportMove={handleViewportMove}
                         onViewportCommit={handleViewportCommit}
@@ -7911,6 +7931,8 @@ function CanvasWorkspacePage() {
                     }}
                     edgeFlowEnabled={edgeFlowEnabled}
                     onToggleEdgeFlow={toggleEdgeFlow}
+                    alignmentGuidesEnabled={alignmentGuidesEnabled}
+                    onToggleAlignmentGuides={toggleAlignmentGuides}
                     onOpenSettings={() => setCanvasModelSettingsOpen(true)}
                     selectedBackground={
                         selectedNodeIds.size === 1

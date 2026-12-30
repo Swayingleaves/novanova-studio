@@ -327,6 +327,27 @@ test("框选只返回与矩形相交的节点标识", () => {
     assert.deepEqual(selectCanvasNodesInRectangle([first, second], { left: 0, top: 0, right: 200, bottom: 200 }), ["text-1"]);
 });
 
+test("框选背景板时必须完整包裹背景板，内部框选仅选中子节点", () => {
+    const board = createBackgroundNode({ id: "board-1", position: { x: 0, y: 0 }, memberNodeIds: ["n1", "n2"] });
+    const rawFirst = createImageNode({ id: "n1", position: { x: 60, y: 60 } });
+    const rawSecond = createImageNode({ id: "n2", position: { x: 240, y: 60 } });
+    const first = { ...rawFirst, frame: { ...rawFirst.frame, width: 120, height: 120 } };
+    const second = { ...rawSecond, frame: { ...rawSecond.frame, width: 120, height: 120 } };
+    const nodes = [board, first, second];
+
+    // 背景板内部框选多个子节点：不选中背景板
+    assert.deepEqual(selectCanvasNodesInRectangle(nodes, { left: 50, top: 50, right: 380, bottom: 200 }), ["n1", "n2"]);
+
+    // 跨过背景板边线但未完整包裹：仍不选中背景板
+    assert.deepEqual(selectCanvasNodesInRectangle(nodes, { left: -20, top: 50, right: 380, bottom: 200 }), ["n1", "n2"]);
+
+    // 完整包裹整个背景板：背景板与其内部节点一并选中
+    assert.deepEqual(
+        selectCanvasNodesInRectangle(nodes, { left: -10, top: -10, right: board.frame.width + 10, bottom: board.frame.height + 10 }),
+        ["board-1", "n1", "n2"],
+    );
+});
+
 test("连接拖放优先命中节点内部", () => {
     const source = createTextNode({ id: "text-1", position: { x: 0, y: 0 } });
     const target = createImageNode({ id: "image-1", position: { x: 400, y: 0 } });

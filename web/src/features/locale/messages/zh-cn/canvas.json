@@ -1015,5 +1015,7 @@
     "overwriteCanvas": "覆盖保存",
     "canvasReloadedLatest": "已加载最新画布内容",
     "canvasOverwritten": "已用当前内容覆盖保存",
-    "canvasConflictActionFailed": "处理画布冲突失败，请稍后重试"
+    "canvasConflictActionFailed": "处理画布冲突失败，请稍后重试",
+    "enableAlignmentGuides": "开启对齐参考线（拖拽时按住 Alt 临时关闭）",
+    "disableAlignmentGuides": "关闭对齐参考线（拖拽时按住 Alt 临时关闭）"
 }

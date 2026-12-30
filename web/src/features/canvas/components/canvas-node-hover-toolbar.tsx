@@ -4,7 +4,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { App, Dropdown, Modal, Segmented, Tooltip } from "antd";
+import { App, Dropdown, Modal, Segmented } from "antd";
 import { ChevronDown, ChevronRight, Ellipsis, Eye, Maximize2, SkipBack, SkipForward, Box, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Mountain, Orbit, ScanLine, Paintbrush, Plus, RefreshCw, Scissors, Smile, Sparkles, Trash2, Upload, Video } from "lucide-react";
 
 import { canvasAssetCardLabelKey } from "@/features/assets/lib/asset-library";
@@ -775,37 +775,33 @@ function ToolbarActionButton({ title, label, icon, onClick, showLabel, active = 
     const theme = useCanvasTheme();
     const hasText = showLabel && Boolean(label);
     return (
-        <Tooltip title={title} placement="top" mouseEnterDelay={0.2} color="#ffffff" styles={{ root: { color: "#242529", boxShadow: "0 8px 24px rgba(15,23,42,.16)", fontSize: 13, fontWeight: 500 } }}>
-            <span className="inline-flex shrink-0">
-                <button
-                    type="button"
-                    disabled={disabled || Boolean(loadingLabel)}
-                    aria-busy={loadingLabel ? true : undefined}
-                    className={`relative flex h-12 min-w-[78px] shrink-0 items-center justify-center whitespace-nowrap ${loadingLabel ? "cursor-wait" : "disabled:cursor-not-allowed disabled:opacity-40"} ${danger ? "text-[#ef4444]" : ""}`}
-                    onClick={onClick}
-                    aria-label={title}
-                >
-                    <span
-                        className={`flex h-9 items-center rounded-lg transition ${hasText ? "gap-1.5 px-1.5" : "justify-center px-2"}`}
-                        style={active ? { background: theme.toolbar.activeBg, color: theme.toolbar.activeText } : undefined}
-                        onMouseEnter={(event) => {
-                            if (!active && !disabled && !loadingLabel) event.currentTarget.style.background = theme.toolbar.itemHover;
-                        }}
-                        onMouseLeave={(event) => {
-                            if (!active) event.currentTarget.style.background = "";
-                        }}
-                    >
-                        {loadingLabel ? <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" /> : icon}
-                        {hasText ? (
-                            <span className="relative truncate">
-                                <span className={loadingLabel ? "invisible" : undefined}>{label}</span>
-                                {loadingLabel ? <span className="absolute inset-0 text-center">{loadingLabel}</span> : null}
-                            </span>
-                        ) : null}
+        <button
+            type="button"
+            disabled={disabled || Boolean(loadingLabel)}
+            aria-busy={loadingLabel ? true : undefined}
+            className={`relative flex h-12 min-w-[78px] shrink-0 items-center justify-center whitespace-nowrap ${loadingLabel ? "cursor-wait" : "disabled:cursor-not-allowed disabled:opacity-40"} ${danger ? "text-[#ef4444]" : ""}`}
+            onClick={onClick}
+            aria-label={title}
+        >
+            <span
+                className={`flex h-9 items-center rounded-lg transition ${hasText ? "gap-1.5 px-1.5" : "justify-center px-2"}`}
+                style={active ? { background: theme.toolbar.activeBg, color: theme.toolbar.activeText } : undefined}
+                onMouseEnter={(event) => {
+                    if (!active && !disabled && !loadingLabel) event.currentTarget.style.background = theme.toolbar.itemHover;
+                }}
+                onMouseLeave={(event) => {
+                    if (!active) event.currentTarget.style.background = "";
+                }}
+            >
+                {loadingLabel ? <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" /> : icon}
+                {hasText ? (
+                    <span className="relative truncate">
+                        <span className={loadingLabel ? "invisible" : undefined}>{label}</span>
+                        {loadingLabel ? <span className="absolute inset-0 text-center">{loadingLabel}</span> : null}
                     </span>
-                </button>
+                ) : null}
             </span>
-        </Tooltip>
+        </button>
     );
 }
 

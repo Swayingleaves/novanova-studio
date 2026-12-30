@@ -17,6 +17,7 @@ import {
   Position,
   useReactFlow,
   useNodesInitialized,
+  useStoreApi,
   type Viewport,
   type Node,
   type Edge,
@@ -35,7 +36,11 @@ import { Eye, EyeOff } from "lucide-react";
 
 import type { CanvasBackgroundMode } from "@/shared/lib/canvas-theme";
 import { CANVAS_CONNECTION_HANDLE_OFFSET, CANVAS_CONNECTION_RAIL_SIZE } from "../constants";
+import { isBackgroundNode } from "../domain/canvas-node";
+import { isFrameEnclosedByRectangle } from "../domain/canvas-page-node";
+import type { CanvasNode } from "../types";
 import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
+import { CanvasAlignmentGuides } from "./canvas-alignment-guides";
 import { getCanvasControlStyleVars } from "./canvas-flow-theme";
 import { useCanvasTheme } from "./canvas-theme-provider";
 
@@ -48,6 +53,7 @@ export type CanvasFlowHandle = {
 type CanvasFlowProps = {
   defaultViewport?: Viewport;
   backgroundMode?: CanvasBackgroundMode;
+  alignmentGuidesEnabled?: boolean;
   onViewportMove?: (viewport: Viewport) => void;
   onViewportCommit?: (viewport: Viewport) => void;
   onMoveStart?: () => void;
@@ -218,6 +224,7 @@ function saveCanvasMiniMapVisible(visible: boolean) {
 export const CanvasFlow = memo(forwardRef<CanvasFlowHandle, CanvasFlowProps>(function CanvasFlow({
   defaultViewport = { x: 0, y: 0, zoom: 1 },
   backgroundMode = "dots",
+  alignmentGuidesEnabled = true,
   onViewportMove,
   onViewportCommit,
   onMoveStart,
@@ -268,6 +275,22 @@ export const CanvasFlow = memo(forwardRef<CanvasFlowHandle, CanvasFlowProps>(fun
   const [nodesReadyForSelection, setNodesReadyForSelection] = useState(false);
   const rectangleSelectionInProgressRef = useRef(false);
   const pendingSelectionRef = useRef<{ nodeIds: string[]; edgeIds: string[] } | null>(null);
+  const clearAlignmentGuidesRef = useRef<(() => void) | null>(null);
+  const resolveNodePositionRef = useRef<((nodeId: string) => { x: number; y: number } | undefined) | null>(null);
+
+  const syncDraggedNode = useCallback((node: Node): Node => {
+    const snapped = resolveNodePositionRef.current?.(node.id);
+    if (!snapped || (snapped.x === node.position.x && snapped.y === node.position.y)) return node;
+    return { ...node, position: snapped };
+  }, []);
+
+  const syncDraggedNodes = useCallback(
+    (node: Node, draggedNodes: Node[]): [Node, Node[]] => [
+      syncDraggedNode(node),
+      draggedNodes.map(syncDraggedNode),
+    ],
+    [syncDraggedNode],
+  );
 
   const syncLod = useCallback((zoom: number) => {
     const isFar = zoom < FAR_LOD_ZOOM_THRESHOLD;
@@ -346,6 +369,7 @@ export const CanvasFlow = memo(forwardRef<CanvasFlowHandle, CanvasFlowProps>(fun
   }, [onSelectionDragStart, setInteracting]);
 
   const handleSelectionDragStop = useCallback(() => {
+    clearAlignmentGuidesRef.current?.();
     setInteracting("selectionDrag", false);
     onSelectionDragStop?.();
   }, [onSelectionDragStop, setInteracting]);
@@ -444,12 +468,25 @@ export const CanvasFlow = memo(forwardRef<CanvasFlowHandle, CanvasFlowProps>(fun
     [onNodeDragStart, setInteracting],
   );
 
-  const handleNodeDragStop = useCallback<OnNodeDrag>(
-    (event, node, nodes) => {
-      setInteracting("nodeDrag", false);
-      onNodeDragStop?.(event, node, nodes);
+  const handleNodeDrag = useCallback<OnNodeDrag>(
+    (event, node, draggedNodes) => {
+      if (!onNodeDrag) return;
+      // XYDrag 回调携带的是吸附前的原始 dragItem 坐标，需从 nodeLookup 读取经 middleware 吸附后的最新坐标。
+      const [syncedNode, syncedNodes] = syncDraggedNodes(node, draggedNodes);
+      onNodeDrag(event, syncedNode, syncedNodes);
     },
-    [onNodeDragStop, setInteracting],
+    [onNodeDrag, syncDraggedNodes],
+  );
+
+  const handleNodeDragStop = useCallback<OnNodeDrag>(
+    (event, node, draggedNodes) => {
+      clearAlignmentGuidesRef.current?.();
+      setInteracting("nodeDrag", false);
+      if (!onNodeDragStop) return;
+      const [syncedNode, syncedNodes] = syncDraggedNodes(node, draggedNodes);
+      onNodeDragStop(event, syncedNode, syncedNodes);
+    },
+    [onNodeDragStop, setInteracting, syncDraggedNodes],
   );
 
   useEffect(() => {
@@ -509,7 +546,7 @@ export const CanvasFlow = memo(forwardRef<CanvasFlowHandle, CanvasFlowProps>(fun
         onPaneContextMenu={handlePaneContextMenu}
         onNodeDragStart={handleNodeDragStart}
         onNodeDragStop={handleNodeDragStop}
-        onNodeDrag={onNodeDrag}
+        onNodeDrag={handleNodeDrag}
         nodeTypes={nodeTypes}
         edgeTypes={canvasEdgeTypes}
         fitView={false}
@@ -531,10 +568,12 @@ export const CanvasFlow = memo(forwardRef<CanvasFlowHandle, CanvasFlowProps>(fun
           edges={edges}
           onNodesInitializedChange={handleNodesInitializedChange}
           onLodSync={syncLod}
+          resolveNodePositionRef={resolveNodePositionRef}
         />
         {backgroundMode !== "blank" ? (
           <Background variant={BackgroundVariant.Dots} color={theme.canvas.dot} gap={24} size={1.5} />
         ) : null}
+        <CanvasAlignmentGuides enabled={alignmentGuidesEnabled} clearRef={clearAlignmentGuidesRef} />
         {showMiniMap ? (
           <MiniMap
             style={miniMapStyle}
@@ -583,16 +622,88 @@ function CanvasFlowGraphSync({
   edges,
   onNodesInitializedChange,
   onLodSync,
+  resolveNodePositionRef,
 }: {
   handleRef: Ref<CanvasFlowHandle>;
   nodes: Node<any>[];
   edges: Edge[];
   onNodesInitializedChange: (nodesInitialized: boolean) => void;
   onLodSync: (zoom: number) => void;
+  resolveNodePositionRef: React.MutableRefObject<((nodeId: string) => { x: number; y: number } | undefined) | null>;
 }) {
+  const store = useStoreApi();
   const { getNodes, getEdges, setNodes, setEdges, setViewport } = useReactFlow();
   const nodesInitialized = useNodesInitialized();
   const linkedMovingNodeIdsRef = useRef<ReadonlySet<string>>(new Set());
+
+  useEffect(() => {
+    const resolver = (nodeId: string) => store.getState().nodeLookup.get(nodeId)?.position;
+    resolveNodePositionRef.current = resolver;
+    return () => {
+      if (resolveNodePositionRef.current === resolver) resolveNodePositionRef.current = null;
+    };
+  }, [resolveNodePositionRef, store]);
+
+  useEffect(() => {
+    let filteringSelection = false;
+    return store.subscribe((state) => {
+      if (filteringSelection) return;
+      if (state.userSelectionActive && state.userSelectionRect) {
+        const [translateX, translateY, zoom] = state.transform;
+        const safeZoom = Math.max(zoom, 0.05);
+        const selectionRect = {
+          left: (state.userSelectionRect.x - translateX) / safeZoom,
+          top: (state.userSelectionRect.y - translateY) / safeZoom,
+          right: (state.userSelectionRect.x + state.userSelectionRect.width - translateX) / safeZoom,
+          bottom: (state.userSelectionRect.y + state.userSelectionRect.height - translateY) / safeZoom,
+        };
+        const selectionChanges: Array<{ id: string; type: "select"; selected: boolean }> = [];
+        for (const node of state.nodes) {
+          const nodeData = node.data as CanvasNode | undefined;
+          if (!nodeData || !isBackgroundNode(nodeData)) continue;
+          if (node.hidden || (node.selectable ?? state.elementsSelectable) === false) continue;
+          const internalNode = state.nodeLookup.get(node.id);
+          const position = internalNode?.internals.positionAbsolute ?? node.position;
+          const width =
+            readPositiveDimension(internalNode?.measured?.width)
+            ?? readPositiveDimension(internalNode?.style?.width)
+            ?? readPositiveDimension(node.style?.width)
+            ?? readPositiveDimension(nodeData.frame?.width);
+          const height =
+            readPositiveDimension(internalNode?.measured?.height)
+            ?? readPositiveDimension(internalNode?.style?.height)
+            ?? readPositiveDimension(node.style?.height)
+            ?? readPositiveDimension(nodeData.frame?.height);
+          if (width === null || height === null) continue;
+          // 双向同步背景板选中态：未完整包裹时取消选中，从外部拉框扩大至完整包裹时补发选中。
+          const shouldBeSelected = isFrameEnclosedByRectangle(
+            { x: position.x, y: position.y, width, height },
+            selectionRect,
+          );
+          if (Boolean(node.selected) !== shouldBeSelected) {
+            selectionChanges.push({ id: node.id, type: "select", selected: shouldBeSelected });
+          }
+        }
+        if (selectionChanges.length > 0) {
+          filteringSelection = true;
+          try {
+            state.triggerNodeChanges(selectionChanges);
+          } finally {
+            filteringSelection = false;
+          }
+        }
+        return;
+      }
+      if (!state.userSelectionActive && state.nodesSelectionActive && !state.nodes.some((node) => node.selected)) {
+        filteringSelection = true;
+        try {
+          store.setState({ nodesSelectionActive: false });
+        } finally {
+          filteringSelection = false;
+        }
+      }
+    });
+  }, [store]);
 
   useImperativeHandle(
     handleRef,
@@ -682,4 +793,8 @@ function CanvasFlowGraphSync({
   }, [edges, getEdges, setEdges]);
 
   return null;
+}
+
+function readPositiveDimension(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
 }
