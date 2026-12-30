@@ -6,6 +6,7 @@ import { create } from "zustand";
 import { authenticationPath } from "@/features/auth/lib/authentication-path";
 import { clearSessionDismissedAnnouncements } from "@/features/notification/lib/announcement-popup-policy";
 import { parseSpacePath } from "@/features/team/space-path";
+import { synthesisMediaCache } from "@/shared/lib/media-blob-cache";
 
 const USER_SESSION_KEY = "novanova:user_session:v1";
 
@@ -86,6 +87,9 @@ export const useUserStore = create<UserStore>()((set, get) => ({
         if (get().hydrated) return;
         const session = readStoredSession();
         if (!session || isExpired(session.expiresAt)) {
+            if (session && isExpired(session.expiresAt)) {
+                void synthesisMediaCache.clear();
+            }
             removeStoredSession();
             set({ hydrated: true, token: "", expiresAt: "", user: null });
             return;
@@ -93,8 +97,12 @@ export const useUserStore = create<UserStore>()((set, get) => ({
         set({ hydrated: true, ...session });
     },
     setSession: (session, authenticationRedirect = "") => {
+        const prevUserId = get().user?.id;
         clearSessionDismissedAnnouncements();
         const nextSession = { token: session.token, expiresAt: session.expiresAt, user: normalizeUser(session.user) };
+        if (prevUserId && prevUserId !== nextSession.user.id) {
+            void synthesisMediaCache.clear();
+        }
         writeStoredSession(nextSession);
         set({ ...nextSession, authenticationRedirect });
     },
@@ -134,6 +142,7 @@ export const useUserStore = create<UserStore>()((set, get) => ({
     },
     clearSession: () => {
         clearSessionDismissedAnnouncements();
+        void synthesisMediaCache.clear();
         removeStoredSession();
         set({ token: "", expiresAt: "", user: null, hydrated: true, showAuthModal: false, pendingRedirect: "", authenticationRedirect: "" });
     },

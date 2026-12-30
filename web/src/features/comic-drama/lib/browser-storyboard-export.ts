@@ -16,6 +16,12 @@ import { saveComicDramaExportVideo } from "@/services/api/comic-drama";
 import { downloadServerMedia, uploadServerMedia } from "@/services/api/server-media";
 import type { VideoCompositionTask } from "@/services/api/video-composition";
 import {
+    createSynthesisAbortError,
+    isAbortError,
+    runWithConcurrency,
+    synthesisMediaCache,
+} from "@/shared/lib/media-blob-cache";
+import {
     resolveExportCanvasSize,
     type EpisodeExportResolution,
     type EpisodeSynthesisSnapshot,
@@ -40,6 +46,38 @@ export type SynthesizedEpisodeVideo = {
 };
 
 const TARGET_FPS = 30;
+const DOWNLOAD_CONCURRENCY = 3;
+
+function formatMediaLoadMessage(label: "镜头视频" | "配音轨", done: number, total: number, hits: number): string {
+    if (done >= total && hits >= total && total > 0) {
+        return `已从本地缓存加载全部${label}（${total}/${total}）`;
+    }
+    if (hits > 0) {
+        return `正在加载${label}（${done}/${total}，已命中缓存 ${hits}）…`;
+    }
+    return `正在下载${label}（${done}/${total}）…`;
+}
+
+function resolveShotCacheKey(shot: SynthesisSnapshotShot): string {
+    if (shot.storageKey) return `storage:${shot.storageKey}`;
+    if (shot.url) return `url:${shot.url}`;
+    return `id:${shot.id}`;
+}
+
+function linkAbortSignal(outerSignal?: AbortSignal): { controller: AbortController; unlink: () => void } {
+    const controller = new AbortController();
+    if (!outerSignal) return { controller, unlink: () => undefined };
+    const onAbort = () => controller.abort();
+    if (outerSignal.aborted) {
+        controller.abort();
+    } else {
+        outerSignal.addEventListener("abort", onAbort, { once: true });
+    }
+    return {
+        controller,
+        unlink: () => outerSignal.removeEventListener("abort", onAbort),
+    };
+}
 
 function resolveCanvasFontFamily(fontKey?: string): string {
     if (!fontKey) return "sans-serif";
@@ -95,19 +133,30 @@ function drawTextOverlays(
     }
 }
 
-async function fetchShotVideoBlob(shot: SynthesisSnapshotShot, signal?: AbortSignal): Promise<Blob | null> {
+async function fetchShotVideoBlob(
+    shot: SynthesisSnapshotShot,
+    signal?: AbortSignal,
+): Promise<{ blob: Blob | null; fromCache: boolean }> {
     if (shot.storageKey) {
-        const blob = await downloadServerMedia(shot.storageKey);
-        if (blob && blob.size > 0) return blob;
+        const result = await synthesisMediaCache.getOrLoad(
+            shot.storageKey,
+            (innerSignal) => downloadServerMedia(shot.storageKey!, innerSignal),
+            signal,
+        );
+        if (result.blob && result.blob.size > 0) {
+            return { blob: result.blob, fromCache: result.fromCache };
+        }
     }
+    // 仅有外部 URL 或 storageKey 404 时降级直连拉取，不写入按 storageKey 索引的持久化缓存。
     if (shot.url) {
         const response = await fetch(shot.url, { signal });
         if (response.ok) {
             const blob = await response.blob();
-            if (blob.size > 0) return blob;
+            if (signal?.aborted) throw createSynthesisAbortError();
+            if (blob.size > 0) return { blob, fromCache: false };
         }
     }
-    return null;
+    return { blob: null, fromCache: false };
 }
 
 async function ensureStoryboardFontsLoaded(texts: SynthesisSnapshotText[]): Promise<void> {
@@ -146,7 +195,7 @@ export async function synthesizeEpisodeVideoInBrowser(
     }
 
     const assertNotAborted = () => {
-        if (signal?.aborted) throw new DOMException("已取消成片合成", "AbortError");
+        if (signal?.aborted) throw createSynthesisAbortError();
     };
 
     await ensureStoryboardFontsLoaded(snapshot.texts || []);
@@ -181,31 +230,76 @@ export async function synthesizeEpisodeVideoInBrowser(
         quality: audioQuality,
     });
 
-    // 1. 下载全部选中镜头视频（按 storageKey 或 URL 去重缓存）并探测真实视频时长。
+    // 1. 并发下载/读取全部唯一镜头视频（按 storageKey 复用两级本地缓存）并探测真实视频时长。
     const shotBlobMap = new Map<string, Blob>();
-    const shotDurationSecMap = new Map<string, number>();
+    const durationByCacheKey = new Map<string, number>();
+    const uniqueShots: Array<{ cacheKey: string; shot: SynthesisSnapshotShot; orderNumber: number }> = [];
+    const seenShotKeys = new Set<string>();
     for (let i = 0; i < selectedShots.length; i += 1) {
-        assertNotAborted();
         const shot = selectedShots[i];
-        const cacheKey = shot.storageKey || shot.url || shot.id;
-        onProgress?.({
-            percent: Math.round(((i + 1) / Math.max(1, selectedShots.length)) * 20),
-            message: `正在下载镜头视频（${i + 1}/${selectedShots.length}）…`,
-        });
-        let blob = shotBlobMap.get(cacheKey) || null;
-        if (!blob) {
-            blob = await fetchShotVideoBlob(shot, signal);
-            if (!blob) {
-                throw new Error(`无法下载镜头 #${shot.shotNumber ?? i + 1} 的视频文件，请稍后重试`);
-            }
-            shotBlobMap.set(cacheKey, blob);
-        }
+        const cacheKey = resolveShotCacheKey(shot);
+        if (seenShotKeys.has(cacheKey)) continue;
+        seenShotKeys.add(cacheKey);
+        uniqueShots.push({ cacheKey, shot, orderNumber: shot.shotNumber ?? i + 1 });
+    }
+
+    const totalUniqueShots = uniqueShots.length;
+    let completedShots = 0;
+    let shotCacheHits = 0;
+    let firstShotError: unknown = null;
+    const { controller: shotDownloadController, unlink: unlinkShotSignal } = linkAbortSignal(signal);
+    try {
+        await runWithConcurrency(
+            uniqueShots,
+            DOWNLOAD_CONCURRENCY,
+            async ({ cacheKey, shot, orderNumber }) => {
+                try {
+                    const { blob, fromCache } = await fetchShotVideoBlob(shot, shotDownloadController.signal);
+                    if (shotDownloadController.signal.aborted) {
+                        throw createSynthesisAbortError();
+                    }
+                    if (!blob) {
+                        throw new Error(`无法下载镜头 #${orderNumber} 的视频文件，请稍后重试`);
+                    }
+                    shotBlobMap.set(cacheKey, blob);
+                    if (fromCache) shotCacheHits += 1;
+                    completedShots += 1;
+                    onProgress?.({
+                        percent: Math.round((completedShots / Math.max(1, totalUniqueShots)) * 20),
+                        message: formatMediaLoadMessage("镜头视频", completedShots, totalUniqueShots, shotCacheHits),
+                    });
+                } catch (error) {
+                    // 记录首个非取消异常并立即中止其余在途拉取，防止兄弟请求覆盖真实错误。
+                    if (!firstShotError && !isAbortError(error)) {
+                        firstShotError = error;
+                    }
+                    if (!shotDownloadController.signal.aborted) {
+                        shotDownloadController.abort();
+                    }
+                    throw error;
+                }
+            },
+            shotDownloadController.signal,
+        );
+    } catch (error) {
+        if (signal?.aborted) throw createSynthesisAbortError();
+        if (firstShotError) throw firstShotError;
+        throw error;
+    } finally {
+        unlinkShotSignal();
+    }
+
+    assertNotAborted();
+    for (const { cacheKey, shot } of uniqueShots) {
+        assertNotAborted();
+        const blob = shotBlobMap.get(cacheKey);
+        if (!blob) continue;
         const probeInput = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
         try {
             const videoTrack = await probeInput.getPrimaryVideoTrack();
             const computed = videoTrack ? await videoTrack.computeDuration() : 0;
             const fallbackSec = Math.max(0.2, shot.durationMs / 1000);
-            shotDurationSecMap.set(shot.id, computed && Number.isFinite(computed) && computed > 0.05 ? computed : fallbackSec);
+            durationByCacheKey.set(cacheKey, computed && Number.isFinite(computed) && computed > 0.05 ? computed : fallbackSec);
         } finally {
             probeInput.dispose();
         }
@@ -221,11 +315,12 @@ export async function synthesizeEpisodeVideoInBrowser(
     }> = [];
     let outputCursorMs = 0;
     for (const shot of selectedShots) {
-        const durationSec = shotDurationSecMap.get(shot.id) || Math.max(0.2, shot.durationMs / 1000);
+        const cacheKey = resolveShotCacheKey(shot);
+        const durationSec = durationByCacheKey.get(cacheKey) || Math.max(0.2, shot.durationMs / 1000);
         const frameCount = Math.max(1, Math.round(durationSec * TARGET_FPS));
         mappedShots.push({
             source: shot,
-            cacheKey: shot.storageKey || shot.url || shot.id,
+            cacheKey,
             durationSec,
             outputStartMs: outputCursorMs,
             frameCount,
@@ -234,19 +329,53 @@ export async function synthesizeEpisodeVideoInBrowser(
     }
     const totalFrames = mappedShots.reduce((sum, item) => sum + item.frameCount, 0);
 
-    // 2. 提前在 OfflineAudioContext 中混音全部镜头原声与重叠配音/音乐轨。
+    // 2. 并发读取/下载重叠配音与音乐轨（按 storageKey 复用两级本地缓存），随后在 OfflineAudioContext 中混音。
     const overlappingAudio = (snapshot.audioTracks || []).filter((track) =>
         selectedShots.some((shot) => {
             const audioEnd = track.startMs + (track.trimEndMs - track.trimStartMs);
             return track.startMs < shot.startMs + shot.durationMs && audioEnd > shot.startMs;
         }),
     );
+    const uniqueAudioKeys = Array.from(new Set(overlappingAudio.map((track) => track.storageKey).filter(Boolean)));
     const audioBlobMap = new Map<string, Blob>();
-    for (const track of overlappingAudio) {
-        if (!audioBlobMap.has(track.storageKey)) {
-            assertNotAborted();
-            const blob = await downloadServerMedia(track.storageKey);
-            if (blob && blob.size > 0) audioBlobMap.set(track.storageKey, blob);
+    if (uniqueAudioKeys.length > 0) {
+        let completedAudios = 0;
+        let audioCacheHits = 0;
+        const { controller: audioDownloadController, unlink: unlinkAudioSignal } = linkAbortSignal(signal);
+        try {
+            await runWithConcurrency(
+                uniqueAudioKeys,
+                DOWNLOAD_CONCURRENCY,
+                async (storageKey) => {
+                    try {
+                        const result = await synthesisMediaCache.getOrLoad(
+                            storageKey,
+                            (innerSignal) => downloadServerMedia(storageKey, innerSignal),
+                            audioDownloadController.signal,
+                        );
+                        if (result.blob && result.blob.size > 0) {
+                            audioBlobMap.set(storageKey, result.blob);
+                        }
+                        if (result.fromCache) audioCacheHits += 1;
+                    } catch (error) {
+                        if (isAbortError(error) || audioDownloadController.signal.aborted) {
+                            throw createSynthesisAbortError();
+                        }
+                        // 单个配音轨下载失败保持原容错，不阻断整集成片合成。
+                    }
+                    completedAudios += 1;
+                    onProgress?.({
+                        percent: 20 + Math.round((completedAudios / uniqueAudioKeys.length) * 3),
+                        message: formatMediaLoadMessage("配音轨", completedAudios, uniqueAudioKeys.length, audioCacheHits),
+                    });
+                },
+                audioDownloadController.signal,
+            );
+        } catch (error) {
+            if (signal?.aborted || isAbortError(error)) throw createSynthesisAbortError();
+            throw error;
+        } finally {
+            unlinkAudioSignal();
         }
     }
 
