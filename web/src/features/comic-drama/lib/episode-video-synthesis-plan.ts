@@ -1,3 +1,4 @@
+import { clampPreviewPosition } from "../components/storyboard-timeline";
 import type {
     ComicDramaMediaResult,
     ComicDramaShot,
@@ -108,6 +109,15 @@ export function resolveExportCanvasSize(
             break;
     }
     return { width: evenPixel(width), height: evenPixel(height), videoBitrate };
+}
+
+/** 分镜预览保存的是文字框中心，Canvas 的绘制起点则取决于行对齐方式。 */
+export function resolveExportTextPosition(canvasWidth: number, positionX: number, maxLineWidth: number, alignment: "left" | "center" | "right", paddingX: number) {
+    const boxWidth = maxLineWidth + 2 * paddingX;
+    // 保留原有 16px 中心边距，并按导出的实际文字宽度限制拖到边缘的字幕。
+    const centerX = clampPreviewPosition(Number.isFinite(positionX) ? positionX : 0.5, Math.max(32, boxWidth), canvasWidth) * canvasWidth;
+    const x = alignment === "left" ? centerX - maxLineWidth / 2 : alignment === "right" ? centerX + maxLineWidth / 2 : centerX;
+    return { x, backgroundX: centerX - boxWidth / 2 };
 }
 
 function readShotVideoSource(media?: ComicDramaMediaResult): { storageKey: string | null; url: string | null; durationMs: number | null } {

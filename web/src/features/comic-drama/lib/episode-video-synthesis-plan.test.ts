@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { ComicDramaMediaResult, ComicDramaShot, ComicDramaWorkspace } from "../types";
-import { buildEpisodeSynthesisPlan, resolveExportCanvasSize } from "./episode-video-synthesis-plan";
+import { buildEpisodeSynthesisPlan, resolveExportCanvasSize, resolveExportTextPosition } from "./episode-video-synthesis-plan";
 
 function makeShot(id: string, episodeId: string, shotNumber: number, sortOrder: number, durationSeconds = 5): ComicDramaShot {
     return {
@@ -108,6 +108,17 @@ test("resolveExportCanvasSize 返回偶数像素并支持 720p 与 1080p", () =>
         { w: resolveExportCanvasSize("16:9", "1080p").width, h: resolveExportCanvasSize("16:9", "1080p").height },
         { w: 1920, h: 1080 },
     );
+});
+
+test("导出多行字幕按最长行对齐，文字和背景共用预览中心", () => {
+    assert.deepEqual(resolveExportTextPosition(720, 0.8, 216, "left", 16), { x: 468, backgroundX: 452 });
+    assert.deepEqual(resolveExportTextPosition(720, 0.2, 216, "right", 16), { x: 252, backgroundX: 20 });
+    assert.deepEqual(resolveExportTextPosition(720, 0.5, 216, "center", 2), { x: 360, backgroundX: 250 });
+});
+
+test("导出实际字宽大于预览时给背景和描边留出边距", () => {
+    assert.deepEqual(resolveExportTextPosition(720, 0.12, 216, "left", 16), { x: 16, backgroundX: 0 });
+    assert.deepEqual(resolveExportTextPosition(720, 0.88, 216, "right", 2), { x: 718, backgroundX: 500 });
 });
 
 test("buildEpisodeSynthesisPlan 按分集过滤并跳过缺失/失败/生成中的镜头", () => {
