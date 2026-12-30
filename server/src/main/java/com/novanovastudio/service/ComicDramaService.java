@@ -1435,9 +1435,9 @@ public class ComicDramaService {
         ComicDramaDtos.CreateGenerationTaskRequest generationRequest = new ComicDramaDtos.CreateGenerationTaskRequest(
                 request.projectId(), 0, request.targetType(), request.targetIds(), request.model(), request.settings(), true);
         return currentUserProvider.currentUserId().flatMap(userId -> requireProject(userId, request.projectId())
-                .then(aiTaskService.modelCapabilities(userId, request.model()).defaultIfEmpty(Set.of()))
-                .flatMap(capabilities -> Flux.fromIterable(request.targetIds())
-                        .concatMap(targetId -> prepareSingleGeneration(generationRequest, targetId, mediaType, capabilities))
+                .then(resolveVideoRoutingInfo(userId, request.model()))
+                .flatMap(routing -> Flux.fromIterable(request.targetIds())
+                        .concatMap(targetId -> prepareSingleGeneration(generationRequest, targetId, mediaType, routing))
                         .collectList()
                         .flatMap(plans -> quoteGenerationPlans(generationRequest, plans, mediaType)
                                 .map(credits -> {
@@ -1472,9 +1472,9 @@ public class ComicDramaService {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "生成目标不能重复"));
         }
         return currentUserProvider.currentUserId().flatMap(userId -> requireProject(userId, request.projectId())
-                .then(aiTaskService.modelCapabilities(userId, request.model()).defaultIfEmpty(Set.of()))
-                .flatMapMany(capabilities -> Flux.fromIterable(request.targetIds())
-                        .concatMap(targetId -> prepareSingleGeneration(request, targetId, mediaType, capabilities))).collectList()
+                .then(resolveVideoRoutingInfo(userId, request.model()))
+                .flatMapMany(routing -> Flux.fromIterable(request.targetIds())
+                        .concatMap(targetId -> prepareSingleGeneration(request, targetId, mediaType, routing))).collectList()
                 .flatMap(plans -> quoteGenerationPlansByMediaId(request, plans, mediaType)
                         .flatMap(quotedByMediaId -> transactionalOperator.transactional(
                                         requireProjectRevision(userId, request.projectId(), request.expectedRevision())
@@ -1832,9 +1832,9 @@ public class ComicDramaService {
                 Objects.requireNonNullElse(request.settings().getString("targetType"), "shot"), request.targetIds(),
                 request.model(), request.settings(), true);
         return currentUserProvider.currentUserId().flatMap(userId -> requireProject(userId, request.projectId())
-                .then(aiTaskService.modelCapabilities(userId, request.model()).defaultIfEmpty(Set.of()))
-                .flatMap(capabilities -> Flux.fromIterable(request.targetIds())
-                        .concatMap(targetId -> prepareSingleGeneration(generationRequest, targetId, request.taskType(), capabilities))
+                .then(resolveVideoRoutingInfo(userId, request.model()))
+                .flatMap(routing -> Flux.fromIterable(request.targetIds())
+                        .concatMap(targetId -> prepareSingleGeneration(generationRequest, targetId, request.taskType(), routing))
                         .collectList()
                         .flatMap(plans -> {
                             return quoteGenerationPlans(generationRequest, plans, request.taskType())
@@ -1977,10 +1977,31 @@ public class ComicDramaService {
     record ResolvedVideoMode(String mode, String warning) {
     }
 
+    /** 读取视频模型路由能力及参考图上限；单测未 stub 新方法时兼容回退 modelCapabilities。 */
+    private Mono<AiTaskService.VideoModelRoutingInfo> resolveVideoRoutingInfo(Long userId, String model) {
+        Mono<AiTaskService.VideoModelRoutingInfo> infoMono = aiTaskService.videoModelRoutingInfo(userId, model);
+        if (infoMono != null) {
+            return infoMono.defaultIfEmpty(AiTaskService.VideoModelRoutingInfo.ofCapabilities(Set.of()));
+        }
+        return aiTaskService.modelCapabilities(userId, model)
+                .defaultIfEmpty(Set.of())
+                .map(AiTaskService.VideoModelRoutingInfo::ofCapabilities);
+    }
+
     /**
-     * 按参考图数量与模型能力集合确定性解析视频生成模式，禁止在有参考图时悄悄退化为 text-to-video。
+     * 按参考图数量、模型能力集合及默认上限确定性解析视频生成模式。
      */
     static ResolvedVideoMode resolveShotVideoMode(int refCount, Set<String> capabilities, int shotNumber) {
+        int defaultMax = com.novanovastudio.dto.VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_IMAGE_COUNT;
+        return resolveShotVideoMode(refCount, capabilities, defaultMax, defaultMax, shotNumber);
+    }
+
+    /**
+     * 按参考图数量、模型能力集合与实际参考图上限确定性解析视频生成模式，禁止在有参考图时悄悄退化为 text-to-video。
+     */
+    static ResolvedVideoMode resolveShotVideoMode(int refCount, Set<String> capabilities,
+                                                  int maxImageToVideoImages, int maxReferenceToVideoImages,
+                                                  int shotNumber) {
         Set<String> caps = capabilities == null ? Set.of() : capabilities;
         boolean supportsT2v = caps.contains(VideoGenerationMode.TEXT_TO_VIDEO);
         boolean supportsI2v = caps.contains(VideoGenerationMode.IMAGE_TO_VIDEO);
@@ -1999,10 +2020,23 @@ public class ComicDramaService {
         }
         if (refCount > 1) {
             if (supportsR2v) {
+                if (maxReferenceToVideoImages > 0 && refCount > maxReferenceToVideoImages) {
+                    throw new BusinessException(ErrorCode.PARAM_INVALID,
+                            "镜头" + shotNumber + "：已关联 " + refCount + " 张参考图，超出所选视频模型上限（最多 "
+                                    + maxReferenceToVideoImages + " 张），请精简关联资产或更换模型");
+                }
                 return new ResolvedVideoMode(VideoGenerationMode.REFERENCE_TO_VIDEO, "");
             }
-            return new ResolvedVideoMode(VideoGenerationMode.IMAGE_TO_VIDEO,
-                    "镜头" + shotNumber + "：所选视频模型不支持多图参考模式，已降级为图生视频（仅取首张参考图）");
+            if (maxImageToVideoImages <= 1) {
+                return new ResolvedVideoMode(VideoGenerationMode.IMAGE_TO_VIDEO,
+                        "镜头" + shotNumber + "：所选视频模型在图生视频模式下仅支持单张参考图，多资产一致性可能减弱");
+            }
+            if (refCount > maxImageToVideoImages) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID,
+                        "镜头" + shotNumber + "：已关联 " + refCount + " 张参考图，超出所选视频模型上限（最多 "
+                                + maxImageToVideoImages + " 张），请精简关联资产或更换模型");
+            }
+            return new ResolvedVideoMode(VideoGenerationMode.IMAGE_TO_VIDEO, "");
         }
         return supportsI2v
                 ? new ResolvedVideoMode(VideoGenerationMode.IMAGE_TO_VIDEO, "")
@@ -2012,7 +2046,7 @@ public class ComicDramaService {
     /** 在发生计费前校验生成目标并构建可追踪的媒体计划。 */
     private Mono<GenerationPlan> prepareSingleGeneration(ComicDramaDtos.CreateGenerationTaskRequest request,
                                                           String targetId, String mediaType,
-                                                          Set<String> capabilities) {
+                                                          AiTaskService.VideoModelRoutingInfo routing) {
         if ("shot".equals(request.targetType())) {
             Mono<List<ComicDramaRepository.ShotReferenceImage>> references = "video".equals(mediaType)
                     ? repository.listShotReferencesForVideo(request.projectId(), targetId)
@@ -2051,7 +2085,9 @@ public class ComicDramaService {
                         String resolvedVideoMode = null;
                         if ("video".equals(mediaType)) {
                             ResolvedVideoMode resolved = resolveShotVideoMode(
-                                    images.size(), capabilities, tuple.getT3().shotNumber());
+                                    images.size(), routing.capabilities(),
+                                    routing.maxImageToVideoImages(), routing.maxReferenceToVideoImages(),
+                                    tuple.getT3().shotNumber());
                             resolvedVideoMode = resolved.mode();
                             if (StringUtils.hasText(resolved.warning())) {
                                 warnings.add(resolved.warning());

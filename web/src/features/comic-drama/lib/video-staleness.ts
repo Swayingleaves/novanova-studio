@@ -5,6 +5,13 @@ import type { ShotReferencePreviewItem } from "./shot-reference-images";
 
 export type ShotVideoRouteMode = "text-to-video" | "image-to-video" | "reference-to-video" | "unsupported";
 
+export const DEFAULT_MAX_REFERENCE_IMAGE_COUNT = 9;
+
+export type ShotVideoImageLimits = {
+    maxImageToVideoImages: number;
+    maxReferenceToVideoImages: number;
+};
+
 export type ShotVideoModeResolution = {
     mode: ShotVideoRouteMode;
     label: string;
@@ -16,6 +23,28 @@ export type ShotVideoStalenessResult = {
     stale: boolean;
     reason: string;
 };
+
+/** 读取指定视频模型在图生视频与全能参考模式下的实际参考图上限。 */
+export function resolveModelVideoMaxImages(config: AiConfig, model?: string): ShotVideoImageLimits {
+    const modelConfig = readVideoModelConfiguration(config, model);
+    if (!modelConfig) {
+        return {
+            maxImageToVideoImages: DEFAULT_MAX_REFERENCE_IMAGE_COUNT,
+            maxReferenceToVideoImages: DEFAULT_MAX_REFERENCE_IMAGE_COUNT,
+        };
+    }
+    if (modelConfig.isCustomModel) {
+        return {
+            maxImageToVideoImages: modelConfig.videoGenerationConstraints?.["image-to-video"]?.maximumImageCount ?? 1,
+            maxReferenceToVideoImages: modelConfig.videoGenerationConstraints?.["reference-to-video"]?.maximumImageCount ?? DEFAULT_MAX_REFERENCE_IMAGE_COUNT,
+        };
+    }
+    const billingMax = modelConfig.videoBillingConfiguration?.maximumReferenceImageCount ?? DEFAULT_MAX_REFERENCE_IMAGE_COUNT;
+    return {
+        maxImageToVideoImages: billingMax,
+        maxReferenceToVideoImages: billingMax,
+    };
+}
 
 /** 读取指定视频模型声明的能力列表（优先精确匹配 modelCapabilities，再回退公开配置）。 */
 export function resolveModelVideoCapabilities(config: AiConfig, model?: string): string[] {
@@ -33,12 +62,18 @@ export function resolveModelVideoCapabilities(config: AiConfig, model?: string):
     return videoConfig?.capabilities?.length ? videoConfig.capabilities : [];
 }
 
-/** 与后端逐分支镜像：根据当前镜头参考图数量与模型能力决定实际视频生成模式。 */
-export function resolveShotVideoMode(refCount: number, capabilities: string[]): ShotVideoModeResolution {
+/** 与后端逐分支镜像：根据当前镜头参考图数量、模型能力及参考图上限决定实际视频生成模式。 */
+export function resolveShotVideoMode(
+    refCount: number,
+    capabilities: string[],
+    limits?: Partial<ShotVideoImageLimits>,
+): ShotVideoModeResolution {
     const hasCaps = capabilities.length > 0;
     const supportsT2V = capabilities.includes("text-to-video");
     const supportsI2V = capabilities.includes("image-to-video");
     const supportsR2V = capabilities.includes("reference-to-video");
+    const maxI2V = limits?.maxImageToVideoImages ?? DEFAULT_MAX_REFERENCE_IMAGE_COUNT;
+    const maxR2V = limits?.maxReferenceToVideoImages ?? DEFAULT_MAX_REFERENCE_IMAGE_COUNT;
 
     if (refCount <= 0) {
         if (!hasCaps || supportsT2V) {
@@ -65,13 +100,32 @@ export function resolveShotVideoMode(refCount: number, capabilities: string[]): 
 
     if (refCount > 1) {
         if (supportsR2V) {
+            if (maxR2V > 0 && refCount > maxR2V) {
+                return {
+                    mode: "unsupported",
+                    label: "参考图超限",
+                    blockingError: `当前镜头有 ${refCount} 张参考图，超出所选视频模型上限（最多 ${maxR2V} 张），请精简关联资产或更换模型。`,
+                };
+            }
             return { mode: "reference-to-video", label: "多图参考" };
         }
-        return {
-            mode: "image-to-video",
-            label: "图生视频",
-            warning: "仅支持单图图生视频，多资产一致性可能减弱",
-        };
+        if (supportsI2V) {
+            if (maxI2V <= 1) {
+                return {
+                    mode: "image-to-video",
+                    label: "图生视频",
+                    warning: "当前模型在图生视频模式下仅支持 1 张参考图，多资产一致性可能减弱",
+                };
+            }
+            if (refCount > maxI2V) {
+                return {
+                    mode: "unsupported",
+                    label: "参考图超限",
+                    blockingError: `当前镜头有 ${refCount} 张参考图，超出所选视频模型上限（最多 ${maxI2V} 张），请精简关联资产或更换模型。`,
+                };
+            }
+            return { mode: "image-to-video", label: "多图图生" };
+        }
     }
 
     if (!hasCaps || supportsI2V) {

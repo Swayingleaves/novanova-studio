@@ -1784,6 +1784,60 @@ public class AiTaskService {
     }
 
     /**
+     * 视频模型路由能力与各模式参考图上限。
+     *
+     * @param capabilities Set<String> 模型细能力集合
+     * @param maxImageToVideoImages int 图生视频模式最多参考图片数
+     * @param maxReferenceToVideoImages int 全能参考模式最多参考图片数
+     */
+    public record VideoModelRoutingInfo(Set<String> capabilities, int maxImageToVideoImages, int maxReferenceToVideoImages) {
+        /** 按默认参考图上限构建路由信息（用于未配置或测试兜底）。 */
+        public static VideoModelRoutingInfo ofCapabilities(Set<String> capabilities) {
+            int defaultMax = VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_IMAGE_COUNT;
+            return new VideoModelRoutingInfo(capabilities == null ? Set.of() : Set.copyOf(capabilities), defaultMax, defaultMax);
+        }
+    }
+
+    /**
+     * 查询指定视频模型的细能力集合与实际参考图数量上限。
+     *
+     * @param userId Long 用户ID
+     * @param model  String 模型值，支持 channelId::model 编码，可为 null
+     * @return Mono<VideoModelRoutingInfo> 模型路由能力与参考图上限
+     */
+    public Mono<VideoModelRoutingInfo> videoModelRoutingInfo(Long userId, String model) {
+        if (!StringUtils.hasText(model)) {
+            return Mono.just(VideoModelRoutingInfo.ofCapabilities(Set.of()));
+        }
+        return channelModelConfigService.getPlatformModelConfigs()
+                .map(configs -> configs.stream()
+                        .filter(config -> model.equals(config.channelId() + "::" + config.modelName()) || model.equals(config.modelName()))
+                        .findFirst()
+                        .map(config -> {
+                            Set<String> caps = Set.copyOf(config.capabilities());
+                            int defaultMax = VideoBillingConfiguration.DEFAULT_MAXIMUM_REFERENCE_IMAGE_COUNT;
+                            if (Boolean.TRUE.equals(config.isCustomModel())) {
+                                var customCfg = config.customModelConfig();
+                                var i2vGroup = customCfg == null ? null : customCfg.get(VideoGenerationMode.IMAGE_TO_VIDEO);
+                                var r2vGroup = customCfg == null ? null : customCfg.get(VideoGenerationMode.REFERENCE_TO_VIDEO);
+                                Integer i2vMax = i2vGroup == null || i2vGroup.videoGenerationConstraints() == null
+                                        ? null : i2vGroup.videoGenerationConstraints().maximumImageCount();
+                                Integer r2vMax = r2vGroup == null || r2vGroup.videoGenerationConstraints() == null
+                                        ? null : r2vGroup.videoGenerationConstraints().maximumImageCount();
+                                return new VideoModelRoutingInfo(
+                                        caps,
+                                        i2vMax == null ? 1 : i2vMax,
+                                        r2vMax == null ? defaultMax : r2vMax);
+                            }
+                            VideoBillingConfiguration billing = config.videoBillingConfiguration();
+                            int billingMax = billing == null ? defaultMax : billing.effectiveMaximumReferenceImageCount();
+                            return new VideoModelRoutingInfo(caps, billingMax, billingMax);
+                        })
+                        .orElseGet(() -> VideoModelRoutingInfo.ofCapabilities(Set.of())))
+                .onErrorReturn(VideoModelRoutingInfo.ofCapabilities(Set.of()));
+    }
+
+    /**
      * 查询指定模型已配置的细能力集合。
      * <p>
      * 从用户配置的 modelCapabilities 中按 model value 匹配，未配置或解析失败返回空集。
@@ -1793,14 +1847,7 @@ public class AiTaskService {
      * @return Mono<Set<String>> 模型细能力集合
      */
     public Mono<Set<String>> modelCapabilities(Long userId, String model) {
-        if (!StringUtils.hasText(model)) return Mono.just(Set.of());
-        return channelModelConfigService.getPlatformModelConfigs()
-                .map(configs -> configs.stream()
-                        .filter(config -> model.equals(config.channelId() + "::" + config.modelName()) || model.equals(config.modelName()))
-                        .findFirst()
-                        .map(config -> Set.copyOf(config.capabilities()))
-                        .orElse(Set.of()))
-                .onErrorReturn(Set.of());
+        return videoModelRoutingInfo(userId, model).map(VideoModelRoutingInfo::capabilities);
     }
 
     /**

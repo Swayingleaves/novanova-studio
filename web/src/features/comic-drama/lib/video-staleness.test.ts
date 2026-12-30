@@ -68,11 +68,32 @@ test("resolveShotVideoMode covers all branches accurately", () => {
     assert.equal(r2vMulti.label, "多图参考");
     assert.equal(r2vMulti.warning, undefined);
 
-    // 多图：仅支持 I2V → 降级并提示
-    const i2vDowngrade = resolveShotVideoMode(2, ["image-to-video"]);
+    // 多图：仅支持 I2V 但配置支持多张参考图（如 minimax_h3_fast max=6）→ 正常多图图生且无警告
+    const i2vMultiAllowed = resolveShotVideoMode(4, ["text-to-video", "image-to-video"], {
+        maxImageToVideoImages: 6,
+        maxReferenceToVideoImages: 6,
+    });
+    assert.equal(i2vMultiAllowed.mode, "image-to-video");
+    assert.equal(i2vMultiAllowed.label, "多图图生");
+    assert.equal(i2vMultiAllowed.warning, undefined);
+
+    // 多图：仅支持 I2V 且单图上限 = 1 → 给降级提示
+    const i2vDowngrade = resolveShotVideoMode(3, ["image-to-video"], {
+        maxImageToVideoImages: 1,
+        maxReferenceToVideoImages: 9,
+    });
     assert.equal(i2vDowngrade.mode, "image-to-video");
     assert.equal(i2vDowngrade.label, "图生视频");
     assert.ok(i2vDowngrade.warning);
+
+    // 多图：超出模型参考图上限 → unsupported 阻断
+    const i2vExceeded = resolveShotVideoMode(7, ["image-to-video"], {
+        maxImageToVideoImages: 6,
+        maxReferenceToVideoImages: 6,
+    });
+    assert.equal(i2vExceeded.mode, "unsupported");
+    assert.equal(i2vExceeded.label, "参考图超限");
+    assert.ok(i2vExceeded.blockingError);
 
     // 单图：空能力列表 / 支持 I2V / 仅支持 R2V
     assert.equal(resolveShotVideoMode(1, []).mode, "image-to-video");

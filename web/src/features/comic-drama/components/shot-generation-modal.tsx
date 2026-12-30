@@ -26,7 +26,7 @@ import { loadShotGenerationLastUsedSettings, readShotGenerationLastUsedSettingsC
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import type { ComicDramaAssetVersion, ComicDramaPromptVersion, ComicDramaShot } from "../types";
 import { collectShotReferenceImages, type ShotReferencePreviewItem } from "../lib/shot-reference-images";
-import { evaluateShotVideoStaleness, resolveModelVideoCapabilities, resolveShotVideoMode, type ShotVideoModeResolution } from "../lib/video-staleness";
+import { evaluateShotVideoStaleness, resolveModelVideoCapabilities, resolveModelVideoMaxImages, resolveShotVideoMode, type ShotVideoModeResolution } from "../lib/video-staleness";
 import { FinalPromptPreviewModal } from "./final-prompt-preview-modal";
 
 type VideoConfigKey = "videoGenerationMode" | "vquality" | "size" | "videoSeconds" | "videoWatermark" | "videoAudio";
@@ -163,15 +163,16 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
     }, [shots, referencesByShot]);
     const referenceCount = activeShot ? referenceCountByShot.get(activeShot.id) || 0 : 0;
 
-    // 当前所选视频模型能力与逐镜实际路由模式
+    // 当前所选视频模型能力、参考图上限与逐镜实际路由模式
     const modelCapabilities = useMemo(() => resolveModelVideoCapabilities(config, model), [config, model]);
+    const modelImageLimits = useMemo(() => resolveModelVideoMaxImages(config, model), [config, model]);
     const modeByShot = useMemo(() => {
         const map = new Map<string, ShotVideoModeResolution>();
         for (const shot of shots) {
-            map.set(shot.id, resolveShotVideoMode(referenceCountByShot.get(shot.id) || 0, modelCapabilities));
+            map.set(shot.id, resolveShotVideoMode(referenceCountByShot.get(shot.id) || 0, modelCapabilities, modelImageLimits));
         }
         return map;
-    }, [shots, referenceCountByShot, modelCapabilities]);
+    }, [shots, referenceCountByShot, modelCapabilities, modelImageLimits]);
 
     // 逐镜视频过期判定
     const videoStaleByShot = useMemo(() => {
@@ -210,7 +211,14 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
         [referencesLoading, referenceError, targetShots, referenceCountByShot, modeByShot],
     );
     const singleImageDowngradeShots = useMemo(
-        () => (referencesLoading || referenceError ? [] : targetShots.filter((shot) => (referenceCountByShot.get(shot.id) || 0) > 1 && modeByShot.get(shot.id)?.mode === "image-to-video")),
+        () => (referencesLoading || referenceError
+            ? []
+            : targetShots.filter((shot) => {
+                const resolved = modeByShot.get(shot.id);
+                return (referenceCountByShot.get(shot.id) || 0) > 1
+                    && resolved?.mode === "image-to-video"
+                    && Boolean(resolved.warning);
+            })),
         [referencesLoading, referenceError, targetShots, referenceCountByShot, modeByShot],
     );
     const panelVideoMode: VideoGenerationMode = (() => {

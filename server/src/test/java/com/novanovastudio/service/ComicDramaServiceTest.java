@@ -39,10 +39,21 @@ class ComicDramaServiceTest {
         assertEquals(VideoGenerationMode.REFERENCE_TO_VIDEO, multiR2v.mode());
         assertEquals("", multiR2v.warning());
 
-        ComicDramaService.ResolvedVideoMode multiFallback = ComicDramaService.resolveShotVideoMode(
-                2, Set.of(VideoGenerationMode.IMAGE_TO_VIDEO), 4);
-        assertEquals(VideoGenerationMode.IMAGE_TO_VIDEO, multiFallback.mode());
-        assertTrue(multiFallback.warning().contains("降级"));
+        ComicDramaService.ResolvedVideoMode multiI2vAllowed = ComicDramaService.resolveShotVideoMode(
+                4, Set.of(VideoGenerationMode.TEXT_TO_VIDEO, VideoGenerationMode.IMAGE_TO_VIDEO), 6, 6, 4);
+        assertEquals(VideoGenerationMode.IMAGE_TO_VIDEO, multiI2vAllowed.mode());
+        assertEquals("", multiI2vAllowed.warning());
+
+        ComicDramaService.ResolvedVideoMode multiSingleOnly = ComicDramaService.resolveShotVideoMode(
+                3, Set.of(VideoGenerationMode.IMAGE_TO_VIDEO), 1, 9, 4);
+        assertEquals(VideoGenerationMode.IMAGE_TO_VIDEO, multiSingleOnly.mode());
+        assertTrue(multiSingleOnly.warning().contains("单张参考图"));
+
+        assertThrows(BusinessException.class, () -> ComicDramaService.resolveShotVideoMode(
+                7, Set.of(VideoGenerationMode.IMAGE_TO_VIDEO), 6, 6, 4));
+
+        assertThrows(BusinessException.class, () -> ComicDramaService.resolveShotVideoMode(
+                10, Set.of(VideoGenerationMode.REFERENCE_TO_VIDEO), 9, 9, 4));
 
         ComicDramaService.ResolvedVideoMode singleRef = ComicDramaService.resolveShotVideoMode(
                 1, Set.of(VideoGenerationMode.IMAGE_TO_VIDEO, VideoGenerationMode.REFERENCE_TO_VIDEO), 5);
