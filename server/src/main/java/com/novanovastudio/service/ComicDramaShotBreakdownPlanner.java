@@ -522,6 +522,16 @@ final class ComicDramaShotBreakdownPlanner {
         if (StringUtils.hasText(scene.sceneGoal())) {
             ref.append("本场意图：").append(clipText(scene.sceneGoal(), 200)).append('\n');
         }
+        List<String> relationParts = new ArrayList<>();
+        if (StringUtils.hasText(scene.previousRelation())) {
+            relationParts.add("承接上场：" + clipText(scene.previousRelation(), 120));
+        }
+        if (StringUtils.hasText(scene.nextRelation())) {
+            relationParts.add("引出下场：" + clipText(scene.nextRelation(), 120));
+        }
+        if (!relationParts.isEmpty()) {
+            ref.append("场次衔接：").append(clipText(String.join("；", relationParts), 260)).append('\n');
+        }
         if (StringUtils.hasText(scene.transitionDescription())) {
             ref.append("转场提示：").append(clipText(scene.transitionDescription(), 120)).append('\n');
         }

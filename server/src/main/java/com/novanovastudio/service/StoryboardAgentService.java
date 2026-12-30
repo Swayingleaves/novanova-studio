@@ -95,6 +95,26 @@ public class StoryboardAgentService {
     /** 剥离时间轴行首多余的无序/有序列表符。 */
     private static final Pattern LEADING_BULLET_PATTERN = Pattern.compile("^(?:[-*•·]|\\d+[.、])\\s+");
 
+    /** 识别说话人/标记头中是否包含 OS、VO、内心独白、旁白或画外音标记（绝不扫描说话正文）。 */
+    private static final Pattern OFFSCREEN_VOICEOVER_HEADER_PATTERN = Pattern.compile(
+            "(?i)(?<![A-Za-z])(?:OS|O\\.S\\.|VO|V\\.O\\.)(?![A-Za-z])|内心独白|旁白|画外音|混响独白");
+
+    /** 匹配冒号后紧邻的行首括号修饰（兼容“陈钥：（OS）...”写法）。 */
+    private static final Pattern LEADING_BRACKET_MODIFIER_PATTERN = Pattern.compile(
+            "^\\s*[（(\\[【][^）)\\]】]{1,24}[）)\\]】]");
+
+    /** 识别无冒号行的行首画外音标记（兼容“（OS）...”或“旁白 ...”）。 */
+    private static final Pattern LEADING_OFFSCREEN_LINE_PATTERN = Pattern.compile(
+            "(?i)^\\s*(?:[（(\\[【][^）)\\]】]{0,24}[）)\\]】]\\s*)*(?:(?<![A-Za-z])(?:OS|O\\.S\\.|VO|V\\.O\\.)(?![A-Za-z])|内心独白|旁白|画外音|混响独白)");
+
+    /** 识别提示词中提及口型同步/贴合的正向短语候选。 */
+    private static final Pattern LIP_SYNC_MENTION_PATTERN = Pattern.compile(
+            "口型(?:精准|精确|自然|完全|严格|高度)?同步|贴合口型|口型贴合|同步口型|口型与[^，。；！？\\n]{0,12}同步|自然口型表演|对口型");
+
+    /** 识别紧邻口型短语之前的同一分句否定前缀。 */
+    private static final Pattern LIP_SYNC_NEGATION_PREFIX_PATTERN = Pattern.compile(
+            "(?:不(?:需要?|用|必|能|可|得|要|做|保留|进行|要求|予|作|涉及)?|无(?:需|须|法)?|勿|切勿|严禁|禁止|避免|没有|未(?:做)?|非)(?:做|进行|保留|出现|任何|让){0,2}[「“\"'（(]?$");
+
     /** 判断上游网络抖动/限流（429/502/503/504）。 */
     private static final Pattern TRANSIENT_PROVIDER_ERROR_PATTERN = Pattern.compile(
             "(?i)(?:\\b429\\b|\\b502\\b|\\b503\\b|\\b504\\b|rate\\s*limit|too many requests|overloaded|bad gateway|service unavailable|gateway timeout)");
@@ -1364,7 +1384,98 @@ public class StoryboardAgentService {
                 return "【分镜时间轴】遗漏了关键参考图行内引用：" + String.join("、", missingTags);
             }
         }
+        if (isPureOffscreenDialogue(shot.dialogueVoiceover())
+                && containsPositiveLipSyncInstruction(normalizedPrompt)) {
+            return "当前镜头台词为 OS/内心独白/旁白（画外音），禁止写「口型同步」「贴合口型」「对口型」等张嘴要求，请改为人物闭口表情表演并在【声音设计】中写明「不张嘴、不对口型」";
+        }
         return null;
+    }
+
+    /**
+     * 判断镜头台词是否全部为 OS、内心独白、旁白或画外音（仅检查说话人/标记头并继承多行续行状态，绝不扫描说话正文）。
+     *
+     * @param dialogueVoiceover String 镜头台词或旁白原文
+     * @return boolean 存在非空台词行且每行均属于画外音块时返回 true
+     */
+    private static boolean isPureOffscreenDialogue(String dialogueVoiceover) {
+        if (!StringUtils.hasText(dialogueVoiceover)) {
+            return false;
+        }
+        boolean hasLine = false;
+        boolean inOffscreenBlock = false;
+        for (String rawLine : dialogueVoiceover.replace("\r\n", "\n").replace('\r', '\n').split("\n")) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) {
+                continue;
+            }
+            hasLine = true;
+            int colonIdx = findSpeakerColonIndex(line);
+            if (colonIdx > 0 && colonIdx <= 40) {
+                String header = line.substring(0, colonIdx);
+                String afterColon = line.substring(colonIdx + 1);
+                Matcher bracketMatcher = LEADING_BRACKET_MODIFIER_PATTERN.matcher(afterColon);
+                if (bracketMatcher.find()) {
+                    header = header + bracketMatcher.group();
+                }
+                if (OFFSCREEN_VOICEOVER_HEADER_PATTERN.matcher(header).find()) {
+                    inOffscreenBlock = true;
+                } else {
+                    return false;
+                }
+            } else if (LEADING_OFFSCREEN_LINE_PATTERN.matcher(line).find()) {
+                inOffscreenBlock = true;
+            } else {
+                Matcher bracketMatcher = LEADING_BRACKET_MODIFIER_PATTERN.matcher(line);
+                if (bracketMatcher.find()
+                        && OFFSCREEN_VOICEOVER_HEADER_PATTERN.matcher(bracketMatcher.group()).find()) {
+                    inOffscreenBlock = true;
+                } else if (!inOffscreenBlock) {
+                    return false;
+                }
+            }
+        }
+        return hasLine;
+    }
+
+    /** 查找行内第一个中英文冒号位置，未找到时返回 -1。 */
+    private static int findSpeakerColonIndex(String line) {
+        int zhColon = line.indexOf('：');
+        int enColon = line.indexOf(':');
+        if (zhColon < 0) {
+            return enColon;
+        }
+        if (enColon < 0) {
+            return zhColon;
+        }
+        return Math.min(zhColon, enColon);
+    }
+
+    /**
+     * 检测提示词中是否存在未被同一分句否定前缀修饰的正向口型同步指令。
+     *
+     * @param normalizedPrompt String 已规范化换行的提示词全文
+     * @return boolean 存在至少一处正向口型同步要求时返回 true
+     */
+    private static boolean containsPositiveLipSyncInstruction(String normalizedPrompt) {
+        Matcher matcher = LIP_SYNC_MENTION_PATTERN.matcher(normalizedPrompt);
+        while (matcher.find()) {
+            int start = matcher.start();
+            int prefixStart = start;
+            int minStart = Math.max(0, start - 12);
+            while (prefixStart > minStart) {
+                char ch = normalizedPrompt.charAt(prefixStart - 1);
+                if (ch == '，' || ch == '。' || ch == '；' || ch == '！' || ch == '？' || ch == '、'
+                        || ch == ',' || ch == ';' || ch == '\n') {
+                    break;
+                }
+                prefixStart--;
+            }
+            String clausePrefix = normalizedPrompt.substring(prefixStart, start).trim();
+            if (!LIP_SYNC_NEGATION_PREFIX_PATTERN.matcher(clausePrefix).find()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

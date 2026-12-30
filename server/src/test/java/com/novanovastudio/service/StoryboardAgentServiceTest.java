@@ -790,4 +790,142 @@ class StoryboardAgentServiceTest {
                 new Class<?>[]{StoryboardDtos.CreateAssetImageTaskRequest.class}, invalidReq));
         Assertions.assertTrue(exception.getMessage().contains("场景视图类型不受支持"));
     }
+
+    /**
+     * 验证纯 OS/画外音镜头出现正向口型同步要求时会被校验拒绝；
+     * 写明「不张嘴、不对口型」以及普通对白与 OS 混排镜头均正常放行。
+     */
+    @Test
+    void shouldRejectLipSyncInstructionForPureOffscreenVoiceoverAndAllowValidCases() {
+        StoryboardDtos.StoryboardShot osShot = new StoryboardDtos.StoryboardShot(
+                "shot-os", 1, 5, "陈钥半靠修复舱喘息", "近景", "冷白顶光",
+                "陈钥（OS，呼吸紊乱、咬紧牙关）：我记得气断了。不是疼醒，是死了。",
+                "低频舱体运转声", "平稳缓拉", "", List.of());
+
+        String conflictingPrompt = """
+                【视觉风格与约束】
+                %s，冷白舱灯压下，避免塑料质感；无背景音乐；画面纯净无字幕、无文字、无水印。
+
+                【分镜时间轴（5秒）】
+                0-5秒（近景，平稳缓拉）：陈钥半靠舱内捂住后颈，呼吸急促。
+
+                【声音设计】
+                低频舱体运转声。陈钥OS压抑克制，口型与呼吸动作同步。
+                """.formatted(VISUAL_STYLE).trim();
+        BusinessException exception = Assertions.assertThrows(BusinessException.class, () -> invokePromptValidation(
+                List.of(osShot),
+                new StoryboardDtos.PromptCompositionResult(List.of(
+                        new StoryboardDtos.StoryboardPrompt("shot-os", conflictingPrompt)))));
+        Assertions.assertTrue(exception.getMessage().contains("OS"));
+        Assertions.assertTrue(exception.getMessage().contains("口型"));
+
+        String validOsPrompt = """
+                【视觉风格与约束】
+                %s，冷白舱灯压下，避免塑料质感；无背景音乐；画面纯净无字幕、无文字、无水印。
+
+                【分镜时间轴（5秒）】
+                0-5秒（近景，平稳缓拉）：陈钥半靠舱内捂住后颈，紧抿双唇压住呼吸。
+
+                【声音设计】
+                低频舱体运转声。画外OS，画面中人物紧抿双唇不张嘴、不对口型，成年男性中低音。
+                """.formatted(VISUAL_STYLE).trim();
+        List<StoryboardDtos.StoryboardPrompt> passedOs = invokePromptValidation(
+                List.of(osShot),
+                new StoryboardDtos.PromptCompositionResult(List.of(
+                        new StoryboardDtos.StoryboardPrompt("shot-os", validOsPrompt))));
+        Assertions.assertEquals(1, passedOs.size());
+
+        StoryboardDtos.StoryboardShot mixedShot = new StoryboardDtos.StoryboardShot(
+                "shot-mixed", 1, 5, "林晚先开口说话，再转内心独白", "中景", "冷光",
+                "林晚：你终于来了。\n林晚（OS）：希望还不算太晚。",
+                "雨声", "固定", "", List.of());
+        String mixedPrompt = """
+                【视觉风格与约束】
+                %s，避免塑料质感；无背景音乐；画面纯净无字幕、无文字、无水印。
+
+                【分镜时间轴（5秒）】
+                0-5秒（中景，固定）：林晚抬头开口说话，随后闭口凝视门外。
+
+                【声音设计】
+                雨声沙沙。林晚第一句口型同步，第二句为画外OS不张嘴。
+                """.formatted(VISUAL_STYLE).trim();
+        List<StoryboardDtos.StoryboardPrompt> passedMixed = invokePromptValidation(
+                List.of(mixedShot),
+                new StoryboardDtos.PromptCompositionResult(List.of(
+                        new StoryboardDtos.StoryboardPrompt("shot-mixed", mixedPrompt))));
+        Assertions.assertEquals(1, passedMixed.size());
+
+        // 普通画面内对白正文出现“旁白”“OS”等词时，绝不能误判为画外音镜头
+        for (String normalDialogue : List.of("张三：别听他当旁白了", "林晚：这套系统跑的是 OS 内核")) {
+            StoryboardDtos.StoryboardShot normalShot = new StoryboardDtos.StoryboardShot(
+                    "shot-normal", 1, 5, "角色正常说话", "近景", "冷光",
+                    normalDialogue, "环境音", "固定", "", List.of());
+            String lipSyncPrompt = """
+                    【视觉风格与约束】
+                    %s，避免塑料质感；无背景音乐；画面纯净无字幕、无文字、无水印。
+
+                    【分镜时间轴（5秒）】
+                    0-5秒（近景，固定）：角色直视前方开口说话。
+
+                    【声音设计】
+                    轻微环境音，口型同步。
+                    """.formatted(VISUAL_STYLE).trim();
+            Assertions.assertEquals(1, invokePromptValidation(
+                    List.of(normalShot),
+                    new StoryboardDtos.PromptCompositionResult(List.of(
+                            new StoryboardDtos.StoryboardPrompt("shot-normal", lipSyncPrompt)))).size());
+        }
+
+        // 多样 OS 写法及多行纯 OS 续行，配合正向口型短语均须拦截
+        List<String> offscreenDialogues = List.of(
+                "陈钥（呼吸紊乱，OS）：我记得气断了。",
+                "陈钥（OS/混响）：我记得气断了。",
+                "陈钥OS：我记得气断了。",
+                "陈钥（OS）：我记得气断了。\n不是疼醒，是死了。",
+                "陈钥：（OS）我记得气断了。");
+        List<String> badPhrases = List.of("口型精准同步", "同步口型", "无背景音乐，口型同步");
+        for (String dialogue : offscreenDialogues) {
+            for (String phrase : badPhrases) {
+                StoryboardDtos.StoryboardShot shotItem = new StoryboardDtos.StoryboardShot(
+                        "shot-os-var", 1, 5, "陈钥闭口喘息", "近景", "冷光",
+                        dialogue, "低频声", "固定", "", List.of());
+                String badPrompt = """
+                        【视觉风格与约束】
+                        %s，避免塑料质感；无背景音乐；画面纯净无字幕、无文字、无水印。
+
+                        【分镜时间轴（5秒）】
+                        0-5秒（近景，固定）：陈钥紧抿双唇喘息。
+
+                        【声音设计】
+                        %s。
+                        """.formatted(VISUAL_STYLE, phrase).trim();
+                BusinessException ex = Assertions.assertThrows(BusinessException.class, () -> invokePromptValidation(
+                        List.of(shotItem),
+                        new StoryboardDtos.PromptCompositionResult(List.of(
+                                new StoryboardDtos.StoryboardPrompt("shot-os-var", badPrompt)))));
+                Assertions.assertTrue(ex.getMessage().contains("OS"), "未能拦截: " + dialogue + " / " + phrase);
+            }
+        }
+
+        // 常见否定表述均须正常放行
+        for (String negated : List.of(
+                "不需口型同步", "不用对口型", "严禁口型同步",
+                "不保留自然口型表演", "不要做任何口型同步", "禁止「口型同步」")) {
+            String okPrompt = """
+                    【视觉风格与约束】
+                    %s，避免塑料质感；无背景音乐；画面纯净无字幕、无文字、无水印。
+
+                    【分镜时间轴（5秒）】
+                    0-5秒（近景，固定）：陈钥紧抿双唇喘息。
+
+                    【声音设计】
+                    低频声。画外OS，%s。
+                    """.formatted(VISUAL_STYLE, negated).trim();
+            Assertions.assertEquals(1, invokePromptValidation(
+                    List.of(osShot),
+                    new StoryboardDtos.PromptCompositionResult(List.of(
+                            new StoryboardDtos.StoryboardPrompt("shot-os", okPrompt)))).size(),
+                    "误杀合法否定写法: " + negated);
+        }
+    }
 }

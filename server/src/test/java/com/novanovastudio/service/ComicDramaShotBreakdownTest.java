@@ -348,6 +348,28 @@ class ComicDramaShotBreakdownTest {
         assertEquals(List.of(createdVersions.getValue().id()), boundVersionIds.getValue());
     }
 
+    /**
+     * 验证拆镜增强输入会注入前后场衔接关系（previousRelation / nextRelation），
+     * 且落库用的纯净场次剧本摘录不会被辅助设定头污染。
+     */
+    @Test
+    void shouldIncludeSceneRelationsInEnhancedScriptOnly() {
+        ComicDramaRepository.SceneGenerationSource source = new ComicDramaRepository.SceneGenerationSource(
+                "ep-1", 1, 120, "sc-2", 2, "修复舱苏醒",
+                "泰拉第七区修复舱实验室", "interior", "深夜",
+                "陈钥猛然吸气醒来。", "", "陈钥猛然吸气醒来。", "国漫写实3D", 0, 5L,
+                "确认死而复生的异样", "惊醒后摸向完好后颈", "硬切至走廊",
+                "承接上一场后颈遇袭的骤黑记忆", "引出下一场检测舱门开启的警报",
+                "", "", "", "", "", "", "9:16", "", "", "", "", "");
+
+        String enhanced = ComicDramaShotBreakdownPlanner.formatEnhancedAgentScript(source);
+        String clean = ComicDramaShotBreakdownPlanner.formatSceneScript(source);
+
+        assertTrue(enhanced.contains("场次衔接：承接上场：承接上一场后颈遇袭的骤黑记忆；引出下场：引出下一场检测舱门开启的警报"));
+        assertTrue(!clean.contains("场次衔接："));
+        assertTrue(!clean.contains("承接上一场后颈遇袭的骤黑记忆"));
+    }
+
     /** 构造已有正式镜头。 */
     private static ComicDramaDtos.Shot existingShot(String id, String episodeId, String sceneId,
                                                     int shotNumber, int sortOrder) {
