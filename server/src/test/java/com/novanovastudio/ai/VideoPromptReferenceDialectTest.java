@@ -69,4 +69,32 @@ class VideoPromptReferenceDialectTest {
         String silent = VideoPromptReferenceDialect.stripSoundSectionIfSilent(generic, false);
         assertFalse(silent.contains("【声音设计】"));
     }
+
+    @Test
+    void shouldDeduplicateAdjacentAssetNameWhenDowngradingRefs() {
+        String inlinePrompt = """
+                【视觉风格与约束】
+                国漫写实 3D。
+
+                【参考资产】
+                @图片1 为角色「陈钥」的外观与服装参考；@图片2 为场景「泰拉第七区修复舱实验室」的背景与环境参考；@图片3 为道具「修复舱」的外观参考。
+
+                【分镜时间轴（6秒）】
+                0-6秒（近景）：在 @图片2 的实验室、@图片3 修复舱内，@图片1 陈钥仍半靠舱内。
+                """;
+        String generic = VideoPromptReferenceDialect.adaptForGenericModel(inlinePrompt);
+        assertFalse(generic.contains("陈钥 陈钥"));
+        assertFalse(generic.contains("修复舱 修复舱"));
+        assertFalse(generic.contains("@图片"));
+        assertTrue(generic.contains("修复舱内"));
+        assertTrue(generic.contains("陈钥仍半靠舱内"));
+        assertTrue(generic.contains("在 泰拉第七区修复舱实验室 的实验室"));
+
+        String single = VideoPromptReferenceDialect.adaptForSingleImageModel(inlinePrompt, 1);
+        assertTrue(single.contains("@图片1"));
+        assertFalse(single.contains("@图片2"));
+        assertFalse(single.contains("@图片3"));
+        assertFalse(single.contains("修复舱 修复舱"));
+        assertTrue(single.contains("修复舱内"));
+    }
 }

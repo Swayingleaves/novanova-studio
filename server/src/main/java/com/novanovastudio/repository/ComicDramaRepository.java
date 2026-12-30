@@ -533,6 +533,7 @@ public class ComicDramaRepository {
         if (!StringUtils.hasText(assetName)) {
             return Mono.empty();
         }
+        String trimmedName = assetName.trim();
         return databaseClient.sql("""
                 SELECT c.gender
                 FROM script_characters c
@@ -541,13 +542,42 @@ public class ComicDramaRepository {
                 LIMIT 2
                 """)
                 .bind("projectId", projectId)
-                .bind("assetName", assetName.trim())
+                .bind("assetName", trimmedName)
                 .map((row, metadata) -> com.novanovastudio.dto.ScriptDtos.Character.normalizeGender(
                         row.get("gender", String.class)))
                 .all()
                 .collectList()
-                .flatMap(list -> list.size() == 1 && StringUtils.hasText(list.getFirst())
-                        ? Mono.just(list.getFirst()) : Mono.empty());
+                .flatMap(list -> {
+                    if (list.size() == 1 && StringUtils.hasText(list.getFirst())) {
+                        return Mono.just(list.getFirst());
+                    }
+                    // 精确同名已命中（但性别为空或重名）时，主名集合必为超集，不再重复查库。
+                    if (!list.isEmpty()) {
+                        return Mono.empty();
+                    }
+                    // 精确同名无结果时，按全/半角斜杠前的主名唯一匹配兜底（如「陈钥」匹配「陈钥／第164号」）。
+                    String primaryName = trimmedName.replace('／', '/').split("/", 2)[0].trim();
+                    if (!StringUtils.hasText(primaryName)) {
+                        return Mono.empty();
+                    }
+                    return databaseClient.sql("""
+                            SELECT c.gender
+                            FROM script_characters c
+                            WHERE c.project_id=:projectId
+                              AND BTRIM(SPLIT_PART(REPLACE(c.name, '／', '/'), '/', 1)) <> ''
+                              AND LOWER(BTRIM(SPLIT_PART(REPLACE(c.name, '／', '/'), '/', 1))) = LOWER(BTRIM(:primaryName))
+                            ORDER BY c.sort_order, c.id
+                            LIMIT 2
+                            """)
+                            .bind("projectId", projectId)
+                            .bind("primaryName", primaryName)
+                            .map((row, metadata) -> com.novanovastudio.dto.ScriptDtos.Character.normalizeGender(
+                                    row.get("gender", String.class)))
+                            .all()
+                            .collectList()
+                            .flatMap(primaryList -> primaryList.size() == 1 && StringUtils.hasText(primaryList.getFirst())
+                                    ? Mono.just(primaryList.getFirst()) : Mono.empty());
+                });
     }
 
     /**
@@ -822,9 +852,20 @@ public class ComicDramaRepository {
                     FROM script_characters c
                     WHERE a.asset_type='character'
                       AND c.project_id=a.script_project_id
-                      AND (c.id=a.source_entity_id OR LOWER(TRIM(c.name))=LOWER(TRIM(a.name)))
-                    ORDER BY CASE WHEN a.source_entity_id IS NOT NULL AND c.id=a.source_entity_id THEN 0 ELSE 1 END,
-                             c.sort_order, c.id
+                      AND (
+                          c.id=a.source_entity_id
+                          OR LOWER(TRIM(c.name))=LOWER(TRIM(a.name))
+                          OR (
+                              BTRIM(SPLIT_PART(REPLACE(a.name, '／', '/'), '/', 1)) <> ''
+                              AND LOWER(BTRIM(SPLIT_PART(REPLACE(c.name, '／', '/'), '/', 1)))
+                                  = LOWER(BTRIM(SPLIT_PART(REPLACE(a.name, '／', '/'), '/', 1)))
+                          )
+                      )
+                    ORDER BY CASE
+                        WHEN a.source_entity_id IS NOT NULL AND c.id=a.source_entity_id THEN 0
+                        WHEN LOWER(TRIM(c.name))=LOWER(TRIM(a.name)) THEN 1
+                        ELSE 2
+                    END, c.sort_order, c.id
                     LIMIT 1
                 ) ch ON TRUE
                 WHERE sh.script_project_id=:projectId AND sh.id=:shotId ORDER BY sav.sort_order, v.id
@@ -1525,9 +1566,20 @@ public class ComicDramaRepository {
                     FROM script_characters c
                     WHERE a.asset_type='character'
                       AND c.project_id=a.script_project_id
-                      AND (c.id=a.source_entity_id OR LOWER(TRIM(c.name))=LOWER(TRIM(a.name)))
-                    ORDER BY CASE WHEN a.source_entity_id IS NOT NULL AND c.id=a.source_entity_id THEN 0 ELSE 1 END,
-                             c.sort_order, c.id
+                      AND (
+                          c.id=a.source_entity_id
+                          OR LOWER(TRIM(c.name))=LOWER(TRIM(a.name))
+                          OR (
+                              BTRIM(SPLIT_PART(REPLACE(a.name, '／', '/'), '/', 1)) <> ''
+                              AND LOWER(BTRIM(SPLIT_PART(REPLACE(c.name, '／', '/'), '/', 1)))
+                                  = LOWER(BTRIM(SPLIT_PART(REPLACE(a.name, '／', '/'), '/', 1)))
+                          )
+                      )
+                    ORDER BY CASE
+                        WHEN a.source_entity_id IS NOT NULL AND c.id=a.source_entity_id THEN 0
+                        WHEN LOWER(TRIM(c.name))=LOWER(TRIM(a.name)) THEN 1
+                        ELSE 2
+                    END, c.sort_order, c.id
                     LIMIT 1
                 ) ch ON TRUE
                 WHERE sh.script_project_id=:projectId AND sh.id = ANY(:shotIds)

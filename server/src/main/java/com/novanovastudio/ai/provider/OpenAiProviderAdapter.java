@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -187,7 +188,9 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
                     List<String> audioUrls = tuple.getT3();
                     Map<String, Object> payload = new LinkedHashMap<>();
                     payload.put("model", context.model());
-                    payload.put("prompt", VideoPromptReferenceDialect.adaptForGenericModel(context.request().prompt()));
+                    payload.put("prompt", preservesImageReferenceTags(context.model(), imageUrls.size())
+                            ? context.request().prompt()
+                            : VideoPromptReferenceDialect.adaptForGenericModel(context.request().prompt()));
                     payload.put("seconds", AiTaskParameterReader.parameterText(context.request().parameters(), "seconds", "6"));
                     String size = AiTaskParameterReader.parameterText(context.request().parameters(), "size", "");
                     if (StringUtils.hasText(size) && !"auto".equals(size)) {
@@ -219,6 +222,24 @@ public class OpenAiProviderAdapter implements AiProviderAdapter {
                             .then(context.updateRunningProgress(20))
                             .then(finishVideoTask(context, providerTaskId));
                 });
+    }
+
+    /**
+     * 判断 OpenAI 兼容视频通道下的目标模型是否需要保留 {@code 【参考资产】} 与 {@code @图片N} 多图锚定标签。
+     *
+     * @param model String 目标模型标识
+     * @param imageCount int 实际提交的参考图数量
+     * @return boolean 携带参考图且模型属于多图锚定系列时返回 true
+     */
+    private static boolean preservesImageReferenceTags(String model, int imageCount) {
+        if (imageCount <= 0 || !StringUtils.hasText(model)) {
+            return false;
+        }
+        String normalized = model.trim().toLowerCase(Locale.ROOT);
+        return normalized.contains("seedance")
+                || normalized.contains("minimax_h3")
+                || normalized.contains("minimax-h3")
+                || normalized.contains("h3_video");
     }
 
     /**

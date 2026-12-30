@@ -88,7 +88,8 @@ public final class VideoPromptReferenceDialect {
 
     /**
      * 单图/限额模式适配（如 DashScope 万相 IMAGE_TO_VIDEO 仅提交首张图）：
-     * 仅保留编号 <= submittedCount 的引用，其余降级为纯角色/场景名称。
+     * 仅保留编号 <= submittedCount 的引用，其余降级为纯角色/场景名称；
+     * 若紧随被降级引用后已出现同名文本，跳过重复拼接以避免产生叠词。
      */
     public static String adaptForSingleImageModel(String prompt, int submittedCount) {
         if (!StringUtils.hasText(prompt)) {
@@ -98,21 +99,34 @@ public final class VideoPromptReferenceDialect {
             return adaptForGenericModel(prompt);
         }
         Map<Integer, String> namesByNum = parseReferenceNames(prompt);
-        Map<Integer, String> replacementByNum = new LinkedHashMap<>();
         Matcher matcher = INLINE_REF_PATTERN.matcher(prompt);
         StringBuilder rewritten = new StringBuilder();
+        int cursor = 0;
         while (matcher.find()) {
+            if (matcher.start() < cursor) {
+                continue;
+            }
+            rewritten.append(prompt, cursor, matcher.start());
             int num = parsePositiveInt(matcher.group(1));
             if (num <= submittedCount) {
-                matcher.appendReplacement(rewritten, Matcher.quoteReplacement(matcher.group(0)));
+                rewritten.append(matcher.group(0));
+                cursor = matcher.end();
                 continue;
             }
             String name = StringUtils.hasText(matcher.group(2))
                     ? matcher.group(2).trim()
                     : namesByNum.getOrDefault(num, "");
-            matcher.appendReplacement(rewritten, Matcher.quoteReplacement(name));
+            if (StringUtils.hasText(name)) {
+                int afterSpaces = skipHorizontalSpaces(prompt, matcher.end());
+                if (prompt.startsWith(name, afterSpaces)) {
+                    cursor = afterSpaces;
+                    continue;
+                }
+            }
+            rewritten.append(name);
+            cursor = matcher.end();
         }
-        matcher.appendTail(rewritten);
+        rewritten.append(prompt, cursor, prompt.length());
         // 清理【参考资产】中超出 submittedCount 的条目
         String result = rewritten.toString();
         if (submittedCount == 1 && result.contains("【参考资产】")) {
@@ -128,12 +142,13 @@ public final class VideoPromptReferenceDialect {
                 }
             }
         }
-        return replacementByNum.isEmpty() ? result.replaceAll("\\n{3,}", "\n\n").trim() : result;
+        return result.replaceAll("\\n{3,}", "\n\n").trim();
     }
 
     /**
      * 通用/海外模型适配（OpenAI 兼容 / Veo / Sora）：
      * 剥离中文【参考资产】块，并将行内 @图片N（名称）替换为干净的资产名，防止标签被渲染为画面文字。
+     * 若紧随 @图片N 后已出现同名文本（如「@图片1 陈钥」），跳过重复拼接以避免产生叠词。
      */
     public static String adaptForGenericModel(String prompt) {
         if (!StringUtils.hasText(prompt)) {
@@ -143,15 +158,41 @@ public final class VideoPromptReferenceDialect {
         String withoutHeader = stripReferenceSection(prompt);
         Matcher matcher = INLINE_REF_PATTERN.matcher(withoutHeader);
         StringBuilder rewritten = new StringBuilder();
+        int cursor = 0;
         while (matcher.find()) {
+            if (matcher.start() < cursor) {
+                continue;
+            }
+            rewritten.append(withoutHeader, cursor, matcher.start());
             int num = parsePositiveInt(matcher.group(1));
             String replacement = StringUtils.hasText(matcher.group(2))
                     ? matcher.group(2).trim()
                     : namesByNum.getOrDefault(num, "");
-            matcher.appendReplacement(rewritten, Matcher.quoteReplacement(replacement));
+            if (StringUtils.hasText(replacement)) {
+                int afterSpaces = skipHorizontalSpaces(withoutHeader, matcher.end());
+                if (withoutHeader.startsWith(replacement, afterSpaces)) {
+                    cursor = afterSpaces;
+                    continue;
+                }
+            }
+            rewritten.append(replacement);
+            cursor = matcher.end();
         }
-        matcher.appendTail(rewritten);
+        rewritten.append(withoutHeader, cursor, withoutHeader.length());
         return rewritten.toString().replaceAll("\\n{3,}", "\n\n").trim();
+    }
+
+    /** 跳过紧跟引用标记之后的水平空白字符（半角空格/制表符/全角空格），返回首个非空白字符下标。 */
+    private static int skipHorizontalSpaces(String text, int index) {
+        int current = index;
+        while (current < text.length()) {
+            char ch = text.charAt(current);
+            if (ch != ' ' && ch != '\t' && ch != '\u3000') {
+                break;
+            }
+            current++;
+        }
+        return current;
     }
 
     /**
