@@ -17,6 +17,7 @@ import { downloadServerMedia, uploadServerMedia } from "@/services/api/server-me
 import type { VideoCompositionTask } from "@/services/api/video-composition";
 import {
     resolveExportCanvasSize,
+    resolveExportTextPosition,
     type EpisodeExportResolution,
     type EpisodeSynthesisSnapshot,
     type SynthesisSnapshotShot,
@@ -65,28 +66,26 @@ function drawTextOverlays(
         ctx.textBaseline = "middle";
         const align = item.alignment === "left" || item.alignment === "right" ? item.alignment : "center";
         ctx.textAlign = align;
-        const x = Math.max(16, Math.min(canvasWidth - 16, (Number.isFinite(item.positionX) ? item.positionX : 0.5) * canvasWidth));
         const y = Math.max(fontSize, Math.min(canvasHeight - fontSize, (Number.isFinite(item.positionY) ? item.positionY : 0.85) * canvasHeight));
         const lines = item.content.split(/\r?\n/);
         const lineHeight = fontSize * 1.25;
         const totalH = lines.length * lineHeight;
         const maxLineWidth = Math.max(...lines.map((line) => ctx.measureText(line).width), 0);
 
-        if (item.backgroundColor && item.backgroundColor !== "transparent") {
-            const padX = Math.round(fontSize * 0.45);
+        const background = item.backgroundColor === "transparent" ? undefined : item.backgroundColor;
+        ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.1));
+        const padX = background ? Math.round(fontSize * 0.45) : ctx.lineWidth / 2;
+        const { x, backgroundX } = resolveExportTextPosition(canvasWidth, item.positionX, maxLineWidth, align, padX);
+        if (background) {
             const padY = Math.round(fontSize * 0.25);
-            let bgX = x - maxLineWidth / 2 - padX;
-            if (align === "left") bgX = x - padX;
-            else if (align === "right") bgX = x - maxLineWidth - padX;
-            ctx.fillStyle = item.backgroundColor;
-            ctx.fillRect(bgX, y - totalH / 2 - padY, maxLineWidth + padX * 2, totalH + padY * 2);
+            ctx.fillStyle = background;
+            ctx.fillRect(backgroundX, y - totalH / 2 - padY, maxLineWidth + padX * 2, totalH + padY * 2);
         }
 
         ctx.fillStyle = item.color || "#ffffff";
         lines.forEach((line, idx) => {
             const lineY = y - totalH / 2 + lineHeight * (idx + 0.5);
             ctx.strokeStyle = "rgba(0,0,0,0.65)";
-            ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.1));
             ctx.lineJoin = "round";
             ctx.strokeText(line, x, lineY);
             ctx.fillText(line, x, lineY);
