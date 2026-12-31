@@ -105,6 +105,10 @@ const PPS_MIN = 16;
 const PPS_MAX = 130;
 /** 时间轴左侧安全留白，保证 0s 处的播放头把手与拖拽热区不被滚动容器裁切。 */
 const TIMELINE_LEFT_PADDING = 8;
+/** 拖动播放头靠近左右边缘时触发轨道自动滚动的阈值与速度（px/s）。 */
+const SCRUB_EDGE_ZONE_PX = 40;
+const SCRUB_EDGE_MIN_SPEED = 240;
+const SCRUB_EDGE_MAX_EXTRA_SPEED = 1100;
 const EMPTY_VOICE_TRACKS: ComicDramaVoiceTrack[] = [];
 const EMPTY_TIMELINE_TEXTS: ComicDramaTimelineText[] = [];
 type TimelineClipDraft = { kind: "text"; item: ComicDramaTimelineTextInput } | { kind: "audio"; item: ComicDramaVoiceTrackInput };
@@ -477,7 +481,14 @@ export function StageStoryboard({
     const configScrollRef = useRef<HTMLDivElement>(null);
     const videoRef = useRef<HTMLVideoElement>(null);
     const isScrubbingRef = useRef<boolean>(false);
-    const scrubStartRef = useRef({ clientX: 0, time: 0 });
+    const scrubPointerOffsetRef = useRef<number>(0);
+    const scrubInitialClientXRef = useRef<number>(0);
+    const scrubPointerClientXRef = useRef<number>(0);
+    const scrubAutoScrollRafRef = useRef<number | null>(null);
+    const scrubLastFrameTsRef = useRef<number>(0);
+    const ppsRef = useRef<number>(pps);
+    const totalDurationRef = useRef<number>(0);
+    ppsRef.current = pps;
 
     const filteredShots = useMemo(() => {
         return shots
@@ -559,6 +570,7 @@ export function StageStoryboard({
     const totalDuration = useMemo(() => {
         return timelineShots.reduce((acc, shot) => acc + getShotDuration(shot), 0);
     }, [timelineShots, getShotDuration]);
+    totalDurationRef.current = totalDuration;
     const filteredDuration = useMemo(() => {
         return filteredShots.reduce((acc, shot) => acc + getShotDuration(shot), 0);
     }, [filteredShots, getShotDuration]);
@@ -1152,10 +1164,39 @@ export function StageStoryboard({
     }, [isPlaying, totalDuration]);
 
     // Timeline navigation helpers
+    const ensureTimeInView = useCallback((timeSec: number) => {
+        const scroller = tlBodyRef.current;
+        if (!scroller || scroller.clientWidth <= 0) return;
+        const playheadX = timeSec * pps + TIMELINE_LEFT_PADDING;
+        const viewLeft = scroller.scrollLeft;
+        const viewRight = viewLeft + scroller.clientWidth;
+        if (playheadX > viewRight - 24) {
+            scroller.scrollLeft = Math.max(0, playheadX - scroller.clientWidth * 0.25);
+        } else if (playheadX < viewLeft + 16) {
+            scroller.scrollLeft = Math.max(0, playheadX - 24);
+        }
+    }, [pps]);
+
+    useEffect(() => {
+        if (!isPlaying || isScrubbingRef.current) return;
+        const scroller = tlBodyRef.current;
+        if (!scroller || scroller.clientWidth <= 0) return;
+        const playheadX = currentTime * pps + TIMELINE_LEFT_PADDING;
+        const viewLeft = scroller.scrollLeft;
+        const viewRight = viewLeft + scroller.clientWidth;
+        if (playheadX > viewRight - 40) {
+            scroller.scrollLeft = Math.max(0, playheadX - scroller.clientWidth * 0.2);
+        } else if (playheadX < viewLeft + 8) {
+            scroller.scrollLeft = Math.max(0, playheadX - 24);
+        }
+    }, [currentTime, isPlaying, pps]);
+
     const seekToShotStart = (index: number) => {
         setSelectedShotId(null);
         setSelectedTimelineNode(null);
-        setCurrentTime((shotIntervals[index]?.startMs || 0) / 1000 + 0.05);
+        const targetTime = (shotIntervals[index]?.startMs || 0) / 1000 + 0.05;
+        setCurrentTime(targetTime);
+        ensureTimeInView(targetTime);
     };
 
     const handlePrevShot = () => {
@@ -1193,10 +1234,94 @@ export function StageStoryboard({
         if (time === undefined) return;
         event.preventDefault();
         event.stopPropagation();
-        seekTimelineTime(time);
+        const nextTime = Math.min(Math.max(time, 0), totalDuration);
+        seekTimelineTime(nextTime);
+        ensureTimeInView(nextTime);
     };
 
-    // 仅从播放头开始拖动，按下时保留原时间，避免命中区边缘造成跳动。
+    const stopScrubAutoScroll = useCallback(() => {
+        if (scrubAutoScrollRafRef.current !== null) {
+            cancelAnimationFrame(scrubAutoScrollRafRef.current);
+            scrubAutoScrollRafRef.current = null;
+        }
+        scrubLastFrameTsRef.current = 0;
+    }, []);
+
+    useEffect(() => () => stopScrubAutoScroll(), [stopScrubAutoScroll]);
+
+    const updateScrubFromPointer = useCallback((clientX: number) => {
+        const scroller = tlBodyRef.current;
+        if (!scroller) return;
+        const rect = scroller.getBoundingClientRect();
+        const minViewportX = TIMELINE_LEFT_PADDING;
+        const maxViewportX = Math.max(TIMELINE_LEFT_PADDING, scroller.clientWidth - TIMELINE_LEFT_PADDING);
+        const playheadViewportX = Math.min(
+            Math.max(clientX - rect.left - scrubPointerOffsetRef.current, minViewportX),
+            maxViewportX
+        );
+        const nextTime = Math.min(
+            Math.max((scroller.scrollLeft + playheadViewportX - TIMELINE_LEFT_PADDING) / ppsRef.current, 0),
+            totalDurationRef.current
+        );
+        setCurrentTime(nextTime);
+        setHoverTime(nextTime);
+    }, []);
+
+    const startScrubbing = useCallback((pointerId: number, clientX: number, pointerOffsetPx: number) => {
+        stopScrubAutoScroll();
+        isScrubbingRef.current = true;
+        scrubPointerOffsetRef.current = pointerOffsetPx;
+        scrubInitialClientXRef.current = clientX;
+        scrubPointerClientXRef.current = clientX;
+        scrubLastFrameTsRef.current = 0;
+        if (tlBodyRef.current) {
+            try {
+                tlBodyRef.current.setPointerCapture(pointerId);
+            } catch {}
+        }
+
+        const stepScrubAutoScroll = (now: number) => {
+            if (!isScrubbingRef.current) {
+                stopScrubAutoScroll();
+                return;
+            }
+            const scroller = tlBodyRef.current;
+            if (!scroller) {
+                stopScrubAutoScroll();
+                return;
+            }
+            const lastTs = scrubLastFrameTsRef.current;
+            scrubLastFrameTsRef.current = now;
+            if (lastTs > 0) {
+                const dtSec = Math.min((now - lastTs) / 1000, 0.05);
+                const rect = scroller.getBoundingClientRect();
+                const currentClientX = scrubPointerClientXRef.current;
+                const maxScrollLeft = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+                const canScrollRight = currentClientX > rect.right || currentClientX >= scrubInitialClientXRef.current + 4;
+                const canScrollLeft = currentClientX < rect.left || currentClientX <= scrubInitialClientXRef.current - 4;
+                let scrollDelta = 0;
+                if (canScrollRight && currentClientX > rect.right - SCRUB_EDGE_ZONE_PX && scroller.scrollLeft < maxScrollLeft) {
+                    const ratio = Math.min((currentClientX - (rect.right - SCRUB_EDGE_ZONE_PX)) / SCRUB_EDGE_ZONE_PX, 1);
+                    scrollDelta = (SCRUB_EDGE_MIN_SPEED + ratio * SCRUB_EDGE_MAX_EXTRA_SPEED) * dtSec;
+                } else if (canScrollLeft && currentClientX < rect.left + SCRUB_EDGE_ZONE_PX && scroller.scrollLeft > 0) {
+                    const ratio = Math.min((rect.left + SCRUB_EDGE_ZONE_PX - currentClientX) / SCRUB_EDGE_ZONE_PX, 1);
+                    scrollDelta = -(SCRUB_EDGE_MIN_SPEED + ratio * SCRUB_EDGE_MAX_EXTRA_SPEED) * dtSec;
+                }
+                if (scrollDelta !== 0) {
+                    const prevScrollLeft = scroller.scrollLeft;
+                    scroller.scrollLeft = Math.min(Math.max(prevScrollLeft + scrollDelta, 0), maxScrollLeft);
+                    if (scroller.scrollLeft !== prevScrollLeft) {
+                        updateScrubFromPointer(currentClientX);
+                    }
+                }
+            }
+            scrubAutoScrollRafRef.current = requestAnimationFrame(stepScrubAutoScroll);
+        };
+
+        scrubAutoScrollRafRef.current = requestAnimationFrame(stepScrubAutoScroll);
+    }, [stopScrubAutoScroll, updateScrubFromPointer]);
+
+    // 仅从播放头开始拖动，按下时保留指针偏移，避免命中区边缘造成跳动。
     const handlePointerDown = (e: React.PointerEvent) => {
         if (e.button !== 0) return;
         e.stopPropagation();
@@ -1204,26 +1329,25 @@ export function StageStoryboard({
         setSelectedShotId(null);
         setSelectedTimelineNode(null);
         setSelectedPreviewTextId(null);
-        isScrubbingRef.current = true;
-        scrubStartRef.current = { clientX: e.clientX, time: currentTime };
-        if (tlBodyRef.current) {
-            try {
-                tlBodyRef.current.setPointerCapture(e.pointerId);
-            } catch {}
-        }
+        const scroller = tlBodyRef.current;
+        const pointerOffsetPx = scroller
+            ? (e.clientX - scroller.getBoundingClientRect().left + scroller.scrollLeft) - (currentTime * pps + TIMELINE_LEFT_PADDING)
+            : 0;
+        startScrubbing(e.pointerId, e.clientX, pointerOffsetPx);
     };
 
     const handlePointerMove = (e: React.PointerEvent) => {
-        const t = timeFromClientX(e.clientX);
-        setHoverTime(t);
         if (isScrubbingRef.current) {
-            const { clientX, time } = scrubStartRef.current;
-            setCurrentTime(Math.min(Math.max(time + (e.clientX - clientX) / pps, 0), totalDuration));
+            scrubPointerClientXRef.current = e.clientX;
+            updateScrubFromPointer(e.clientX);
+            return;
         }
+        setHoverTime(timeFromClientX(e.clientX));
     };
 
     const handlePointerUp = (e: React.PointerEvent) => {
         isScrubbingRef.current = false;
+        stopScrubAutoScroll();
         if (tlBodyRef.current) {
             try {
                 tlBodyRef.current.releasePointerCapture(e.pointerId);
@@ -1232,7 +1356,9 @@ export function StageStoryboard({
     };
 
     const handlePointerLeave = () => {
-        setHoverTime(null);
+        if (!isScrubbingRef.current) {
+            setHoverTime(null);
+        }
     };
 
     // Zoom handlers
@@ -2594,13 +2720,7 @@ export function StageStoryboard({
                                     if (event.button !== 0) return;
                                     const nextTime = timeFromClientX(event.clientX);
                                     seekTimelineTime(nextTime);
-                                    isScrubbingRef.current = true;
-                                    scrubStartRef.current = { clientX: event.clientX, time: nextTime };
-                                    if (tlBodyRef.current) {
-                                        try {
-                                            tlBodyRef.current.setPointerCapture(event.pointerId);
-                                        } catch {}
-                                    }
+                                    startScrubbing(event.pointerId, event.clientX, 0);
                                 }}
                                 onKeyDown={handleRulerKeyDown}
                                 title={translate("comicDrama.clickToSeekUseArrowKeysToAdjustAndHome")}
