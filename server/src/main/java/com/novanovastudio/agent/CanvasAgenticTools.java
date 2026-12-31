@@ -660,6 +660,9 @@ public class CanvasAgenticTools {
             if (!args.containsKey("imageResolution") && StringUtils.hasText(settings.resolution())) {
                 args.put("imageResolution", settings.resolution());
             }
+            if (!args.containsKey("midjourney") && settings.midjourney() != null && !settings.midjourney().isEmpty()) {
+                args.put("midjourney", settings.midjourney());
+            }
             if (settings.generationStyleSnapshots() != null && !settings.generationStyleSnapshots().isEmpty()) {
                 args.put("generationStyleSnapshots", settings.generationStyleSnapshots());
             }

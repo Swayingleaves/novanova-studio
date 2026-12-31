@@ -254,6 +254,9 @@ public class CreationPlanExecutor {
             if (StringUtils.hasText(settings.resolution())) arguments.put("resolution", settings.resolution());
             if (StringUtils.hasText(settings.quality())) arguments.put("quality", settings.quality());
             if (settings.count() != null) arguments.put("count", settings.count());
+            if (settings.midjourney() != null && !settings.midjourney().isEmpty()) {
+                arguments.put("midjourney", settings.midjourney());
+            }
         }
         arguments.put("entrySource", entrySource);
         return arguments;
@@ -1378,6 +1381,9 @@ public class CreationPlanExecutor {
                 if (StringUtils.hasText(settings.quality())) arguments.put("quality", settings.quality());
                 if (settings.count() != null) arguments.put("count", settings.count());
             }
+            if (settings.midjourney() != null && !settings.midjourney().isEmpty()) {
+                arguments.put("midjourney", settings.midjourney());
+            }
         }
     }
 
@@ -1764,6 +1770,9 @@ public class CreationPlanExecutor {
         arguments.put("videoGenerationMode", definition == null ? configuredVideoMode : definition.videoGenerationMode(task, configuredVideoMode));
         if (styles != null && !styles.isEmpty()) arguments.put("generationStyleSnapshots", styles);
         if (skillSnapshot != null && !skillSnapshot.isEmpty()) arguments.put("internal_skill_snapshot", skillSnapshot);
+        if (!"video".equals(task == null ? null : task.taskType()) && settings.midjourney() != null && !settings.midjourney().isEmpty()) {
+            arguments.put("midjourney", settings.midjourney());
+        }
         return arguments;
     }
 

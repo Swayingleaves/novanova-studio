@@ -343,6 +343,14 @@ const PROMPT_TOTAL_LIMIT_BY_VERSION: Record<EvolinkMidjourneyVersion, number> = 
     v7: 8192,
 };
 
+function isValidSrefToken(token: string): boolean {
+    if (!token) return false;
+    if (token.toLowerCase() === "random") return true;
+    if (/^\d+(?:::\d+(?:\.\d+)?)?$/.test(token)) return true;
+    const withoutWeight = token.replace(/::\d+(?:\.\d+)?$/, "");
+    return isHttpUrl(withoutWeight);
+}
+
 function splitLeadingHttpUrls(prompt: string): { leadingUrls: string[]; body: string } {
     const tokens = prompt.trim().split(/\s+/).filter(Boolean);
     const leadingUrls: string[] = [];
@@ -351,7 +359,12 @@ function splitLeadingHttpUrls(prompt: string): { leadingUrls: string[]; body: st
         leadingUrls.push(tokens[index]);
         index += 1;
     }
-    return { leadingUrls, body: tokens.slice(index).join(" ") };
+    const remainder = tokens.slice(index).join(" ");
+    const flagMatch = remainder.match(/(?:^|\s)--[a-z]+(?=\s|$)/i);
+    const body = flagMatch && flagMatch.index !== undefined
+        ? remainder.slice(0, flagMatch.index).trim()
+        : remainder;
+    return { leadingUrls, body };
 }
 
 export function validateMidjourneyParams(
@@ -407,7 +420,7 @@ export function validateMidjourneyParams(
     const sref = trimOptionalText(input.sref);
     if (sref && sref.toLowerCase() !== "random") {
         const urls = sref.split(/\s+/).filter(Boolean);
-        if (!urls.every(isHttpUrl)) {
+        if (!urls.every(isValidSrefToken)) {
             errors.push(translate("generation.mjErrInvalidSref"));
         }
     }

@@ -28,6 +28,8 @@ public final class EvolinkMidjourneySupport {
 
     /** seed 参数最大允许值（32 位无符号整数上限）。 */
     private static final long MAX_SEED = 4294967295L;
+    /** 单张输入图片 URL 最大长度。 */
+    private static final int MAX_IMAGE_URL_LENGTH = 1024;
 
     /** V8.2 正文描述最大长度。 */
     private static final int V8_2_MAX_BODY_LENGTH = 1024;
@@ -44,7 +46,7 @@ public final class EvolinkMidjourneySupport {
     private static final Pattern URL_TOKEN_PATTERN = Pattern.compile("(?i)^https?://\\S+$");
     /** 识别手写 Midjourney flag 的正则（支持独立开头或空白分隔）。 */
     private static final Pattern FLAG_PATTERN = Pattern.compile(
-            "(?:^|\\s)(--(?:ar|chaos|c|stylize|s|exp|quality|q|raw|tile|no|seed|iw|sref|sw|sv|weird|w|p|oref|ow|cref|cw|stop))(?=\\s|$)",
+            "(?:^|\\s)(--(?:ar|chaos|c|stylize|s|exp|quality|q|raw|tile|no|seed|iw|sref|sw|sv|weird|w|p|oref|ow|cref|cw|stop|edit))(?=\\s|$)",
             Pattern.CASE_INSENSITIVE);
 
     /** V8.2/V8.1 允许的速度模式。 */
@@ -58,7 +60,7 @@ public final class EvolinkMidjourneySupport {
     private static final Set<Integer> V8_1_DETAIL_QUALITIES = Set.of(1, 4);
     private static final Set<Integer> V7_DETAIL_QUALITIES = Set.of(1, 2, 4);
     /** V8.2/V8.1 禁止的旧版或跨版本 flag。 */
-    private static final List<String> V8_FORBIDDEN_FLAGS = List.of("oref", "ow", "cref", "cw", "stop");
+    private static final List<String> V8_FORBIDDEN_FLAGS = List.of("oref", "ow", "cref", "cw", "stop", "edit");
 
     /** 禁止实例化工具类。 */
     private EvolinkMidjourneySupport() {
@@ -159,6 +161,8 @@ public final class EvolinkMidjourneySupport {
         if (totalImages > MAX_REFERENCE_IMAGES) {
             throw invalid("business.midjourneyTooManyImages", MAX_REFERENCE_IMAGES);
         }
+        validateImageUrlLengths(normalizedImageUrls);
+        validateImageUrlLengths(parsed.leadingImageUrls());
 
         // 解析结构化字段（空串与 null 视为缺省）。
         String speed = readEnumText(mj, "speed", "fast").toLowerCase(Locale.ROOT);
@@ -191,6 +195,10 @@ public final class EvolinkMidjourneySupport {
         String personalize = readTrimmedString(mj, "personalize");
         String oref = readTrimmedString(mj, "oref");
         Integer ow = readIntegerInRange(mj, "ow", 1, 1000);
+        validateSrefUrlLengths(sref);
+        validateSrefUrlLengths(handwritten.get("sref"));
+        validateSingleImageUrlLength(oref);
+        validateSingleImageUrlLength(handwritten.get("oref"));
 
         // 校验 --q / detailQuality 允许集合（手写值可解析为数值时同样校验）。
         int effectiveQ = validateAndResolveDetailQuality(version, detailQuality, handwritten);
@@ -591,6 +599,51 @@ public final class EvolinkMidjourneySupport {
             }
         }
         return result;
+    }
+
+    /**
+     * 校验列表中每张输入图片 URL 长度不超过上限。
+     *
+     * @param urls List<String> 图片 URL 列表
+     * @throws BusinessException 任意 URL 超过 1024 字符时抛出
+     */
+    private static void validateImageUrlLengths(List<String> urls) {
+        if (urls == null || urls.isEmpty()) {
+            return;
+        }
+        for (String url : urls) {
+            validateSingleImageUrlLength(url);
+        }
+    }
+
+    /**
+     * 校验单张输入图片 URL 长度不超过上限（忽略非空值之外的空值）。
+     *
+     * @param url String 单个 URL 字符串
+     * @throws BusinessException URL 超过 1024 字符时抛出
+     */
+    private static void validateSingleImageUrlLength(String url) {
+        if (StringUtils.hasText(url) && url.trim().length() > MAX_IMAGE_URL_LENGTH) {
+            throw invalid("business.midjourneyImageUrlTooLong", MAX_IMAGE_URL_LENGTH);
+        }
+    }
+
+    /**
+     * 校验 --sref 参数中的 HTTP(S) URL 长度不超过上限（先剥离可选 ::权重 后缀）。
+     *
+     * @param rawSref String 结构化或手写的 --sref 参数值
+     * @throws BusinessException 任意 HTTP(S) URL 超过 1024 字符时抛出
+     */
+    private static void validateSrefUrlLengths(String rawSref) {
+        if (!StringUtils.hasText(rawSref)) {
+            return;
+        }
+        for (String token : rawSref.trim().split("\\s+")) {
+            String withoutWeight = token.replaceFirst("::\\d+(?:\\.\\d+)?$", "");
+            if (URL_TOKEN_PATTERN.matcher(withoutWeight).matches() && withoutWeight.length() > MAX_IMAGE_URL_LENGTH) {
+                throw invalid("business.midjourneyImageUrlTooLong", MAX_IMAGE_URL_LENGTH);
+            }
+        }
     }
 
     /**

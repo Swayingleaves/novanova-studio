@@ -188,6 +188,21 @@ test("validateMidjourneyParams 校验空提示词、种子、URL、互斥与 exp
     assert.ok(validateMidjourneyParams("v8.1", {}, { prompt: "a".repeat(1025), referenceCount: 0 }).errors.length > 0);
     assert.ok(validateMidjourneyParams("v7", {}, { prompt: "a".repeat(8193), referenceCount: 0 }).errors.length > 0);
 
+    // V8.2 正文剥离尾部 --参数 后校验 1024 限制
+    const tailFlags = ` --sref https://example.com/${"s".repeat(220)}.png --no ${"x".repeat(60)}`;
+    assert.equal(
+        validateMidjourneyParams("v8.2", {}, { prompt: `${"a".repeat(900)}${tailFlags}`, referenceCount: 0 }).errors.length,
+        0,
+    );
+    assert.ok(
+        validateMidjourneyParams("v8.2", {}, { prompt: `${"a".repeat(1025)}${tailFlags}`, referenceCount: 0 }).errors.length > 0,
+    );
+
+    // --sref 支持数字风格码及 URL/风格码可选权重，仍拦截非法字符串
+    assert.equal(validateMidjourneyParams("v8.2", { sref: "123456789" }, { prompt: "cat", referenceCount: 0 }).errors.length, 0);
+    assert.equal(validateMidjourneyParams("v8.2", { sref: "https://a.jpg::2 987654::1" }, { prompt: "cat", referenceCount: 0 }).errors.length, 0);
+    assert.ok(validateMidjourneyParams("v8.2", { sref: "not-a-url" }, { prompt: "cat", referenceCount: 0 }).errors.length > 0);
+
     // 依赖预检：--sref / --oref 需正文、--iw 需参考图、纯多图无正文禁止 --s / --w
     assert.ok(validateMidjourneyParams("v8.2", { sref: "random" }, { prompt: "https://example.com/a.png https://example.com/b.png", referenceCount: 0 }).errors.length > 0);
     assert.ok(validateMidjourneyParams("v7", { oref: "https://example.com/o.png" }, { prompt: "", referenceCount: 2 }).errors.length > 0);

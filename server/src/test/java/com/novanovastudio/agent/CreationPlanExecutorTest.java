@@ -526,6 +526,71 @@ class CreationPlanExecutorTest {
     }
 
     /**
+     * 图片页 Chat 模式直接生成时必须将 CreationSettings.midjourney 原样透传到 ImageProfile 工具参数。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldForwardMidjourneySettingsInDirectGeneration() {
+        AgentLoopProfile imageProfile = mock(AgentLoopProfile.class);
+        when(imageProfile.name()).thenReturn("generation");
+        when(imageProfile.executeTool(anyLong(), anyString(), anyMap(), anyString(), any(), any(), anyString(), anyString()))
+                .thenReturn(Mono.just(new ToolResult(true, "ok", Map.of())));
+        CreationPlanExecutor directExecutor = new CreationPlanExecutor(
+                agentFactory,
+                promptOptimizationService,
+                planRepository,
+                mock(AgentEventEmitter.class),
+                executionRegistry,
+                mock(AiTaskService.class),
+                frontendToolExecutor,
+                List.of(imageProfile),
+                new CreationRecoveryPlanValidator(new CreationPlanValidator(new AgentToolRegistry())),
+                mock(SkillService.class));
+        Map<String, Object> midjourney = Map.of("speed", "draft", "quality", "standard");
+        CreationSettings settings = new CreationSettings("ch::mj-v8.2", "9:16", "2K", "medium", 1,
+                null, null, null, null, null, null, null, null, null, null, null, null, midjourney);
+        AgentChatRequest chatRequest = new AgentChatRequest("session-1", CreationEntrySource.IMAGE_PAGE,
+                "生成一张直播截图", Map.of(), List.of(), List.of(), List.of(), settings, null,
+                null, null, null, "chat", null, null, null);
+
+        StepVerifier.create(directExecutor.executeDirectGeneration(1L, "session-1", chatRequest))
+                .assertNext(result -> Assertions.assertTrue(result.ok()))
+                .verifyComplete();
+
+        ArgumentCaptor<Map<String, Object>> argsCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(imageProfile).executeTool(anyLong(), anyString(), argsCaptor.capture(), anyString(), any(), any(), anyString(), anyString());
+        Assertions.assertEquals(midjourney, argsCaptor.getValue().get("midjourney"));
+        Assertions.assertEquals("9:16", argsCaptor.getValue().get("size"));
+        Assertions.assertEquals("ch::mj-v8.2", argsCaptor.getValue().get("model"));
+    }
+
+    /**
+     * 计划执行阶段组装图片任务参数时必须透传 CreationSettings.midjourney，视频任务不透传。
+     *
+     * @throws Exception 反射调用失败时抛出
+     */
+    @Test
+    void shouldApplyMidjourneySettingsOnlyForImageTasksInPlanExecution() throws Exception {
+        Map<String, Object> midjourney = Map.of("speed", "draft");
+        CreationSettings settings = new CreationSettings("ch::mj-v8.2", "9:16", "2K", "medium", 1,
+                "5", false, null, null, null, null, "ch::video", null, null, null, null, null, midjourney);
+        CreationTask imageTask = new CreationTask("img-1", "image", "generate", "测试图", List.of(), "", Map.of());
+        CreationTask videoTask = new CreationTask("vid-1", "video", "generate", "测试视频", List.of(), "", Map.of());
+        Method applyMethod = CreationPlanExecutor.class.getDeclaredMethod("applyGenerationSettings",
+                Map.class, CreationSettings.class, CreationTask.class,
+                com.novanovastudio.agent.workflow.VideoWorkflowDefinition.class, String.class);
+        applyMethod.setAccessible(true);
+
+        Map<String, Object> imageArgs = new LinkedHashMap<>();
+        applyMethod.invoke(executor, imageArgs, settings, imageTask, null, null);
+        Assertions.assertEquals(midjourney, imageArgs.get("midjourney"));
+
+        Map<String, Object> videoArgs = new LinkedHashMap<>();
+        applyMethod.invoke(executor, videoArgs, settings, videoTask, null, "text-to-video");
+        Assertions.assertFalse(videoArgs.containsKey("midjourney"));
+    }
+
+    /**
      * 构造画布计划。
      *
      * @param tasks List<CreationTask> 任务列表

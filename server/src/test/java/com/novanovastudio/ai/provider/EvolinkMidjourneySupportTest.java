@@ -192,6 +192,8 @@ class EvolinkMidjourneySupportTest {
                 EvolinkMidjourneySupport.buildPayload("mj-v8.2", "cat --cref https://x.png", Map.of(), List.of()));
         Assertions.assertThrows(BusinessException.class, () ->
                 EvolinkMidjourneySupport.buildPayload("mj-v8.1", "cat --stop 80", Map.of(), List.of()));
+        Assertions.assertThrows(BusinessException.class, () ->
+                EvolinkMidjourneySupport.buildPayload("mj-v8.2", "cat --edit", Map.of(), List.of()));
         // V8.1 禁止 --sv，detailQuality 仅允许 1|4
         Assertions.assertThrows(BusinessException.class, () ->
                 EvolinkMidjourneySupport.buildPayload("mj-v8.1", "cat --sref random --sv 6", Map.of(), List.of()));
@@ -256,5 +258,14 @@ class EvolinkMidjourneySupportTest {
                 EvolinkMidjourneySupport.buildPayload("mj-v8.1", "a".repeat(1025), Map.of(), List.of()));
         Assertions.assertThrows(BusinessException.class, () ->
                 EvolinkMidjourneySupport.buildPayload("mj-v7", "a".repeat(8193), Map.of(), List.of()));
+
+        // 单张输入图片 URL 长度限制（≤ 1024）
+        String overlongUrl = "https://example.com/" + "u".repeat(1010) + ".png";
+        Assertions.assertThrows(BusinessException.class, () ->
+                EvolinkMidjourneySupport.buildPayload("mj-v8.2", "cat", Map.of(), List.of(overlongUrl)));
+        Assertions.assertThrows(BusinessException.class, () ->
+                EvolinkMidjourneySupport.buildPayload("mj-v8.2", "cat", Map.of("midjourney", Map.of("sref", overlongUrl + "::2")), List.of()));
+        Assertions.assertThrows(BusinessException.class, () ->
+                EvolinkMidjourneySupport.buildPayload("mj-v8.2", "cat --sref " + overlongUrl, Map.of(), List.of()));
     }
 }
