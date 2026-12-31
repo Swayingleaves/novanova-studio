@@ -14,6 +14,7 @@ import {
     ChevronUp,
     FileCheck2,
     MessageSquarePlus,
+    PanelRightClose,
     SlidersHorizontal,
     Sparkles,
     Trash2,
@@ -454,7 +455,17 @@ function parseMessageMeta(raw?: string | null): ParsedMessageMeta {
 }
 
 /** 剧本工作台右侧 Nana助手对话面板（与画布 Nana助手保持一致的视觉、任务卡片与弹簧对话动效，完整保留全部 20 项动作与审核草稿流程）。 */
-export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { section: ScriptWorkspaceSection; selectedEpisodeId: string; cardTarget?: CardAiTarget }) {
+export function ScriptAiPanel({
+    section,
+    selectedEpisodeId,
+    cardTarget,
+    onCollapse,
+}: {
+    section: ScriptWorkspaceSection;
+    selectedEpisodeId: string;
+    cardTarget?: CardAiTarget;
+    onCollapse?: () => void;
+}) {
     const translate = useTranslation();
     const assistantName = translate("script.aiScriptAssistant");
     const { message } = App.useApp();
@@ -2156,6 +2167,18 @@ export function ScriptAiPanel({ section, selectedEpisodeId, cardTarget }: { sect
                             <MessageSquarePlus className="size-4" />
                         </button>
                     </Tooltip>
+                    {onCollapse ? (
+                        <Tooltip title={`收起${assistantName}`}>
+                            <button
+                                type="button"
+                                onClick={onCollapse}
+                                className="grid size-7 cursor-pointer place-items-center rounded-lg text-[var(--studio-muted)]! opacity-70 transition hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]! hover:opacity-100 focus-visible:outline-2 focus-visible:outline-[var(--studio-action)]"
+                                aria-label={`收起${assistantName}`}
+                            >
+                                <PanelRightClose className="size-4" />
+                            </button>
+                        </Tooltip>
+                    ) : null}
                 </div>
             </div>
 

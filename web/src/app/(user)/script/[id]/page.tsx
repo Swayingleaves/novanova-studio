@@ -33,6 +33,7 @@ import { createScriptScene } from "@/features/script/lib/script-episode-editing"
 import { useScriptStore } from "@/features/script/stores/use-script-store";
 import type { ProductionReadiness, ScriptSourceFocus, ScriptWorkspaceSection } from "@/features/script/types";
 import { useResizableRightPanel } from "@/shared/hooks/use-resizable-right-panel";
+import { NANA_COLLAPSED_RAIL_WIDTH, NanaCollapsedRail } from "@/shared/components/nana-agent-ui";
 import styles from "./script-directory.module.css";
 
 /** 左侧目录的一级分组：直导项目显示「直导预览 + 原文」，小说改编显示「小说」三步，纯原创隐藏空「小说」组。 */
@@ -101,6 +102,55 @@ export default function ScriptWorkspacePage() {
     const setAiTarget = useScriptStore((state) => state.setAiTarget);
     const assistantOpen = useScriptStore((state) => state.assistantOpen);
     const setAssistantOpen = useScriptStore((state) => state.setAssistantOpen);
+    const drafts = useScriptStore((state) => state.drafts);
+    const pendingNovelAction = useScriptStore((state) => state.pendingNovelAction);
+    const aiActionRequest = useScriptStore((state) => state.aiActionRequest);
+    const storyBibleJob = useScriptStore((state) => state.storyBibleJob);
+    const wholeBookJob = useScriptStore((state) => state.wholeBookJob);
+    const episodeBodiesJob = useScriptStore((state) => state.episodeBodiesJob);
+    const [desktopAssistantCollapsed, setDesktopAssistantCollapsed] = useState(false);
+    const [isDesktopXl, setIsDesktopXl] = useState(true);
+    useEffect(() => {
+        const media = window.matchMedia("(min-width: 1280px)");
+        const sync = () => setIsDesktopXl(media.matches);
+        sync();
+        media.addEventListener("change", sync);
+        return () => media.removeEventListener("change", sync);
+    }, []);
+    const setAssistantCollapsed = useCallback((collapsed: boolean) => {
+        setDesktopAssistantCollapsed(collapsed);
+        try {
+            window.localStorage.setItem("novanova:script-nana-collapsed", collapsed ? "1" : "0");
+        } catch {
+            // 忽略隐私模式或配额导致的存储异常
+        }
+    }, []);
+    const openAssistant = useCallback(() => {
+        const isDesktop = typeof window === "undefined" || window.matchMedia("(min-width: 1280px)").matches;
+        if (isDesktop) {
+            setAssistantCollapsed(false);
+        } else {
+            setAssistantOpen(true);
+        }
+    }, [setAssistantCollapsed, setAssistantOpen]);
+    useEffect(() => {
+        try {
+            if (window.localStorage.getItem("novanova:script-nana-collapsed") === "1") {
+                setDesktopAssistantCollapsed(true);
+            }
+        } catch {
+            // 忽略存储读取异常
+        }
+    }, []);
+    useEffect(() => {
+        if (pendingNovelAction || aiActionRequest) {
+            openAssistant();
+        }
+    }, [aiActionRequest, openAssistant, pendingNovelAction]);
+    const pendingDraftCount = drafts.filter((item) => item.status === "pending").length;
+    const hasActiveNovelJob = [storyBibleJob?.status, wholeBookJob?.status, episodeBodiesJob?.status].some(
+        (status) => status === "queued" || status === "running",
+    );
     const [section, setSection] = useState<ScriptWorkspaceSection>("overview");
     const [selectedEpisodeId, setSelectedEpisodeId] = useState("");
     const [selectedSceneId, setSelectedSceneId] = useState("");
@@ -146,6 +196,7 @@ export default function ScriptWorkspacePage() {
         maxWidth: 720,
         minMainWidth: directoryWidth + 420,
         storageKey: "novanova:script-nana-width",
+        onCollapse: () => setAssistantCollapsed(true),
     });
 
     useEffect(() => {
@@ -181,7 +232,7 @@ export default function ScriptWorkspacePage() {
         const deepLink = pendingDeepLinkRef.current;
         if (deepLink) {
             pendingDeepLinkRef.current = null;
-            if (deepLink.openDrafts) setAssistantOpen(true);
+            if (deepLink.openDrafts) openAssistant();
             if (deepLink.section) setSection(deepLink.section);
             if (deepLink.episodeId && project.episodes.some((ep) => ep.id === deepLink.episodeId)) {
                 const targetEp = project.episodes.find((ep) => ep.id === deepLink.episodeId)!;
@@ -204,7 +255,7 @@ export default function ScriptWorkspacePage() {
         setSelectedEpisodeId(first?.id || "");
         setSelectedSceneId("");
         setAiTarget(first ? { targetType: "episode", targetId: first.id, label: first.title } : null);
-    }, [params.id, project, selectedEpisodeId, setAiTarget, setAssistantOpen]);
+    }, [params.id, project, selectedEpisodeId, setAiTarget, openAssistant]);
 
     // 切板块保留 Zustand 内存态，不再弹阻断弹窗，也不静默写后端误伤漫剧下游修订。
     const selectSection = (next: ScriptWorkspaceSection) => {
@@ -381,7 +432,7 @@ export default function ScriptWorkspacePage() {
         setReadinessModalOpen(false);
         const nav = resolveReadinessNavigation(targetSection);
         if (nav.kind === "aiDrafts") {
-            setAssistantOpen(true);
+            openAssistant();
             return;
         }
         applySection(nav.section);
@@ -448,39 +499,53 @@ export default function ScriptWorkspacePage() {
                         <span className="absolute left-1/2 top-1/2 h-12 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--studio-muted)] opacity-0 transition-opacity group-hover:opacity-60 group-focus-visible:opacity-80 group-active:opacity-100" />
                     </button>
                 </aside>
-                {section === "episodes" ? <ScriptEpisodeReader selectedEpisodeId={selectedEpisodeId} selectedSceneId={selectedSceneId} sceneEditRequestId={sceneEditRequestId} onSceneEditRequestHandled={() => setSceneEditRequestId("")} onSelectEpisode={selectEpisode} onSelectScene={selectScene} onOpenAiGeneration={() => setAssistantOpen(true)} /> : section === "outline" ? <ScriptOutlineWorkspace key={project.id} onOpenAiGeneration={() => setAssistantOpen(true)} /> : section === "directImport" ? <ScriptDirectImportPanel onOpenEpisodes={() => applySection("episodes")} onOpenSource={() => applySection("source")} onOpenComicDrama={() => void openProduction()} /> : section === "source" ? <ScriptSourcePanel focus={sourceFocus} /> : section === "storyBible" ? <StoryBiblePanel onOpenSource={(start, end) => { setSourceFocus({ start, end, key: nanoid() }); setSection("source"); }} /> : section === "adaptation" ? <NovelAdaptationPanel onOpenStoryBible={() => setSection("storyBible")} /> : <>
+                {section === "episodes" ? <ScriptEpisodeReader selectedEpisodeId={selectedEpisodeId} selectedSceneId={selectedSceneId} sceneEditRequestId={sceneEditRequestId} onSceneEditRequestHandled={() => setSceneEditRequestId("")} onSelectEpisode={selectEpisode} onSelectScene={selectScene} onOpenAiGeneration={openAssistant} /> : section === "outline" ? <ScriptOutlineWorkspace key={project.id} onOpenAiGeneration={openAssistant} /> : section === "directImport" ? <ScriptDirectImportPanel onOpenEpisodes={() => applySection("episodes")} onOpenSource={() => applySection("source")} onOpenComicDrama={() => void openProduction()} /> : section === "source" ? <ScriptSourcePanel focus={sourceFocus} /> : section === "storyBible" ? <StoryBiblePanel onOpenSource={(start, end) => { setSourceFocus({ start, end, key: nanoid() }); setSection("source"); }} /> : section === "adaptation" ? <NovelAdaptationPanel onOpenStoryBible={() => setSection("storyBible")} /> : <>
                     <section className="min-h-0 overflow-y-auto p-4 sm:p-6"><div className="mx-auto max-w-5xl rounded-xl border border-[var(--studio-line)] bg-[var(--studio-panel-solid)] p-4 sm:p-6"><ScriptSectionEditor section={section} /></div></section>
                 </>}
                 {AI_PANEL_SECTIONS.includes(section) ? (
                     <div
-                        className={`relative hidden h-full min-h-0 shrink-0 flex-col border-l border-[var(--studio-line)] xl:flex ${assistantResizing ? "select-none" : "transition-[width] duration-150 ease-out motion-reduce:transition-none"}`}
-                        style={{ width: assistantWidth }}
+                        className={`relative hidden h-full min-h-0 shrink-0 flex-col border-l border-[var(--studio-line)] bg-[var(--studio-panel-solid)] xl:flex ${assistantResizing ? "select-none" : "transition-[width] duration-150 ease-out motion-reduce:transition-none"}`}
+                        style={{ width: desktopAssistantCollapsed ? NANA_COLLAPSED_RAIL_WIDTH : assistantWidth }}
                     >
-                        <button
-                            type="button"
-                            className="group absolute inset-y-0 left-0 z-40 w-3 -translate-x-1/2 cursor-col-resize touch-none outline-none"
-                            onPointerDown={startAssistantResize}
-                            onKeyDown={resizeAssistantWithKeyboard}
-                            onDoubleClick={resetAssistantWidth}
-                            role="separator"
-                            aria-orientation="vertical"
-                            aria-label={translate("canvas.resizeCanvasAgent")}
-                            aria-valuemin={assistantMinWidth}
-                            aria-valuemax={Math.round(assistantMaxWidth)}
-                            aria-valuenow={Math.round(assistantWidth)}
-                            title={translate("canvas.dragToResizeDoubleClickToReset")}
-                        >
-                            <span className="absolute left-1/2 top-1/2 h-12 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--studio-muted)] opacity-0 transition-opacity group-hover:opacity-60 group-focus-visible:opacity-80 group-active:opacity-100" />
-                        </button>
-                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                            <ScriptAiPanel section={section} selectedEpisodeId={selectedEpisodeId} />
+                        {!desktopAssistantCollapsed ? (
+                            <button
+                                type="button"
+                                className="group absolute inset-y-0 left-0 z-40 w-3 -translate-x-1/2 cursor-col-resize touch-none outline-none"
+                                onPointerDown={startAssistantResize}
+                                onKeyDown={resizeAssistantWithKeyboard}
+                                onDoubleClick={resetAssistantWidth}
+                                role="separator"
+                                aria-orientation="vertical"
+                                aria-label={translate("canvas.resizeCanvasAgent")}
+                                aria-valuemin={assistantMinWidth}
+                                aria-valuemax={Math.round(assistantMaxWidth)}
+                                aria-valuenow={Math.round(assistantWidth)}
+                                title={translate("canvas.dragToResizeDoubleClickToReset")}
+                            >
+                                <span className="absolute left-1/2 top-1/2 h-12 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--studio-muted)] opacity-0 transition-opacity group-hover:opacity-60 group-focus-visible:opacity-80 group-active:opacity-100" />
+                            </button>
+                        ) : null}
+                        <div className={desktopAssistantCollapsed ? "hidden" : "flex min-h-0 flex-1 flex-col overflow-hidden"}>
+                            <ScriptAiPanel
+                                section={section}
+                                selectedEpisodeId={selectedEpisodeId}
+                                onCollapse={() => setAssistantCollapsed(true)}
+                            />
                         </div>
+                        {desktopAssistantCollapsed ? (
+                            <NanaCollapsedRail
+                                label={translate("script.aiScriptAssistant")}
+                                active={hasActiveNovelJob}
+                                badgeCount={pendingDraftCount}
+                                onExpand={() => setAssistantCollapsed(false)}
+                            />
+                        ) : null}
                     </div>
                 ) : null}
             </div>
 
             <Drawer title={translate("script.scriptContents")} placement="left" size={300} open={directoryOpen} onClose={() => setDirectoryOpen(false)}><Directory section={section} selectedEpisodeId={selectedEpisodeId} selectedSceneId={selectedSceneId} expandedEpisodeIds={expandedEpisodeIds} onToggleEpisode={toggleEpisodeExpansion} onSelectSection={selectSection} onSelectEpisode={(episodeId) => { selectEpisode(episodeId); setSection("episodes"); setDirectoryOpen(false); }} onSelectScene={(episodeId, sceneId) => { selectScene(sceneId, episodeId); setSection("episodes"); setDirectoryOpen(false); }} onCreatedScene={(episodeId, sceneId) => { selectScene(sceneId, episodeId); setSceneEditRequestId(sceneId); setSection("episodes"); setDirectoryOpen(false); }} onOpenImportModal={() => { setDirectoryOpen(false); setUploadModalOpen(true); }} /></Drawer>
-            <Drawer title={translate("script.aiScriptAssistant")} placement="right" size={380} rootClassName="xl:hidden!" open={assistantOpen} onClose={() => setAssistantOpen(false)} styles={{ body: { padding: 0, display: "flex", flexDirection: "column", overflow: "hidden" } }}><ScriptAiPanel section={section} selectedEpisodeId={selectedEpisodeId} /></Drawer>
+            <Drawer title={translate("script.aiScriptAssistant")} placement="right" size={380} rootClassName="xl:hidden!" open={!isDesktopXl && assistantOpen} destroyOnHidden onClose={() => setAssistantOpen(false)} styles={{ body: { padding: 0, display: "flex", flexDirection: "column", overflow: "hidden" } }}><ScriptAiPanel section={section} selectedEpisodeId={selectedEpisodeId} /></Drawer>
             <ScriptSourceUploadModal open={uploadModalOpen} onClose={() => setUploadModalOpen(false)} />
             <Modal
                 open={readinessModalOpen}

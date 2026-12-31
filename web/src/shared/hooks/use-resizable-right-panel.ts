@@ -14,6 +14,10 @@ type ResizableRightPanelOptions = {
     minMainWidth?: number;
     /** 本地持久化宽度的键名，省略时不持久化。 */
     storageKey?: string;
+    /** 向边缘拖拽低于 collapseThreshold 时触发折叠，不覆盖原展开宽度。 */
+    onCollapse?: () => void;
+    /** 触发自动折叠的像素阈值（默认 160）。 */
+    collapseThreshold?: number;
 };
 
 /**
@@ -27,10 +31,14 @@ export function useResizableRightPanel({
     maxWidth = 720,
     minMainWidth = 360,
     storageKey,
+    onCollapse,
+    collapseThreshold = 160,
 }: ResizableRightPanelOptions = {}) {
     const [width, setWidth] = useState(defaultWidth);
     const [isResizing, setIsResizing] = useState(false);
     const stopResizeRef = useRef<() => void>(() => undefined);
+    const onCollapseRef = useRef(onCollapse);
+    onCollapseRef.current = onCollapse;
 
     const getMaxWidth = useCallback(() => {
         if (typeof window === "undefined") return maxWidth;
@@ -87,7 +95,20 @@ export function useResizableRightPanel({
 
             const move = (pointerEvent: PointerEvent) => {
                 const delta = side === "left" ? pointerEvent.clientX - startX : startX - pointerEvent.clientX;
-                latestWidth = clampWidth(startWidth + delta);
+                const rawWidth = startWidth + delta;
+                if (onCollapseRef.current && rawWidth < collapseThreshold) {
+                    setIsResizing(false);
+                    setWidth(startWidth);
+                    document.body.style.cursor = previousCursor;
+                    document.body.style.userSelect = previousUserSelect;
+                    document.removeEventListener("pointermove", move);
+                    document.removeEventListener("pointerup", stop);
+                    document.removeEventListener("pointercancel", stop);
+                    stopResizeRef.current = () => undefined;
+                    onCollapseRef.current();
+                    return;
+                }
+                latestWidth = clampWidth(rawWidth);
                 setWidth(latestWidth);
             };
             const stop = () => {
@@ -109,7 +130,7 @@ export function useResizableRightPanel({
             document.addEventListener("pointercancel", stop);
             stopResizeRef.current = stop;
         },
-        [clampWidth, persistWidth, side, width],
+        [clampWidth, collapseThreshold, persistWidth, side, width],
     );
 
     const resizeWithKeyboard = useCallback(

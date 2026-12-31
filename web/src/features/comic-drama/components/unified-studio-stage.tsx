@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Checkbox, Dropdown, Empty, Modal, Spin, Tag, Tooltip } from "antd";
 import {
     AlertCircle,
@@ -21,7 +21,6 @@ import {
     Loader2,
     Maximize2,
     PanelRightClose,
-    PanelRightOpen,
     Pause,
     Play,
     Plus,
@@ -41,6 +40,7 @@ import { cancelAiTasksWithRefundPolicy } from "@/features/generation/lib/cancel-
 import { getAiTaskInfo } from "@/services/api/server-ai-task";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { useResizableRightPanel } from "@/shared/hooks/use-resizable-right-panel";
+import { NANA_COLLAPSED_RAIL_WIDTH, NanaCollapsedRail } from "@/shared/components/nana-agent-ui";
 import { modelOptionName, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
@@ -170,6 +170,7 @@ export function UnifiedStudioStage({
     const pushAgentEvent = useComicDramaStore((state) => state.pushAgentEvent);
     const removeAgentEvent = useComicDramaStore((state) => state.removeAgentEvent);
     const recordAgentCard = useComicDramaStore((state) => state.recordAgentCard);
+    const agentEvents = useComicDramaStore((state) => state.agentEvents);
     const activeOperations = useComicDramaStore((state) => state.activeOperations);
     const upsertActiveOperation = useComicDramaStore((state) => state.upsertActiveOperation);
     const latestCompletedDraftNonce = useComicDramaStore((state) => state.latestCompletedDraftNonce);
@@ -182,7 +183,27 @@ export function UnifiedStudioStage({
     const [previewSubMode, setPreviewSubMode] = useState<"shots" | "merged">("shots");
     const [mergedAutoStartNonce, setMergedAutoStartNonce] = useState(0);
     const [filter, setFilter] = useState<ShotFilter>("all");
-    const [rightOpen, setRightOpen] = useState(true);
+    const [rightOpen, setRightOpenState] = useState(true);
+    const setRightOpen = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+        setRightOpenState((prev) => {
+            const value = typeof next === "function" ? next(prev) : next;
+            try {
+                window.localStorage.setItem("novanova:comic-drama-nana-collapsed", value ? "0" : "1");
+            } catch {
+                // 忽略隐私模式或配额导致的存储异常
+            }
+            return value;
+        });
+    }, []);
+    useEffect(() => {
+        try {
+            if (window.localStorage.getItem("novanova:comic-drama-nana-collapsed") === "1") {
+                setRightOpenState(false);
+            }
+        } catch {
+            // 忽略存储读取异常
+        }
+    }, []);
     const [rightTab, setRightTab] = useState<RightTab>("agent");
     const [splitRightMode, setSplitRightMode] = useState(false);
     const {
@@ -199,6 +220,7 @@ export function UnifiedStudioStage({
         maxWidth: 720,
         minMainWidth: splitRightMode ? 680 : 360,
         storageKey: "novanova:comic-drama-nana-width",
+        onCollapse: () => setRightOpen(false),
     });
     const [mentionedShotIds, setMentionedShotIds] = useState<string[]>([]);
 
@@ -2038,13 +2060,6 @@ export function UnifiedStudioStage({
                                     <Button size="small" icon={<Plus className="size-3.5" />} onClick={() => void handleAddManualShot()}>
                                         加一镜
                                     </Button>
-                                    <Button
-                                        size="small"
-                                        type="text"
-                                        icon={rightOpen ? <PanelRightClose className="size-4" /> : <PanelRightOpen className="size-4" />}
-                                        onClick={() => setRightOpen((prev) => !prev)}
-                                        title={rightOpen ? "收起右侧协作栏" : "展开右侧协作栏"}
-                                    />
                                 </div>
                             </div>
 
@@ -2615,26 +2630,28 @@ export function UnifiedStudioStage({
                 {/* 右侧常驻协作栏：默认「Nana助手」，可切「镜头精调」或宽屏并排，支持左边界拖拽调宽 */}
                 {/* 保持 ComicDramaAgentPanel 常驻挂载（收起或切到镜头精调时用 CSS hidden），防止 SSE 断开漏收异步操作完成事件 */}
                 <aside
-                    className={`relative flex shrink-0 flex-col border-l border-[var(--studio-line)] bg-[var(--studio-surface)] ${rightPanelResizing ? "select-none" : "transition-[width] duration-150 ease-out motion-reduce:transition-none"} ${rightOpen ? "" : "hidden"}`}
-                    style={{ width: rightPanelWidth }}
+                    className={`relative flex shrink-0 flex-col border-l border-[var(--studio-line)] bg-[var(--studio-surface)] ${rightPanelResizing ? "select-none" : "transition-[width] duration-150 ease-out motion-reduce:transition-none"}`}
+                    style={{ width: rightOpen ? rightPanelWidth : NANA_COLLAPSED_RAIL_WIDTH }}
                 >
-                        <button
-                            type="button"
-                            className="group absolute inset-y-0 left-0 z-40 w-3 -translate-x-1/2 cursor-col-resize touch-none outline-none"
-                            onPointerDown={startRightPanelResize}
-                            onKeyDown={resizeRightPanelWithKeyboard}
-                            onDoubleClick={resetRightPanelWidth}
-                            role="separator"
-                            aria-orientation="vertical"
-                            aria-label={translate("canvas.resizeCanvasAgent")}
-                            aria-valuemin={rightPanelMinWidth}
-                            aria-valuemax={Math.round(rightPanelMaxWidth)}
-                            aria-valuenow={Math.round(rightPanelWidth)}
-                            title={translate("canvas.dragToResizeDoubleClickToReset")}
-                        >
-                            <span className="absolute left-1/2 top-1/2 h-12 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--studio-muted)] opacity-0 transition-opacity group-hover:opacity-60 group-focus-visible:opacity-80 group-active:opacity-100" />
-                        </button>
-                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                        {rightOpen ? (
+                            <button
+                                type="button"
+                                className="group absolute inset-y-0 left-0 z-40 w-3 -translate-x-1/2 cursor-col-resize touch-none outline-none"
+                                onPointerDown={startRightPanelResize}
+                                onKeyDown={resizeRightPanelWithKeyboard}
+                                onDoubleClick={resetRightPanelWidth}
+                                role="separator"
+                                aria-orientation="vertical"
+                                aria-label={translate("canvas.resizeCanvasAgent")}
+                                aria-valuemin={rightPanelMinWidth}
+                                aria-valuemax={Math.round(rightPanelMaxWidth)}
+                                aria-valuenow={Math.round(rightPanelWidth)}
+                                title={translate("canvas.dragToResizeDoubleClickToReset")}
+                            >
+                                <span className="absolute left-1/2 top-1/2 h-12 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--studio-muted)] opacity-0 transition-opacity group-hover:opacity-60 group-focus-visible:opacity-80 group-active:opacity-100" />
+                            </button>
+                        ) : null}
+                        <div className={rightOpen ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "hidden"}>
                         <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--studio-line)] bg-[var(--studio-rail)] px-3">
                             {splitRightMode ? (
                                 <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--studio-ink)]">
@@ -2669,15 +2686,27 @@ export function UnifiedStudioStage({
                                 </div>
                             )}
 
-                            <button
-                                type="button"
-                                onClick={() => setSplitRightMode((prev) => !prev)}
-                                className="hidden cursor-pointer items-center gap-1 rounded px-2 py-1 text-xs! text-[var(--studio-muted)]! hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]! xl:inline-flex"
-                                title={`宽屏同时并排显示「镜头精调」与「${assistantName}」`}
-                            >
-                                <Columns2 className="size-3.5" />
-                                <span>{splitRightMode ? "合并" : "并排"}</span>
-                            </button>
+                            <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                    type="button"
+                                    onClick={() => setSplitRightMode((prev) => !prev)}
+                                    className="hidden cursor-pointer items-center gap-1 rounded px-2 py-1 text-xs! text-[var(--studio-muted)]! hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]! xl:inline-flex"
+                                    title={`宽屏同时并排显示「镜头精调」与「${assistantName}」`}
+                                >
+                                    <Columns2 className="size-3.5" />
+                                    <span>{splitRightMode ? "合并" : "并排"}</span>
+                                </button>
+                                <Tooltip title={splitRightMode ? "收起右侧协作栏" : `收起${assistantName}`}>
+                                    <button
+                                        type="button"
+                                        onClick={() => setRightOpen(false)}
+                                        className="grid size-7 cursor-pointer place-items-center rounded-lg text-[var(--studio-muted)]! opacity-70 transition hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]! hover:opacity-100 focus-visible:outline-2 focus-visible:outline-[var(--studio-action)]"
+                                        aria-label={splitRightMode ? "收起右侧协作栏" : `收起${assistantName}`}
+                                    >
+                                        <PanelRightClose className="size-4" />
+                                    </button>
+                                </Tooltip>
+                            </div>
                         </div>
 
                         <div className={splitRightMode || rightTab === "agent" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
@@ -2727,6 +2756,14 @@ export function UnifiedStudioStage({
                             </div>
                         ) : null}
                         </div>
+                        {!rightOpen ? (
+                            <NanaCollapsedRail
+                                label={assistantName}
+                                active={activeOperations.some((op) => op.status === "running")}
+                                badgeCount={agentEvents.filter((item) => item.status === "pending").length}
+                                onExpand={() => setRightOpen(true)}
+                            />
+                        ) : null}
                     </aside>
             </div>
 

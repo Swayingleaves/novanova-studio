@@ -12,6 +12,7 @@ import {
     CircleAlert,
     Copy,
     LoaderCircle,
+    PanelRightOpen,
     Sparkles,
     Square,
     X,
@@ -791,5 +792,47 @@ export function NanaComposerShell({
                 </div>
             </div>
         </div>
+    );
+}
+
+/** 娜娜助手右侧折叠窄条默认宽度（px）。 */
+export const NANA_COLLAPSED_RAIL_WIDTH = 44;
+
+/** 剧本与漫剧工作台共用的右侧娜娜助手折叠窄条：点击任意区域即可展开原面板。 */
+export function NanaCollapsedRail({
+    label,
+    active = false,
+    badgeCount = 0,
+    onExpand,
+}: {
+    label: string;
+    active?: boolean;
+    badgeCount?: number;
+    onExpand: () => void;
+}) {
+    return (
+        <Tooltip title={`点击展开${label}`} placement="left">
+            <button
+                type="button"
+                onClick={onExpand}
+                aria-label={`展开${label}`}
+                className="flex h-full w-full cursor-pointer flex-col items-center gap-2.5 bg-[var(--studio-rail)] px-1 py-3 text-[var(--studio-muted)]! transition-colors hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]! focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--studio-action)]"
+            >
+                <PanelRightOpen className="size-4 shrink-0" aria-hidden="true" />
+                <span className="h-px w-5 shrink-0 bg-[var(--studio-line)]" aria-hidden="true" />
+                <span
+                    className={`size-1.5 shrink-0 rounded-full ${active ? "animate-pulse bg-[var(--studio-success)] motion-reduce:animate-none" : "bg-[var(--studio-action)]"}`}
+                    aria-hidden="true"
+                />
+                <span className="select-none text-xs! font-medium tracking-[0.18em] [writing-mode:vertical-rl]">
+                    {label}
+                </span>
+                {badgeCount > 0 ? (
+                    <span className="mt-0.5 inline-flex min-w-5 shrink-0 items-center justify-center rounded-full border border-[var(--studio-primary-line)] bg-[var(--studio-primary-soft)] px-1 py-0.5 font-mono text-[10px]! leading-none tabular-nums text-[var(--studio-action)]!">
+                        {badgeCount > 99 ? "99+" : badgeCount}
+                    </span>
+                ) : null}
+            </button>
+        </Tooltip>
     );
 }
