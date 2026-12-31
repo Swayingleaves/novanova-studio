@@ -103,6 +103,8 @@ const getVariantTypeLabels = (translate = translateMessage): Record<string, stri
 
 const PPS_MIN = 16;
 const PPS_MAX = 130;
+/** 时间轴左侧安全留白，保证 0s 处的播放头把手与拖拽热区不被滚动容器裁切。 */
+const TIMELINE_LEFT_PADDING = 8;
 const EMPTY_VOICE_TRACKS: ComicDramaVoiceTrack[] = [];
 const EMPTY_TIMELINE_TEXTS: ComicDramaTimelineText[] = [];
 type TimelineClipDraft = { kind: "text"; item: ComicDramaTimelineTextInput } | { kind: "audio"; item: ComicDramaVoiceTrackInput };
@@ -571,7 +573,7 @@ export function StageStoryboard({
     const scrollTimelineToTime = useCallback((timeSec: number) => {
         window.requestAnimationFrame(() => {
             if (!tlBodyRef.current) return;
-            tlBodyRef.current.scrollLeft = Math.max(0, timeSec * pps - 24);
+            tlBodyRef.current.scrollLeft = Math.max(0, timeSec * pps + TIMELINE_LEFT_PADDING - 24);
         });
     }, [pps]);
 
@@ -1170,7 +1172,7 @@ export function StageStoryboard({
         (clientX: number) => {
             if (!tlContentRef.current) return 0;
             const rect = tlContentRef.current.getBoundingClientRect();
-            const x = clientX - rect.left;
+            const x = clientX - rect.left - TIMELINE_LEFT_PADDING;
             return Math.min(Math.max(x / pps, 0), totalDuration);
         },
         [pps, totalDuration]
@@ -1201,6 +1203,7 @@ export function StageStoryboard({
         setIsPlaying(false);
         setSelectedShotId(null);
         setSelectedTimelineNode(null);
+        setSelectedPreviewTextId(null);
         isScrubbingRef.current = true;
         scrubStartRef.current = { clientX: e.clientX, time: currentTime };
         if (tlBodyRef.current) {
@@ -2518,7 +2521,7 @@ export function StageStoryboard({
                     {/* Timeline Track Body */}
                     <div className="flex min-h-0 flex-1">
                         <div className="z-10 w-36 shrink-0 border-r border-[var(--studio-line)] bg-[var(--studio-panel-solid)] text-xs text-[var(--studio-ink)]">
-                            <div className="h-5 border-b border-[var(--studio-line)]" />
+                            <div className="h-6 border-b border-[var(--studio-line)]" />
                             <div className="flex h-[88px] items-center gap-2 border-b border-[var(--studio-line)] px-3 font-medium"><Video className="size-4" aria-hidden="true" />{translate("comicDrama.videoTrack")}</div>
                             {Array.from({ length: textTrackCount }, (_, trackNumber) => (
                                 <div key={trackNumber} className="flex h-12 items-center justify-between border-b border-[var(--studio-line)] px-2 font-medium">
@@ -2574,12 +2577,12 @@ export function StageStoryboard({
                     >
                         <div
                             ref={tlContentRef}
-                            className="relative flex h-full min-w-full flex-col"
-                            style={{ width: `${Math.max(totalDuration * pps + 100, 600)}px` }}
+                            className="relative flex min-h-full min-w-full flex-col"
+                            style={{ width: `${Math.max(totalDuration * pps + 100 + TIMELINE_LEFT_PADDING, 600)}px` }}
                         >
                             {/* 点击时间刻度定位播放头。 */}
                             <div
-                                className="relative h-5 shrink-0 cursor-pointer border-b border-[var(--studio-line)] focus-visible:outline-2 focus-visible:outline-[var(--studio-action)]"
+                                className="relative h-6 shrink-0 cursor-pointer border-b border-[var(--studio-line)] focus-visible:outline-2 focus-visible:outline-[var(--studio-action)]"
                                 role="slider"
                                 tabIndex={0}
                                 aria-label={translate("comicDrama.timelinePlayheadPosition")}
@@ -2589,13 +2592,21 @@ export function StageStoryboard({
                                 aria-valuetext={fmtTime(currentTime)}
                                 onPointerDown={(event) => {
                                     if (event.button !== 0) return;
-                                    seekTimelineTime(timeFromClientX(event.clientX));
+                                    const nextTime = timeFromClientX(event.clientX);
+                                    seekTimelineTime(nextTime);
+                                    isScrubbingRef.current = true;
+                                    scrubStartRef.current = { clientX: event.clientX, time: nextTime };
+                                    if (tlBodyRef.current) {
+                                        try {
+                                            tlBodyRef.current.setPointerCapture(event.pointerId);
+                                        } catch {}
+                                    }
                                 }}
                                 onKeyDown={handleRulerKeyDown}
                                 title={translate("comicDrama.clickToSeekUseArrowKeysToAdjustAndHome")}
                             >
                                 {Array.from({ length: Math.ceil(totalDuration) + 2 }).map((_, sec) => {
-                                    const left = sec * pps;
+                                    const left = sec * pps + TIMELINE_LEFT_PADDING;
                                     const step = pps < 30 ? 5 : pps < 50 ? 2 : 1;
                                     if (sec % step !== 0) return null;
                                     return (
@@ -2604,7 +2615,7 @@ export function StageStoryboard({
                                             className="absolute bottom-0 h-2 w-[1px] bg-[var(--studio-line-strong)]"
                                             style={{ left: `${left}px` }}
                                         >
-                                            <span className="absolute -top-3.5 left-1 font-mono text-[9px] text-[var(--studio-faint)]">
+                                            <span className="pointer-events-none absolute -top-3.5 left-1 font-mono text-[9px] leading-none text-[var(--studio-faint)]">
                                                 {sec}s
                                             </span>
                                         </div>
@@ -2613,7 +2624,7 @@ export function StageStoryboard({
                             </div>
 
                             {/* Shot Clips Container */}
-                            <div className="relative flex h-[88px] shrink-0 items-start border-b border-[var(--studio-line)] pt-1">
+                            <div className="relative flex h-[88px] shrink-0 items-start border-b border-[var(--studio-line)] pt-1 pl-2">
                                 {timelineShots.map((shot, idx) => {
                                     const dur = getShotDuration(shot);
                                     const clipWidth = dur * pps;
@@ -2676,38 +2687,6 @@ export function StageStoryboard({
                                         </div>
                                     );
                                 })}
-
-                                {/* Mouse Hover Ghost Needle & Time Tooltip */}
-                                {hoverTime !== null && (
-                                    <div
-                                        className="pointer-events-none absolute top-1 z-10 w-[1.5px] bg-[var(--studio-primary)]/70 shadow-sm shadow-[var(--studio-primary)]"
-                                        style={{
-                                            height: 190 + (textTrackCount - 1) * 48,
-                                            transform: `translateX(${hoverTime * pps}px)`,
-                                            willChange: "transform",
-                                        }}
-                                    >
-                                        <span className="absolute -top-4 -translate-x-1/2 rounded bg-[var(--studio-panel-solid)] border border-[var(--studio-primary-line)] px-1 py-0.5 font-mono text-[9px] text-[var(--studio-primary)] backdrop-blur-sm shadow">
-                                            {fmtTime(hoverTime)}
-                                        </span>
-                                    </div>
-                                )}
-
-                                {/* Playhead Needle */}
-                                <div
-                                    className="absolute top-1 z-20 w-3 cursor-ew-resize touch-none"
-                                    style={{
-                                        height: 190 + (textTrackCount - 1) * 48,
-                                        transform: `translateX(${currentTime * pps - 5}px)`,
-                                        willChange: "transform",
-                                    }}
-                                    onPointerDown={handlePointerDown}
-                                    title={translate("comicDrama.dragTimelinePlayhead")}
-                                >
-                                    <div className="pointer-events-none absolute inset-y-0 left-[5px] w-[2px] bg-gradient-to-b from-[var(--studio-brand-start)] to-[var(--studio-brand-end)] shadow-md shadow-[var(--studio-brand-glow)]" />
-                                    {/* Playhead Top Pin */}
-                                    <div className="pointer-events-none absolute -top-1.5 left-0 size-3 rounded-sm bg-gradient-to-br from-[var(--studio-brand-start)] to-[var(--studio-brand-end)] shadow-lg shadow-[var(--studio-brand-glow)]" />
-                                </div>
                             </div>
 
                             {Array.from({ length: textTrackCount }, (_, trackNumber) => <div key={trackNumber} className="relative h-12 shrink-0 border-b border-[var(--studio-line)] bg-[var(--studio-surface-soft)]/35" style={{ opacity: disabledTextTracks.includes(trackNumber) ? 0.4 : 1 }}>
@@ -2716,7 +2695,7 @@ export function StageStoryboard({
                                     const item = clipDraft?.kind === "text" && clipDraft.item.id === source.id
                                         ? clipDraft.item : textReorderDraft.find((draft) => draft.id === source.id) || source;
                                     return (
-                                        <button key={source.id} type="button" title={translate("comicDrama.countDoubleClickToEditDragToMoveAndDrag", { value0: item.content })} aria-pressed={selectedTimelineNode?.kind === "text" && selectedTimelineNode.id === source.id} className={`absolute top-1.5 h-9 min-w-[8px] touch-none cursor-grab overflow-hidden rounded border bg-[var(--studio-primary-soft)] text-left text-xs text-[var(--studio-ink)] active:cursor-grabbing focus-visible:outline-2 focus-visible:outline-[var(--studio-action)] ${selectedTimelineNode?.kind === "text" && selectedTimelineNode.id === source.id ? "border-[var(--studio-primary)] shadow-lg shadow-[var(--studio-primary-soft)] ring-1 ring-[var(--studio-primary)]" : "border-[var(--studio-primary-line)] hover:border-[var(--studio-primary)]"} ${clipDragRef.current?.id === source.id ? "z-30" : ""}`} style={{ left: item.startMs / 1000 * pps, width: (item.endMs - item.startMs) / 1000 * pps }}
+                                        <button key={source.id} type="button" title={translate("comicDrama.countDoubleClickToEditDragToMoveAndDrag", { value0: item.content })} aria-pressed={selectedTimelineNode?.kind === "text" && selectedTimelineNode.id === source.id} className={`absolute top-1.5 h-9 min-w-[8px] touch-none cursor-grab overflow-hidden rounded border bg-[var(--studio-primary-soft)] text-left text-xs text-[var(--studio-ink)] active:cursor-grabbing focus-visible:outline-2 focus-visible:outline-[var(--studio-action)] ${selectedTimelineNode?.kind === "text" && selectedTimelineNode.id === source.id ? "border-[var(--studio-primary)] shadow-lg shadow-[var(--studio-primary-soft)] ring-1 ring-[var(--studio-primary)]" : "border-[var(--studio-primary-line)] hover:border-[var(--studio-primary)]"} ${clipDragRef.current?.id === source.id ? "z-30" : ""}`} style={{ left: item.startMs / 1000 * pps + TIMELINE_LEFT_PADDING, width: (item.endMs - item.startMs) / 1000 * pps }}
                                             onPointerDown={(event) => startClipDrag(event, { kind: "text", item })}
                                             onDragStart={(event) => event.preventDefault()}
                                             onClick={(event) => {
@@ -2746,7 +2725,7 @@ export function StageStoryboard({
                                     if (item.timelineStartMs == null || endMs == null) return null;
                                     const error = item.audioStorageKey ? audioErrors[item.audioStorageKey] : "";
                                     return (
-                                        <button key={source.id} type="button" title={error || translate("comicDrama.countClickToEditDragToMoveAndDragEither", { value0: item.content })} aria-pressed={selectedTimelineNode?.kind === "audio" && selectedTimelineNode.id === source.id} className={`absolute top-1.5 h-9 min-w-[8px] touch-none overflow-hidden rounded border bg-[var(--studio-surface-raised)] text-left text-xs focus-visible:outline-2 focus-visible:outline-[var(--studio-action)] ${clipDragRef.current?.id === source.id ? "z-30" : ""} ${selectedTimelineNode?.kind === "audio" && selectedTimelineNode.id === source.id ? "border-[var(--studio-primary)] shadow-lg shadow-[var(--studio-primary-soft)] ring-1 ring-[var(--studio-primary)]" : error ? "border-red-500" : "border-[var(--studio-line-strong)]"} ${error ? "text-red-500" : "text-[var(--studio-ink)]"}`} style={{ left: item.timelineStartMs / 1000 * pps, width: (endMs - item.timelineStartMs) / 1000 * pps }}
+                                        <button key={source.id} type="button" title={error || translate("comicDrama.countClickToEditDragToMoveAndDragEither", { value0: item.content })} aria-pressed={selectedTimelineNode?.kind === "audio" && selectedTimelineNode.id === source.id} className={`absolute top-1.5 h-9 min-w-[8px] touch-none overflow-hidden rounded border bg-[var(--studio-surface-raised)] text-left text-xs focus-visible:outline-2 focus-visible:outline-[var(--studio-action)] ${clipDragRef.current?.id === source.id ? "z-30" : ""} ${selectedTimelineNode?.kind === "audio" && selectedTimelineNode.id === source.id ? "border-[var(--studio-primary)] shadow-lg shadow-[var(--studio-primary-soft)] ring-1 ring-[var(--studio-primary)]" : error ? "border-red-500" : "border-[var(--studio-line-strong)]"} ${error ? "text-red-500" : "text-[var(--studio-ink)]"}`} style={{ left: item.timelineStartMs / 1000 * pps + TIMELINE_LEFT_PADDING, width: (endMs - item.timelineStartMs) / 1000 * pps }}
                                             onPointerDown={(event) => startClipDrag(event, { kind: "audio", item })}
                                             onDragStart={(event) => event.preventDefault()}
                                             onClick={(event) => { event.stopPropagation(); if (clipWasDraggedRef.current) { clipWasDraggedRef.current = false; return; } setIsPlaying(false); setSelectedPreviewTextId(null); setSelectedTimelineNode({ kind: "audio", id: item.id }); setAudioFile(null); setAudioDraft(item); }}>
@@ -2756,6 +2735,63 @@ export function StageStoryboard({
                                         </button>
                                     );
                                 })}
+                            </div>
+
+                            {/* Mouse Hover Ghost Needle & Time Tooltip */}
+                            {hoverTime !== null && (() => {
+                                const hoverPx = hoverTime * pps + TIMELINE_LEFT_PADDING;
+                                const contentWidth = Math.max(totalDuration * pps + 100 + TIMELINE_LEFT_PADDING, 600);
+                                const alignClass = hoverPx < 32
+                                    ? "left-0 translate-x-0"
+                                    : contentWidth - hoverPx < 32
+                                        ? "right-0 translate-x-0"
+                                        : "left-0 -translate-x-1/2";
+                                return (
+                                    <>
+                                        {!isScrubbingRef.current && (
+                                            <div
+                                                className="pointer-events-none absolute inset-y-0 z-10 w-[1.5px] bg-[var(--studio-action)]/70"
+                                                style={{
+                                                    transform: `translateX(${hoverPx}px)`,
+                                                    willChange: "transform",
+                                                }}
+                                            />
+                                        )}
+                                        <div
+                                            className="pointer-events-none absolute top-[25px] z-30"
+                                            style={{
+                                                transform: `translateX(${hoverPx}px)`,
+                                                willChange: "transform",
+                                            }}
+                                        >
+                                            <span className={`absolute top-0 ${alignClass} rounded border border-[var(--studio-line-strong)] bg-[var(--studio-panel-solid)] px-1 py-0.5 font-mono text-[9px] leading-none whitespace-nowrap text-[var(--studio-action)] shadow`}>
+                                                {fmtTime(hoverTime)}
+                                            </span>
+                                        </div>
+                                    </>
+                                );
+                            })()}
+
+                            {/* Playhead Needle */}
+                            <div
+                                className="pointer-events-none absolute inset-y-0 z-20 w-4"
+                                style={{
+                                    transform: `translateX(${currentTime * pps + TIMELINE_LEFT_PADDING - 8}px)`,
+                                    willChange: "transform",
+                                }}
+                            >
+                                <div className="pointer-events-none absolute top-[16px] bottom-0 left-1/2 w-[1.5px] -translate-x-1/2 bg-[color-mix(in_srgb,var(--studio-ink)_82%,transparent)]" />
+                                <div className="pointer-events-none absolute top-[2px] left-1/2 h-[15px] w-[10px] -translate-x-1/2 rounded-t-[2px] rounded-b-[5px] border-2 border-[var(--studio-ink)] bg-[var(--studio-panel-solid)]" />
+                                <div
+                                    className="pointer-events-auto absolute top-0 left-0 h-6 w-4 cursor-ew-resize touch-none"
+                                    onPointerDown={handlePointerDown}
+                                    title={translate("comicDrama.dragTimelinePlayhead")}
+                                />
+                                <div
+                                    className="pointer-events-auto absolute top-6 bottom-0 left-1/2 w-2 -translate-x-1/2 cursor-ew-resize touch-none"
+                                    onPointerDown={handlePointerDown}
+                                    title={translate("comicDrama.dragTimelinePlayhead")}
+                                />
                             </div>
                         </div>
                     </div>
