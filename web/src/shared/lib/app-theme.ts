@@ -4,12 +4,14 @@ import { theme as antdTheme } from "antd";
 import { isDarkResolvedTheme, type ResolvedTheme } from "@/shared/lib/theme-preference";
 
 const CSS_VAR_KEY_LIGHT = "novanova-studio-light";
+const CSS_VAR_KEY_FOREST = "novanova-studio-forest";
 const CSS_VAR_KEY_DARK = "novanova-studio-dark";
 const CSS_VAR_KEY_PURPLE = "novanova-studio-purple";
 
 /** Logo 品牌色 */
 const BRAND = {
     light: { primary: "#526f1e", hover: "#648625", active: "#405718", foreground: "#ffffff", soft: "rgba(82,111,30,0.10)", border: "rgba(82,111,30,0.22)" },
+    forest: { primary: "#526f1e", hover: "#648625", active: "#405718", foreground: "#ffffff", soft: "rgba(82,111,30,0.10)", border: "rgba(82,111,30,0.22)" },
     dark: { primary: "#c7f36b", hover: "#d6ff82", active: "#afda54", foreground: "#11170a", soft: "rgba(199,243,107,0.14)", border: "rgba(199,243,107,0.28)" },
     purple: { primary: "#b85cf6", hover: "#a78bfa", active: "#6d28d9", foreground: "#ffffff", soft: "rgba(184,92,246,0.16)", border: "rgba(184,92,246,0.30)" },
 };
@@ -99,14 +101,37 @@ const purplePalette: Palette = {
     shadow: "0 18px 42px rgba(0,0,0,0.42)",
 };
 
+const forestPalette: Palette = {
+    bg: "rgba(255,255,255,0.82)",
+    bgElevated: "rgba(255,255,255,0.95)",
+    border: "rgba(23,26,23,0.16)",
+    borderLight: "rgba(23,26,23,0.09)",
+    text: "#171a17",
+    textSecondary: "#353d33",
+    textMuted: "#4f584d",
+    fill: "rgba(82,111,30,0.08)",
+    fillSecondary: "rgba(236,240,233,0.82)",
+    tableSelected: "rgba(82,111,30,0.10)",
+    tableSelectedHover: "rgba(82,111,30,0.16)",
+    tagDefaultBg: "rgba(244,246,242,0.84)",
+    tagDefaultBorder: "rgba(23,26,23,0.11)",
+    tagDefaultText: "#353d33",
+    layout: "#f4f5f2",
+    modal: "rgba(255,255,255,0.96)",
+    hoverBg: "rgba(255,255,255,0.92)",
+    shadow: "0 12px 32px rgba(23,26,23,0.08)",
+};
+
 const PALETTES: Record<ResolvedTheme, Palette> = {
     light: lightPalette,
+    forest: forestPalette,
     dark: darkPalette,
     purple: purplePalette,
 };
 
 const CSS_VAR_KEYS: Record<ResolvedTheme, string> = {
     light: CSS_VAR_KEY_LIGHT,
+    forest: CSS_VAR_KEY_FOREST,
     dark: CSS_VAR_KEY_DARK,
     purple: CSS_VAR_KEY_PURPLE,
 };
@@ -196,6 +221,7 @@ export function getAntThemeConfig(resolvedTheme: ResolvedTheme): ThemeConfig {
             Table: {
                 rowSelectedBg: p.tableSelected,
                 rowSelectedHoverBg: p.tableSelectedHover,
+                ...(resolvedTheme === "forest" ? { rowHoverBg: "rgba(82,111,30,0.05)" } : {}),
                 headerBg: p.fillSecondary,
                 headerColor: p.textMuted,
                 borderColor: p.borderLight,

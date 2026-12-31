@@ -20,3 +20,19 @@ test("canvasThemes 提供紫色画布色板（暗色系）", () => {
     assert.equal(canvasThemes.purple.node.text, "#f5f5f5");
     assert.equal(canvasThemes.purple.node.activeStroke, "#b85cf6");
 });
+
+test("canvasThemes 提供浅色-森系画布色板并保留 6 位 hex 供透明度拼接", () => {
+    const hex6 = /^#[0-9a-fA-F]{6}$/;
+
+    assert.equal(canvasThemes.forest.canvas.background, "#f4f5f2");
+    assert.equal(canvasThemes.forest.canvas.backgroundGradient, "#f4f5f2");
+    assert.equal(canvasThemes.forest.node.fill, "#ffffff");
+    assert.equal(canvasThemes.forest.node.panel, "#ffffff");
+    assert.equal(canvasThemes.forest.node.activeStroke, "#526f1e");
+    assert.equal(canvasThemes.forest.toolbar.panel, "rgba(255, 255, 255, 0.78)");
+    assert.match(canvasThemes.forest.canvas.background, hex6);
+    assert.match(canvasThemes.forest.canvas.backgroundGradient, hex6);
+    assert.match(canvasThemes.forest.node.fill, hex6);
+    assert.match(canvasThemes.forest.node.panel, hex6);
+    assert.match(canvasThemes.forest.node.activeStroke, hex6);
+});

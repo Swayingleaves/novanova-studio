@@ -98,7 +98,7 @@ function readChartTheme(element: HTMLElement): ChartTheme {
         text: styles.getPropertyValue("--studio-text").trim(),
         muted: styles.getPropertyValue("--studio-muted").trim(),
         line: styles.getPropertyValue("--studio-line").trim(),
-        surface: styles.getPropertyValue("--studio-surface").trim(),
+        surface: styles.getPropertyValue("--studio-panel-solid").trim() || styles.getPropertyValue("--studio-surface").trim(),
     };
 }
 

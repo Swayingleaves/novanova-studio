@@ -4,6 +4,7 @@ import { Background, Controls, Handle, Position, ReactFlow, type Node, type Node
 import { Image, Tag } from "antd";
 import { AudioLines, Image as ImageIcon, Video, X } from "lucide-react";
 import { canvasThemes, type CanvasTheme } from "@/shared/lib/canvas-theme";
+import { isDarkResolvedTheme } from "@/shared/lib/theme-preference";
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
 import type { CanvasNode } from "@/features/canvas/types";
 import { buildNodeGenerationReferences, buildNodeMentionReferences, type CanvasResourceReference } from "@/features/canvas/utils/canvas-resource-references";
@@ -164,7 +165,7 @@ export function SharedCanvasViewer({
                     setSelectedNodeId(target.id);
                 }}
                 onPaneClick={() => setSelectedNodeId(null)}
-                colorMode={resolvedTheme === "dark" ? "dark" : "light"}
+                colorMode={isDarkResolvedTheme(resolvedTheme) ? "dark" : "light"}
                 proOptions={{ hideAttribution: true }}
             >
                 <Background color={theme.canvas.dot} />
@@ -189,7 +190,7 @@ export function SharedCanvasViewer({
                     viewport={viewport}
                     containerSize={containerSize}
                     theme={theme}
-                    isDark={resolvedTheme === "dark" || resolvedTheme === "purple"}
+                    isDark={isDarkResolvedTheme(resolvedTheme)}
                     onClose={() => setSelectedNodeId(null)}
                 />
             ) : null}

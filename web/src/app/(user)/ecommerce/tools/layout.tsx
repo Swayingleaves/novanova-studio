@@ -67,7 +67,7 @@ function Workbench() {
         {queries.some(query => query.isError) && <p role="alert">部分工具加载失败</p>}
     </nav>;
     if (!current) return null;
-    return <main className="studio-page flex h-full min-w-0 bg-[var(--studio-page)] pt-14 text-sm md:pt-0">
+    return <main className="studio-page flex h-full min-w-0 pt-14 text-sm md:pt-0">
         <aside className="hidden w-[clamp(240px,16vw,280px)] shrink-0 overflow-y-auto border-r border-[var(--studio-line)] bg-[var(--studio-panel)] xl:block">{navigation}</aside>
         <dialog className="m-0 h-full max-h-full w-72 bg-[var(--studio-panel)] text-[var(--studio-text)]" ref={dialog} aria-label="选择工具">{navigation}</dialog>
         <div className="min-w-0 flex-1">

@@ -114,7 +114,7 @@ function Workbench() {
     if (!current) return null;
 
     return (
-        <main className="studio-page flex h-full min-w-0 bg-[var(--studio-page)] pt-14 text-sm md:pt-0">
+        <main className="studio-page flex h-full min-w-0 pt-14 text-sm md:pt-0">
             <aside className="hidden w-[clamp(240px,16vw,280px)] shrink-0 overflow-y-auto border-r border-[var(--studio-line)] bg-[var(--studio-panel)] xl:block">
                 {navigation}
             </aside>

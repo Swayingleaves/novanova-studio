@@ -62,8 +62,8 @@ export const CanvasToolbar = memo(function CanvasToolbar(props: CanvasToolbarPro
 
     return (
         <div
-            className="absolute bottom-5 left-1/2 z-50 flex h-10 max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-xl px-1 thin-scrollbar [&>*]:shrink-0"
-            style={{ background: theme.toolbar.panel, boxShadow: "0 10px 30px rgba(28,25,23,.10)" }}
+            className="canvas-floating-toolbar absolute bottom-5 left-1/2 z-50 flex h-10 max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-xl px-1 thin-scrollbar [&>*]:shrink-0"
+            style={{ background: theme.toolbar.panel }}
         >
             {props.selectedBackground ? <BackgroundToolbarSettings node={props.selectedBackground} onTitleChange={props.onBackgroundTitleChange} onColorChange={props.onBackgroundColorChange} /> : null}
             {toolActions.map((action) => (

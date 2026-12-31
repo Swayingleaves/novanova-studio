@@ -26,7 +26,7 @@ export default function ViralClonePage() {
     }, [pending, queries, router]);
 
     return (
-        <main className="studio-page flex h-full items-center justify-center bg-[var(--studio-page)] text-sm text-[var(--studio-muted)]">
+        <main className="studio-page flex h-full items-center justify-center text-sm text-[var(--studio-muted)]">
             正在进入爆款复刻…
         </main>
     );

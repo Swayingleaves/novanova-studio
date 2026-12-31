@@ -1,9 +1,11 @@
 {
     "system": "System",
     "lightMode": "Light mode",
+    "forestMode": "Light - Forest",
     "darkMode": "Dark mode",
     "purpleMode": "Purple mode",
     "light": "Light",
+    "forest": "Forest",
     "dark": "Dark",
     "purple": "Purple",
     "current": "Current:",

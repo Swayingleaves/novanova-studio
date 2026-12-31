@@ -8,6 +8,7 @@ import Link from "@/shared/lib/team-navigation";
 import { BookOpen, Layers3, Menu } from "lucide-react";
 
 import { AppSidebar } from "@/features/app-shell/components/app-sidebar";
+import { ForestBackdrop } from "@/features/theme/components/forest-backdrop";
 import { CommunityMenu } from "@/features/community/components/community-menu";
 import { ExternalLinkEntry } from "@/features/external-link/components/external-link-entry";
 import { CreditSymbol } from "@/features/generation/constants/credits";
@@ -64,13 +65,14 @@ export function AppShell({ children }: { children: ReactNode }) {
     const activeToolSlug = navigationTools.some((tool) => tool.slug === slug) ? (slug as NavigationToolSlug) : undefined;
 
     return (
-        <div className="studio-shell-bg relative flex h-dvh flex-col overflow-hidden">
+        <div className="studio-shell-bg relative isolate flex h-dvh flex-col overflow-hidden">
+            {!hideSidebar && <ForestBackdrop />}
             <TopNotificationBanner />
-            <div className="relative flex min-h-0 flex-1 overflow-hidden">
+            <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
                 {/* Sidebar */}
                 {!hideSidebar && (
                     <>
-                        <div className="hidden md:block">
+                        <div className="relative z-20 hidden md:block">
                             <AppSidebar />
                         </div>
                         <button

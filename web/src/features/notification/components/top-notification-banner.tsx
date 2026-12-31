@@ -51,7 +51,7 @@ export function NotificationBannerBar({ banner, onAction, onClose }: Notificatio
         <div
             role="region"
             aria-label="顶部活动横幅通知"
-            className="relative z-50 flex min-h-10 w-full shrink-0 items-center justify-between gap-2 border-b border-[var(--studio-line)] bg-[var(--studio-surface-raised)] px-3 py-1.5 text-[var(--studio-ink)] sm:px-4"
+            className="studio-top-banner relative z-50 flex min-h-10 w-full shrink-0 items-center justify-between gap-2 border-b border-[var(--studio-line)] bg-[var(--studio-surface-raised)] px-3 py-1.5 text-[var(--studio-ink)] sm:px-4"
         >
             <span className="hidden size-7 shrink-0 sm:inline-block" aria-hidden="true" />
             <button

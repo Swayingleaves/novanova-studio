@@ -1,9 +1,11 @@
 {
     "system": "跟随系统",
     "lightMode": "浅色模式",
+    "forestMode": "浅色-森系",
     "darkMode": "暗色模式",
     "purpleMode": "紫色模式",
     "light": "浅色",
+    "forest": "森系",
     "dark": "暗色",
     "purple": "紫色",
     "current": "当前：",

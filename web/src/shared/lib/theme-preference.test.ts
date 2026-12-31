@@ -12,19 +12,22 @@ import {
     resolveThemePreference,
 } from "./theme-preference.ts";
 
-test("normalizeThemePreference 仅接受 system、light、dark、purple", () => {
+test("normalizeThemePreference 仅接受 system、light、forest、dark、purple", () => {
     assert.equal(normalizeThemePreference("system"), "system");
     assert.equal(normalizeThemePreference("light"), "light");
+    assert.equal(normalizeThemePreference("forest"), "forest");
     assert.equal(normalizeThemePreference("dark"), "dark");
     assert.equal(normalizeThemePreference("purple"), "purple");
     assert.equal(normalizeThemePreference("auto"), null);
     assert.equal(normalizeThemePreference(null), null);
 });
 
-test("resolveThemePreference 在 system 下按系统主题解析", () => {
+test("resolveThemePreference 在 system 下按系统主题解析，forest 原样返回", () => {
     assert.equal(resolveThemePreference("system", true), "dark");
     assert.equal(resolveThemePreference("system", false), "light");
     assert.equal(resolveThemePreference("light", true), "light");
+    assert.equal(resolveThemePreference("forest", true), "forest");
+    assert.equal(resolveThemePreference("forest", false), "forest");
     assert.equal(resolveThemePreference("dark", false), "dark");
     assert.equal(resolveThemePreference("purple", true), "purple");
     assert.equal(resolveThemePreference("purple", false), "purple");
@@ -33,23 +36,26 @@ test("resolveThemePreference 在 system 下按系统主题解析", () => {
 test("parseThemePreferenceFromCookie 只读取目标 cookie", () => {
     const cookieValue = `${THEME_COOKIE_KEY}=dark; another=1`;
     assert.equal(parseThemePreferenceFromCookie(cookieValue), "dark");
+    assert.equal(parseThemePreferenceFromCookie(`${THEME_COOKIE_KEY}=forest`), "forest");
     assert.equal(parseThemePreferenceFromCookie("another=1"), null);
 });
 
-test("getInitialResolvedTheme 对显式 dark/purple 返回自身，其余默认浅色", () => {
+test("getInitialResolvedTheme 对显式 forest/dark/purple 返回自身，其余默认浅色", () => {
+    assert.equal(getInitialResolvedTheme("forest"), "forest");
     assert.equal(getInitialResolvedTheme("dark"), "dark");
     assert.equal(getInitialResolvedTheme("purple"), "purple");
     assert.equal(getInitialResolvedTheme("light"), "light");
     assert.equal(getInitialResolvedTheme("system"), "light");
 });
 
-test("isDarkResolvedTheme 仅 light 为浅色系，dark 与 purple 均为暗色", () => {
+test("isDarkResolvedTheme 中 light 与 forest 为浅色系，dark 与 purple 为暗色", () => {
     assert.equal(isDarkResolvedTheme("light"), false);
+    assert.equal(isDarkResolvedTheme("forest"), false);
     assert.equal(isDarkResolvedTheme("dark"), true);
     assert.equal(isDarkResolvedTheme("purple"), true);
 });
 
-test("buildThemeBootstrapScript 包含本地存储、cookie 和 matchMedia 分支", () => {
+test("buildThemeBootstrapScript 包含本地存储、cookie、matchMedia 与 forest 分支", () => {
     const script = buildThemeBootstrapScript("system");
 
     assert.match(script, new RegExp(THEME_STORAGE_KEY));
@@ -57,4 +63,6 @@ test("buildThemeBootstrapScript 包含本地存储、cookie 和 matchMedia 分�
     assert.match(script, /matchMedia/);
     assert.match(script, /data-theme/);
     assert.match(script, /colorScheme/);
+    assert.match(script, /"forest"/);
+    assert.doesNotMatch(script, /resolved!=="light"/);
 });

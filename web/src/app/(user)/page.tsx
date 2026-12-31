@@ -68,7 +68,7 @@ export default function IndexPage() {
                         </h1>
                         {teamIntroduction ? <p className="mx-auto mt-3 max-w-xl wrap-anywhere whitespace-pre-wrap text-center text-sm leading-6 text-[var(--studio-muted)]">{teamIntroduction}</p> : null}
                         <div className="mt-5 flex justify-center" role="group" aria-label={translate("page.creationEntry")}>
-                            <div className="relative grid grid-cols-2 rounded-full bg-[var(--studio-surface)] p-1">
+                            <div className="studio-forest-pill relative grid grid-cols-2 rounded-full bg-[var(--studio-surface)] p-1">
                                 {/* 选中底块单独一层，切换时横向滑过去；按钮本身只做文字颜色过渡。 */}
                                 <span
                                     aria-hidden="true"

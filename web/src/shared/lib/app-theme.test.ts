@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { theme as antdTheme } from "antd";
 
 import { getAntThemeConfig } from "./app-theme.ts";
 
@@ -51,4 +52,21 @@ test("getAntThemeConfig 紫色主题使用深色底与浅色文字", () => {
     assert.equal(config.components?.Segmented?.itemHoverColor, "#f5f5f5");
     assert.equal(config.components?.Segmented?.itemSelectedBg, "#b85cf6");
     assert.equal(config.components?.Segmented?.itemSelectedColor, "#ffffff");
+});
+
+test("getAntThemeConfig 浅色-森系主题使用浅色算法与高可读磨砂表面", () => {
+    const config = getAntThemeConfig("forest");
+
+    assert.equal(config.algorithm, antdTheme.defaultAlgorithm);
+    assert.equal(config.token?.colorBgLayout, "#f4f5f2");
+    assert.equal(config.token?.colorBgContainer, "rgba(255,255,255,0.82)");
+    assert.equal(config.token?.colorBgElevated, "rgba(255,255,255,0.95)");
+    assert.equal(config.token?.colorText, "#171a17");
+    assert.equal(config.token?.colorTextSecondary, "#353d33");
+    assert.equal(config.token?.colorTextTertiary, "#4f584d");
+    assert.equal(config.components?.Modal?.contentBg, "rgba(255,255,255,0.96)");
+    assert.equal(config.components?.Table?.rowHoverBg, "rgba(82,111,30,0.05)");
+    assert.equal(config.components?.Segmented?.itemSelectedBg, "#526f1e");
+    assert.equal(config.components?.Segmented?.itemSelectedColor, "#ffffff");
+    assert.equal(config.token?.colorBgSpotlight, undefined);
 });

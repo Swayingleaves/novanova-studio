@@ -327,6 +327,41 @@ html[data-theme="purple"] {
     --auth-ray-blend: screen;
 }
 
+/* 顺序约束：web/scripts/generate-pwa.mjs 按出现顺序提取第 1/2 个 --studio-bg 与 --studio-action 作为 light/dark。
+   html[data-theme="forest"] 必须位于 dark/purple 之后，且不得重复声明 --studio-bg / --studio-action（直接继承 :root），
+   同时保留 :root 中的紫粉 --studio-brand-start/middle/end 供品牌 Logo 与加载器使用。 */
+html[data-theme="forest"] {
+    --forest-mist-intensity: 0.85;
+    --studio-glass-blur: 28px;
+    --studio-glass-sat: 1.2;
+    --studio-bg-soft: #ecefe9;
+    --studio-bg-depth: #e5e9e2;
+    --studio-shell-gradient: #f4f5f2;
+    --studio-page: #f4f5f2;
+    --studio-rail: rgba(255, 255, 255, 0.54);
+    --studio-surface: rgba(255, 255, 255, 0.80);
+    --studio-surface-soft: rgba(244, 246, 242, 0.72);
+    --studio-surface-raised: rgba(236, 240, 233, 0.76);
+    --studio-surface-hover: rgba(224, 231, 220, 0.78);
+    --studio-ink: #171a17;
+    --studio-text: #353d33;
+    --studio-muted: #4f584d;
+    --studio-faint: #5c665a;
+    --studio-line: rgba(23, 26, 23, 0.09);
+    --studio-line-strong: rgba(23, 26, 23, 0.16);
+    --studio-glass: rgba(255, 255, 255, 0.54);
+    --studio-glass-strong: rgba(255, 255, 255, 0.64);
+    --studio-glass-auth: rgba(255, 255, 255, 0.56);
+    --studio-panel: rgba(255, 255, 255, 0.54);
+    --studio-panel-solid: rgba(255, 255, 255, 0.94);
+    --studio-banner-bg: rgba(255, 255, 255, 0.48);
+    --studio-composer-surface: rgba(255, 255, 255, 0.54);
+    --studio-composer-border: rgba(23, 26, 23, 0.12);
+    --studio-shadow: 0 12px 32px rgba(23, 26, 23, 0.08);
+    --auth-ray-opacity: 0.92;
+    --auth-ray-blend: normal;
+}
+
 @layer base {
     * {
         @apply border-border outline-ring/50;
@@ -2457,4 +2492,254 @@ body[data-onboarding="active"] [data-tour="user-menu"] {
         transform: none;
         stroke-dashoffset: 0;
     }
+}
+
+/* 浅色-森系（forest）晨雾柔光背景层与 L1/L1.5/L2/L3 磨砂材质覆写（置于无层区以高于 @layer utilities 与 antd 默认样式）。 */
+.forest-backdrop {
+    display: none;
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    overflow: hidden;
+    pointer-events: none;
+    background: #f4f5f2;
+    contain: strict;
+}
+
+html[data-theme="forest"] .forest-backdrop {
+    display: block;
+}
+
+.forest-mist-wash {
+    position: absolute;
+    inset: 0;
+    background:
+        radial-gradient(56% 46% at 12% 8%, rgba(134, 185, 122, 0.28) 0%, transparent 72%),
+        radial-gradient(48% 42% at 88% 4%, rgba(139, 184, 216, 0.28) 0%, transparent 70%),
+        radial-gradient(52% 40% at 54% 18%, rgba(231, 220, 198, 0.36) 0%, transparent 74%);
+    opacity: var(--forest-mist-intensity, 0.85);
+}
+
+.forest-ray {
+    position: absolute;
+    top: -28%;
+    height: 150%;
+    filter: blur(34px);
+    transform-origin: 50% 0;
+    will-change: transform;
+    opacity: calc(var(--forest-ray-o) * var(--forest-mist-intensity, 0.85));
+    background: linear-gradient(180deg, var(--forest-ray-color) 0%, transparent 76%);
+    animation: forest-ray-sway var(--forest-ray-dur) ease-in-out infinite alternate;
+    animation-delay: var(--forest-ray-delay);
+}
+
+.forest-ray-1 {
+    left: 8%;
+    width: 18%;
+    --forest-ray-angle: 18deg;
+    --forest-ray-o: 0.28;
+    --forest-ray-dur: 21s;
+    --forest-ray-delay: 0s;
+    --forest-ray-color: #86b97a;
+}
+
+.forest-ray-2 {
+    left: 42%;
+    width: 20%;
+    --forest-ray-angle: 13deg;
+    --forest-ray-o: 0.24;
+    --forest-ray-dur: 25s;
+    --forest-ray-delay: -5s;
+    --forest-ray-color: #e7dcc6;
+}
+
+.forest-ray-3 {
+    left: 74%;
+    width: 18%;
+    --forest-ray-angle: 20deg;
+    --forest-ray-o: 0.26;
+    --forest-ray-dur: 19s;
+    --forest-ray-delay: -9s;
+    --forest-ray-color: #8bb8d8;
+}
+
+.forest-fade-bottom {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(244, 245, 242, 0) 0%, rgba(244, 245, 242, 0.52) 60%, #f4f5f2 96%);
+}
+
+@keyframes forest-ray-sway {
+    0% {
+        transform: rotate(calc(var(--forest-ray-angle) - 3deg)) translate3d(-2%, 0, 0) scaleY(1);
+    }
+
+    100% {
+        transform: rotate(calc(var(--forest-ray-angle) + 3deg)) translate3d(2%, 0, 0) scaleY(1.06);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .forest-ray {
+        animation: none;
+        transform: rotate(var(--forest-ray-angle));
+    }
+}
+
+@media (max-width: 640px) {
+    html[data-theme="forest"] {
+        --studio-glass-blur: 18px;
+    }
+
+    .forest-ray-2 {
+        display: none;
+    }
+
+    .forest-ray {
+        filter: blur(24px);
+    }
+}
+
+html[data-theme="forest"] .studio-shell-bg {
+    isolation: isolate;
+}
+
+html[data-theme="forest"] .studio-sidebar-rail {
+    background: var(--studio-rail);
+    border-right: 1px solid rgba(255, 255, 255, 0.72);
+    box-shadow: 1px 0 0 rgba(23, 26, 23, 0.06);
+    backdrop-filter: blur(var(--studio-glass-blur, 28px)) saturate(var(--studio-glass-sat, 1.2));
+    -webkit-backdrop-filter: blur(var(--studio-glass-blur, 28px)) saturate(var(--studio-glass-sat, 1.2));
+}
+
+html[data-theme="forest"] .studio-glass,
+html[data-theme="forest"] .studio-toolbar,
+html[data-theme="forest"] .studio-panel,
+html[data-theme="forest"] .studio-forest-pill {
+    background: var(--studio-glass);
+    border: 1px solid rgba(255, 255, 255, 0.72);
+    box-shadow: 0 8px 24px rgba(23, 26, 23, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    backdrop-filter: blur(var(--studio-glass-blur, 28px)) saturate(var(--studio-glass-sat, 1.2));
+    -webkit-backdrop-filter: blur(var(--studio-glass-blur, 28px)) saturate(var(--studio-glass-sat, 1.2));
+}
+
+html[data-theme="forest"] .creation-composer-tray {
+    background: var(--studio-composer-surface);
+    border-color: rgba(255, 255, 255, 0.78);
+    box-shadow: var(--studio-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    backdrop-filter: blur(var(--studio-glass-blur, 28px)) saturate(var(--studio-glass-sat, 1.2));
+    -webkit-backdrop-filter: blur(var(--studio-glass-blur, 28px)) saturate(var(--studio-glass-sat, 1.2));
+}
+
+html[data-theme="forest"] .creation-composer-tray:focus-within {
+    border-color: var(--studio-action);
+    box-shadow: var(--studio-shadow), 0 0 0 3px var(--studio-primary-soft), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+html[data-theme="forest"] .studio-top-banner {
+    background: var(--studio-banner-bg);
+    border-bottom-color: rgba(23, 26, 23, 0.08);
+    backdrop-filter: blur(18px) saturate(var(--studio-glass-sat, 1.2));
+    -webkit-backdrop-filter: blur(18px) saturate(var(--studio-glass-sat, 1.2));
+}
+
+html[data-theme="forest"] .studio-panel-solid {
+    background: rgba(255, 255, 255, 0.68);
+    border-color: rgba(255, 255, 255, 0.74);
+    box-shadow: 0 4px 16px rgba(23, 26, 23, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.78);
+    backdrop-filter: blur(18px) saturate(var(--studio-glass-sat, 1.2));
+    -webkit-backdrop-filter: blur(18px) saturate(var(--studio-glass-sat, 1.2));
+}
+
+.canvas-floating-toolbar {
+    box-shadow: 0 10px 30px rgba(28, 25, 23, 0.1);
+}
+
+html[data-theme="forest"] .canvas-floating-toolbar {
+    border: 1px solid rgba(255, 255, 255, 0.72);
+    box-shadow: 0 10px 30px rgba(23, 26, 23, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.78);
+    backdrop-filter: blur(18px) saturate(var(--studio-glass-sat, 1.2));
+    -webkit-backdrop-filter: blur(18px) saturate(var(--studio-glass-sat, 1.2));
+}
+
+/* L3 浮层：高不透明磨砂防止与底层文字串字。 */
+html[data-theme="forest"] .ant-dropdown .ant-dropdown-menu,
+html[data-theme="forest"] .ant-popover .ant-popover-container,
+html[data-theme="forest"] .ant-select-dropdown {
+    background: rgba(255, 255, 255, 0.94);
+    border: 1px solid rgba(23, 26, 23, 0.09);
+    backdrop-filter: blur(20px) saturate(1.15);
+    -webkit-backdrop-filter: blur(20px) saturate(1.15);
+}
+
+html[data-theme="forest"] .ant-modal .ant-modal-container,
+html[data-theme="forest"] .ant-drawer .ant-drawer-section {
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(20px) saturate(1.15);
+    -webkit-backdrop-filter: blur(20px) saturate(1.15);
+}
+
+/* 登录页 /auth：森系三色光柱（鼠尾草绿 / 暖麦 / 雾蓝）与磨砂卡片。 */
+html[data-theme="forest"] .auth-backdrop::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+        radial-gradient(56% 46% at 12% 8%, rgba(134, 185, 122, 0.30) 0%, transparent 72%),
+        radial-gradient(48% 42% at 88% 4%, rgba(139, 184, 216, 0.30) 0%, transparent 70%),
+        radial-gradient(52% 40% at 54% 18%, rgba(231, 220, 198, 0.38) 0%, transparent 74%);
+    opacity: var(--forest-mist-intensity, 0.85);
+}
+
+html[data-theme="forest"] .auth-backdrop::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(244, 245, 242, 0) 0%, rgba(244, 245, 242, 0.52) 64%, #f4f5f2 96%);
+}
+
+html[data-theme="forest"] .auth-ray {
+    filter: blur(34px);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--ray-color) 42%, transparent), transparent 76%);
+}
+
+html[data-theme="forest"] .auth-ray-1 {
+    --ray-color: #86b97a;
+}
+
+html[data-theme="forest"] .auth-ray-2,
+html[data-theme="forest"] .auth-ray-4 {
+    display: none;
+}
+
+html[data-theme="forest"] .auth-ray-3 {
+    --ray-color: #e7dcc6;
+}
+
+html[data-theme="forest"] .auth-ray-5 {
+    --ray-color: #8bb8d8;
+}
+
+html[data-theme="forest"] .auth-card {
+    background: var(--studio-glass-auth);
+    border-color: rgba(255, 255, 255, 0.78);
+    box-shadow: var(--studio-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+    backdrop-filter: blur(var(--studio-glass-blur, 28px)) saturate(var(--studio-glass-sat, 1.2));
+    -webkit-backdrop-filter: blur(var(--studio-glass-blur, 28px)) saturate(var(--studio-glass-sat, 1.2));
+}
+
+html[data-theme="forest"] .auth-showcase {
+    background:
+        radial-gradient(110% 90% at 10% 0%, rgba(134, 185, 122, 0.24) 0%, transparent 66%),
+        radial-gradient(90% 80% at 96% 100%, rgba(139, 184, 216, 0.22) 0%, transparent 64%),
+        rgba(244, 245, 242, 0.86);
+    border-right-color: rgba(23, 26, 23, 0.09);
+}
+
+html[data-theme="forest"] .auth-showcase-card {
+    background: rgba(255, 255, 255, 0.68);
+    border-color: rgba(255, 255, 255, 0.78);
+    box-shadow: 0 4px 16px rgba(23, 26, 23, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.82);
+    backdrop-filter: blur(18px) saturate(1.2);
+    -webkit-backdrop-filter: blur(18px) saturate(1.2);
 }

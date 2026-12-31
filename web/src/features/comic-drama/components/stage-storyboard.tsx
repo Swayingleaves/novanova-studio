@@ -1625,7 +1625,7 @@ export function StageStoryboard({
     if (!workspace) return null;
 
     return (
-        <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--studio-bg)] text-[var(--studio-text)]">
+        <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden text-[var(--studio-text)]">
             {/* Topbar: Subtitle, Episode Switcher, Views & Actions */}
             <header className="z-30 flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--studio-line)] bg-[var(--studio-panel-solid)]/90 px-5 py-2 backdrop-blur-md">
                 <div className="flex items-center gap-3">
@@ -1758,7 +1758,7 @@ export function StageStoryboard({
                 </div>
             ) : viewMode === "grid" ? (
                 /* Traditional Grid View */
-                <div className="flex-1 overflow-y-auto p-6 bg-[var(--studio-bg)]">
+                <div className="flex-1 overflow-y-auto p-6">
                     <div className="grid gap-6 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4">
                         {filteredShots.map((shot, idx) => {
                             const media = getShotMedia(shot.id);

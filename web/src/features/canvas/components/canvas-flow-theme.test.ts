@@ -16,3 +16,16 @@ test("getCanvasControlStyleVars 为暗色控制按钮输出主题变量", () => 
     assert.equal(styles["--xy-controls-button-color-props"], canvasThemes.dark.toolbar.item);
     assert.equal(styles["--xy-controls-button-color-hover-props"], canvasThemes.dark.node.text);
 });
+
+test("getCanvasControlStyleVars 为浅色-森系控制按钮输出主题变量", () => {
+    const styles = getCanvasControlStyleVars(canvasThemes.forest);
+
+    assert.equal(styles.background, canvasThemes.forest.toolbar.panel);
+    assert.equal(styles.borderColor, canvasThemes.forest.toolbar.border);
+    assert.equal(styles.color, canvasThemes.forest.node.text);
+    assert.equal(styles["--xy-controls-button-background-color"], canvasThemes.forest.toolbar.panel);
+    assert.equal(styles["--xy-controls-button-background-color-hover-props"], canvasThemes.forest.toolbar.itemHover);
+    assert.equal(styles["--xy-controls-button-border-color-props"], canvasThemes.forest.toolbar.border);
+    assert.equal(styles["--xy-controls-button-color-props"], canvasThemes.forest.toolbar.item);
+    assert.equal(styles["--xy-controls-button-color-hover-props"], canvasThemes.forest.node.text);
+});

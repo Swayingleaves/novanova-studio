@@ -1,5 +1,7 @@
+import type { ResolvedTheme } from "./theme-preference";
+
 /** 画布主题色板明暗标识。 */
-export type CanvasColorTheme = "light" | "dark" | "purple";
+export type CanvasColorTheme = ResolvedTheme;
 
 /** 画布背景渲染模式。 */
 export type CanvasBackgroundMode = "dots" | "blank";
@@ -92,6 +94,40 @@ export const canvasThemes = {
         directorDesk: {
             background: "#ecefe9",
             grid: "#7d8a78",
+        },
+    },
+    forest: {
+        canvas: {
+            background: "#f4f5f2",
+            backgroundGradient: "#f4f5f2",
+            dot: "rgba(104, 145, 92, 0.40)",
+            selectionStroke: "#526f1e",
+            selectionFill: "rgba(82, 111, 30, 0.10)",
+        },
+        node: {
+            label: "#4f584d",
+            fill: "#ffffff",
+            panel: "#ffffff",
+            stroke: "#ccd5c8",
+            activeStroke: "#526f1e",
+            placeholder: "#5c665a",
+            text: "#171a17",
+            muted: "#4f584d",
+            faint: "#5c665a",
+        },
+        toolbar: {
+            panel: "rgba(255, 255, 255, 0.78)",
+            border: "rgba(23, 26, 23, 0.10)",
+            item: "#4f584d",
+            itemHover: "rgba(82, 111, 30, 0.08)",
+            activeBg: "rgba(82, 111, 30, 0.12)",
+            activeText: "#405718",
+            activeGradient: "#526f1e",
+            activeGradientText: "#ffffff",
+        },
+        directorDesk: {
+            background: "#eaefe8",
+            grid: "#7a8c76",
         },
     },
     dark: {

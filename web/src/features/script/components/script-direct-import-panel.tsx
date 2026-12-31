@@ -756,7 +756,7 @@ export function ScriptDirectImportPanel({
     ];
 
     return (
-        <section className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--studio-bg)]">
+        <section className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {/* 顶部状态与主操作栏 */}
             <header className="flex flex-wrap items-center gap-3 border-b border-[var(--studio-line)] bg-[var(--studio-panel-solid)] px-4 py-3 sm:px-6">
                 <div className="min-w-0 flex-1">

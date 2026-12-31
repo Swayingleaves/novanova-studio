@@ -3,7 +3,6 @@
     min-width: 0;
     min-height: 0;
     flex-direction: column;
-    background: var(--studio-page);
 }
 
 .toolbar {

@@ -7,6 +7,7 @@ import { useEffect } from "react";
 import { usePathname, useRouter } from "@/shared/lib/team-navigation";
 
 import { AppShell } from "@/features/app-shell/components/app-shell";
+import { ForestBackdrop } from "@/features/theme/components/forest-backdrop";
 import { BrandLoader } from "@/shared/components/brand-loader";
 import { safeAuthRedirect } from "@/features/auth/lib/oauth2-login";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
@@ -82,8 +83,11 @@ export default function UserLayout({ children }: { children: ReactNode }) {
 function UserLoadingFallback() {
     const translate = useTranslation();
     return (
-        <div className="studio-shell-bg flex h-dvh items-center justify-center">
-            <BrandLoader size="lg" ariaLabel={translate("layout.loading")} />
+        <div className="studio-shell-bg relative isolate flex h-dvh items-center justify-center">
+            <ForestBackdrop />
+            <div className="relative z-10">
+                <BrandLoader size="lg" ariaLabel={translate("layout.loading")} />
+            </div>
         </div>
     );
 }

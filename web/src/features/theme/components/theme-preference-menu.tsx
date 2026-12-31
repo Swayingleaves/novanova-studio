@@ -9,7 +9,7 @@ import { Check, SunMoon } from "lucide-react";
 
 import { useThemeStore } from "@/features/theme/stores/use-theme-store";
 import { cn } from "@/shared/lib/utils";
-import { THEME_PREFERENCES, type ThemePreference } from "@/shared/lib/theme-preference";
+import { THEME_PREFERENCES, type ResolvedTheme, type ThemePreference } from "@/shared/lib/theme-preference";
 
 type ThemePreferenceMenuProps = {
     variant?: "icon" | "drawer" | "toolbar";
@@ -20,15 +20,17 @@ type ThemePreferenceMenuProps = {
 const createThemeLabels = (translator: typeof translate = translate): Record<ThemePreference, string> => ({
     get system() { return translator("theme.system"); },
     get light() { return translator("theme.lightMode"); },
+    get forest() { return translator("theme.forestMode"); },
     get dark() { return translator("theme.darkMode"); },
     get purple() { return translator("theme.purpleMode"); },
 });
 
-const createResolvedThemeLabels = (translator: typeof translate = translate) => ({
+const createResolvedThemeLabels = (translator: typeof translate = translate): Record<ResolvedTheme, string> => ({
     get light() { return translator("theme.light"); },
+    get forest() { return translator("theme.forest"); },
     get dark() { return translator("theme.dark"); },
     get purple() { return translator("theme.purple"); },
-} as const);
+});
 
 /**
  * 全局主题偏好切换菜单。
