@@ -1967,6 +1967,15 @@ public class CreationPlanExecutor {
                 String taskId = taskIdentifier(result);
                 if (StringUtils.hasText(taskId)) stage.put("taskId", taskId);
                 if (StringUtils.hasText(result.message()) && !"success".equals(result.status())) stage.put("error", result.message());
+                if ("success".equals(result.status()) && result.data() != null) {
+                    Object chargedCredits = result.data().get("chargedCredits");
+                    if (chargedCredits != null && StringUtils.hasText(String.valueOf(chargedCredits))) {
+                        stage.put("chargedCredits", String.valueOf(chargedCredits));
+                    }
+                    if (Boolean.TRUE.equals(result.data().get("imagePassCovered"))) {
+                        stage.put("imagePassCovered", true);
+                    }
+                }
                 List<JSONObject> stageOutputs = mediaOutputs(task, result);
                 stage.put("outputs", stageOutputs);
                 outputs.addAll(stageOutputs);
@@ -2166,10 +2175,26 @@ public class CreationPlanExecutor {
      */
     private List<JSONObject> mediaOutputs(CreationTask task, TaskExecutionResult result) {
         List<JSONObject> outputs = new ArrayList<>();
-        for (JSONObject output : mediaItems(result == null ? null : result.data())) {
+        List<JSONObject> items = mediaItems(result == null ? null : result.data());
+        String itemCredits = null;
+        boolean passCovered = false;
+        if (result != null && result.data() != null) {
+            Object rawCredits = result.data().get("chargedCredits");
+            if (rawCredits != null && StringUtils.hasText(String.valueOf(rawCredits))) {
+                itemCredits = AbstractTaskProfile.perItemChargedCredits(String.valueOf(rawCredits), items.size());
+            }
+            passCovered = Boolean.TRUE.equals(result.data().get("imagePassCovered"));
+        }
+        for (JSONObject output : items) {
             output.put("role", task.taskRole());
             output.put("taskId", taskIdentifier(result));
             output.put("taskType", task.taskType());
+            if (StringUtils.hasText(itemCredits)) {
+                output.put("chargedCredits", itemCredits);
+            }
+            if (passCovered) {
+                output.put("imagePassCovered", true);
+            }
             outputs.add(output);
         }
         return outputs;

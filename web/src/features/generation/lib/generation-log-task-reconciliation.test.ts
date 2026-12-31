@@ -161,3 +161,89 @@ test("任务查询失败时保留原记录，不能把网络异常当作生成�
     const [restored] = await reconcileGenerationLogTasks("image", [original]);
     assert.strictEqual(restored, original);
 });
+
+test("恢复历史任务时提取实扣积分、Token结算、视频计费与畅享卡标记，并在多图间均分", async (context) => {
+    context.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+        const taskId = new URL(String(input)).searchParams.get("taskId") || "";
+        const payloads: Record<string, unknown> = {
+            "task-cost": {
+                id: "task-cost",
+                status: "success",
+                progress: 100,
+                requestData: { chargedCredits: "10" },
+                resultData: { costSettlement: { actualCredits: "6.5" }, items: [{ url: "https://example.com/a.png" }] },
+            },
+            "task-multi": {
+                id: "task-multi",
+                status: "success",
+                progress: 100,
+                requestData: { chargedCredits: "9" },
+                resultData: { tokenSettlement: { actualCredits: "10" }, items: [{ url: "https://example.com/1.png" }, { url: "https://example.com/2.png" }] },
+            },
+            "task-pass": {
+                id: "task-pass",
+                status: "success",
+                progress: 100,
+                requestData: { chargedCredits: "0", imagePassCovered: true },
+                resultData: { items: [{ url: "https://example.com/p.png" }] },
+            },
+            "task-video": {
+                id: "task-video",
+                status: "success",
+                progress: 100,
+                requestData: { videoBilling: { chargedCredits: "24" } },
+                resultData: { item: { url: "https://example.com/v.mp4" } },
+            },
+        };
+        return new Response(JSON.stringify({ code: 0, data: payloads[taskId], msg: "ok" }), {
+            headers: { "Content-Type": "application/json" },
+        });
+    });
+
+    const [imageRestored] = await reconcileGenerationLogTasks("image", [{
+        id: "img-log",
+        rounds: [
+            { id: "r1", taskId: "task-cost", results: [{ id: "res-1", status: "pending", taskId: "task-cost" }] },
+            { id: "r2", taskId: "task-multi", results: [{ id: "res-2", status: "pending", taskId: "task-multi" }] },
+            { id: "r3", taskId: "task-pass", results: [{ id: "res-3", status: "pending", taskId: "task-pass" }] },
+        ],
+    }]);
+    assert.equal((imageRestored.rounds[0].results[0] as Record<string, unknown>).chargedCredits, "6.5");
+    assert.equal((imageRestored.rounds[1].results[0] as Record<string, unknown>).chargedCredits, "5");
+    assert.equal((imageRestored.rounds[1].results[1] as Record<string, unknown>).chargedCredits, "5");
+    assert.equal((imageRestored.rounds[2].results[0] as Record<string, unknown>).chargedCredits, "0");
+    assert.equal((imageRestored.rounds[2].results[0] as Record<string, unknown>).imagePassCovered, true);
+
+    const [videoRestored] = await reconcileGenerationLogTasks("video", [{
+        id: "vid-log",
+        rounds: [{ id: "rv1", taskId: "task-video", result: { id: "vres-1", status: "pending", taskId: "task-video" } }],
+    }]);
+    assert.equal((videoRestored.rounds[0].result as Record<string, unknown>).chargedCredits, "24");
+});
+
+test("失败工作流阶段重查成功后补齐实扣积分与畅享卡标记", async (context) => {
+    context.mock.method(globalThis, "fetch", async () => {
+        return new Response(JSON.stringify({
+            code: 0,
+            data: {
+                id: "stage-task-1",
+                status: "success",
+                progress: 100,
+                requestData: { chargedCredits: "10" },
+                resultData: { costSettlement: { actualCredits: "4.5" } },
+            },
+            msg: "ok",
+        }), { headers: { "Content-Type": "application/json" } });
+    });
+
+    const [restored] = await reconcileGenerationLogTasks("video", [{
+        id: "wf-log",
+        rounds: [{
+            id: "r1",
+            stages: [{ planTaskId: "s1", taskId: "stage-task-1", status: "failed" }],
+        }],
+    }]);
+    const stage = (restored.rounds[0].stages as Array<Record<string, unknown>>)[0];
+    assert.equal(stage.status, "success");
+    assert.equal(stage.chargedCredits, "4.5");
+});

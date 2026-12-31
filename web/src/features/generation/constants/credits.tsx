@@ -1,6 +1,7 @@
 "use client";
 
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
+import { normalizeChargedCredits } from "@/features/generation/lib/result-credits";
 
 import { currentLanguageTag } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
@@ -44,5 +45,41 @@ export function CreditCostDisplay({ creditCost, className, ...props }: Component
             </Tooltip>
             {formattedCreditCost}
         </span>
+    );
+}
+
+/**
+ * 渲染单条生成结果的实际消耗积分徽章；历史记录未记录扣费时不展示。
+ *
+ * @param chargedCredits 本次结果实际消耗积分
+ * @param imagePassCovered 是否由生图畅享卡抵扣
+ * @param className 自定义样式类名
+ * @return 积分徽章节点或 null
+ */
+export function ResultCreditCostBadge({
+    chargedCredits,
+    imagePassCovered,
+    className,
+}: {
+    chargedCredits?: CreditAmount | null;
+    imagePassCovered?: boolean;
+    className?: string;
+}) {
+    const translate = useTranslation();
+    const normalized = normalizeChargedCredits(chargedCredits);
+    if (normalized === undefined) return null;
+    const tooltip = imagePassCovered
+        ? translate("generation.resultCoveredByImagePassTooltip")
+        : translate("generation.resultConsumedCreditsTooltip", { value0: normalized });
+    return (
+        <Tooltip title={tooltip}>
+            <span
+                data-testid="result-credit-cost"
+                className={`inline-flex items-center gap-1 rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] px-1.5 py-0.5 text-[11px] leading-none font-medium tabular-nums text-[var(--studio-text)] ${className ?? ""}`}
+            >
+                <CreditSymbol className="text-[var(--studio-action)]" />
+                <span>{translate("generation.resultConsumedCredits", { value0: normalized })}</span>
+            </span>
+        </Tooltip>
     );
 }

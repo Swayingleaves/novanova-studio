@@ -144,6 +144,26 @@ public class AiTaskRepository {
     }
 
     /**
+     * 更新任务请求快照JSON。
+     *
+     * @param taskId String 任务ID
+     * @param requestData String 请求快照JSON
+     * @return Mono<Void> 操作结果
+     */
+    public Mono<Void> updateTaskRequestData(String taskId, String requestData) {
+        return databaseClient.sql("""
+                UPDATE ai_generation_tasks
+                SET request_data = CAST(:requestData AS jsonb), updated_at = CURRENT_TIMESTAMP
+                WHERE id = :taskId AND NOT data_purged
+                """)
+                .bind("taskId", taskId)
+                .bind("requestData", requestData)
+                .fetch()
+                .rowsUpdated()
+                .then();
+    }
+
+    /**
      * 更新任务JSON结果字段
      *
      * @param taskId String 任务ID

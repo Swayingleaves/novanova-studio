@@ -827,6 +827,21 @@ public class AgentTaskOrchestrator {
                 if (mediaJson != null) {
                     resultJson.put(logType, mediaJson);
                 }
+                if (successfulWithMedia) {
+                    Object rawChargedCredits = result.data().get("chargedCredits");
+                    if (rawChargedCredits != null && StringUtils.hasText(String.valueOf(rawChargedCredits))) {
+                        int mediaCount = result.data().get("items") instanceof List<?> items && !items.isEmpty()
+                                ? items.size()
+                                : (result.data().get("urls") instanceof List<?> urls && !urls.isEmpty() ? urls.size() : 1);
+                        String itemCredits = AbstractTaskProfile.perItemChargedCredits(String.valueOf(rawChargedCredits), mediaCount);
+                        if (StringUtils.hasText(itemCredits)) {
+                            resultJson.put("chargedCredits", itemCredits);
+                        }
+                    }
+                    if (Boolean.TRUE.equals(result.data().get("imagePassCovered"))) {
+                        resultJson.put("imagePassCovered", true);
+                    }
+                }
             }
             if (!successfulWithMedia) {
                 resultJson.put("error", canceled ? "已停止生成" : result.ok() ? "生成结果缺少媒体" : result.message());

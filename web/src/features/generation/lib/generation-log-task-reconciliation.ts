@@ -1,6 +1,7 @@
 
 import { translateMessage as translate } from "@/features/locale/translate";
 import { getAiTaskInfo, type ServerAiTask, type ServerAiTaskStatus } from "@/services/api/server-ai-task";
+import { readTaskChargedCredits, splitChargedCredits } from "./result-credits";
 
 type GenerationLogType = "image" | "video";
 
@@ -99,12 +100,23 @@ function reconcileWorkflowItem(value: unknown, tasks: ReadonlyMap<string, Server
         const resumed = reopened.get(taskId);
         if (resumed) return updatePendingResult(value, resumed);
         const failed = tasks.get(taskId);
-        return failed ? updatePendingResult(value, failed) : value;
+        return failed ? withTaskCredits(updatePendingResult(value, failed), failed) : value;
     }
     if (!["pending", "running"].includes(status)) return value;
     const task = taskId ? tasks.get(taskId) : undefined;
     if (!task) return taskId ? value : updateMissingTaskResult(value);
-    return updatePendingResult(value, task);
+    return withTaskCredits(updatePendingResult(value, task), task);
+}
+
+/** 仅在任务成功时将最终扣除积分与畅享卡标记合并到记录项。 */
+function withTaskCredits(record: JsonRecord, task: ServerAiTask): JsonRecord {
+    if (task.status !== "success") return record;
+    const creditInfo = readTaskChargedCredits(task);
+    return {
+        ...record,
+        ...(creditInfo.chargedCredits !== undefined ? { chargedCredits: creditInfo.chargedCredits } : {}),
+        ...(creditInfo.imagePassCovered ? { imagePassCovered: true } : {}),
+    };
 }
 
 /** 同时恢复终态与媒体，一次生成多张图片时展开全部结果，并保持结果标识稳定。 */
@@ -127,9 +139,13 @@ function reconcileResult(logType: GenerationLogType, value: unknown, roundTaskId
         return [{ ...result, status: "failed", error: translate(logType === "image" ? "generation.imageTaskCompletedWithoutImages" : "generation.videoTaskReturnedNoResult") }];
     }
     const resultId = text(value.id) || task.id;
+    const creditInfo = readTaskChargedCredits(task);
+    const itemCredits = splitChargedCredits(creditInfo.chargedCredits, mediaItems.length);
     return mediaItems.map((item, index) => ({
         ...result,
         id: index === 0 ? resultId : `${resultId}-${index}`,
+        ...(itemCredits !== undefined ? { chargedCredits: itemCredits } : {}),
+        ...(creditInfo.imagePassCovered ? { imagePassCovered: true } : {}),
         [logType]: {
             ...item,
             id: text(item.id) || text(item.storageKey) || `${resultId}-${index}`,

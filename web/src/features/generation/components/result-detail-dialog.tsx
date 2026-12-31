@@ -7,6 +7,7 @@ import { Cloud, Copy, Download, Link2, PanelRightClose, PanelRightOpen } from "l
 import { cloneElement, useId, useRef, useState, type CSSProperties, type ReactElement } from "react";
 
 import { MEDIA_FALLBACK_IMAGE, useMediaFallback } from "@/features/generation/components/media-fallback";
+import { ResultCreditCostBadge } from "@/features/generation/constants/credits";
 import { formatBytes, formatDuration } from "@/features/generation/lib/image-utils";
 import type { ReferenceImage } from "@/features/generation/types/image";
 import type { ReferenceVideo } from "@/features/generation/types/media";
@@ -31,6 +32,10 @@ export type ResultDetailMedia = {
     bytes?: number;
     durationMs?: number;
     mimeType?: string;
+    /** 本次结果实际消耗积分 */
+    chargedCredits?: string;
+    /** 是否由生图畅享卡抵扣 */
+    imagePassCovered?: boolean;
 };
 
 /** 结果详情数据：媒体 + 提示词 + 引用 */
@@ -166,7 +171,7 @@ export function ResultDetailDialog({ detail, onClose }: { detail: ResultDetail |
                         <video src={displayUrl} controls autoPlay className="w-full rounded-lg bg-[var(--studio-media)] object-contain" style={{ height: mediaHeight }} onError={handleMediaError} />
                     )}
                     <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
-                        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-[var(--studio-muted)]">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--studio-muted)]">
                             {hasSize ? (
                                 <span>
                                     {media.width} × {media.height}
@@ -175,6 +180,7 @@ export function ResultDetailDialog({ detail, onClose }: { detail: ResultDetail |
                             {hasBytes ? <span>{formatBytes(media.bytes!)}</span> : null}
                             {hasDuration ? <span>{formatDuration(media.durationMs!)}</span> : null}
                             {media.mimeType ? <span>{media.mimeType}</span> : null}
+                            <ResultCreditCostBadge chargedCredits={media.chargedCredits} imagePassCovered={media.imagePassCovered} />
                             {!media.ossUrl && isTemporaryMediaItem({ url: media.url }) ? (
                                 <Tooltip title={translate("storage.temporaryLinkTooltip")}>
                                     <Tag className="m-0! text-[10px]!" color="warning">

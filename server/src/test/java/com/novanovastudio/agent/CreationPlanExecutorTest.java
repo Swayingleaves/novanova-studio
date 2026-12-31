@@ -140,6 +140,51 @@ class CreationPlanExecutorTest {
     }
 
     /**
+     * 验证工作流阶段与产出媒体快照保留扣费积分与畅享卡标记。
+     *
+     * @throws Exception 反射调用私有方法失败
+     */
+    @Test
+    void shouldPersistChargedCreditsIntoWorkflowStagesAndOutputs() throws Exception {
+        CreationTask imageTask = new CreationTask("first-frame", "image", "generate", "首帧提示词", null,
+                List.of(), "", Map.of(), "first_frame");
+        CreationTask videoTask = new CreationTask("video", "video", "generate", "视频提示词", null,
+                List.of(), "", Map.of(), "video");
+        CreationPlan plan = new CreationPlan("workflow-credits", "首尾帧视频", CreationEntrySource.VIDEO_PAGE,
+                "执行工作流", "", false, null, List.of(imageTask, videoTask), List.of(), "first-last-frame");
+        AgentChatRequest request = new AgentChatRequest(null, CreationEntrySource.VIDEO_PAGE,
+                "生成视频", Map.of(), List.of(), List.of(), List.of(), null, null);
+        CreationPlanExecutor.TaskExecutionResult imageResult = new CreationPlanExecutor.TaskExecutionResult(
+                "first-frame", "success", "生成成功",
+                Map.of("taskId", "img-1", "chargedCredits", "0", "imagePassCovered", true,
+                        "items", List.of(Map.of("url", "https://example.com/first.png"))),
+                "KEEP", "首帧提示词", Map.of(), null, 0);
+        CreationPlanExecutor.TaskExecutionResult videoResult = new CreationPlanExecutor.TaskExecutionResult(
+                "video", "success", "生成成功",
+                Map.of("taskId", "vid-1", "chargedCredits", "15",
+                        "item", Map.of("url", "https://example.com/video.mp4")),
+                "KEEP", "视频提示词", Map.of(), null, 0);
+
+        Method method = CreationPlanExecutor.class.getDeclaredMethod("saveWorkflowRound", Long.class, String.class,
+                CreationPlan.class, AgentChatRequest.class, String.class, String.class, List.class);
+        method.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Mono<Void> save = (Mono<Void>) method.invoke(executor, 1L, "session", plan, request,
+                "success", "", List.of(imageResult, videoResult));
+        save.block();
+
+        ArgumentCaptor<com.alibaba.fastjson2.JSONObject> roundCaptor = ArgumentCaptor.forClass(com.alibaba.fastjson2.JSONObject.class);
+        verify(projectAssetService).saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), roundCaptor.capture());
+        com.alibaba.fastjson2.JSONArray stages = roundCaptor.getValue().getJSONArray("stages");
+        Assertions.assertEquals("0", stages.getJSONObject(0).getString("chargedCredits"));
+        Assertions.assertEquals(Boolean.TRUE, stages.getJSONObject(0).getBoolean("imagePassCovered"));
+        Assertions.assertEquals("0", stages.getJSONObject(0).getJSONArray("outputs").getJSONObject(0).getString("chargedCredits"));
+        Assertions.assertEquals(Boolean.TRUE, stages.getJSONObject(0).getJSONArray("outputs").getJSONObject(0).getBoolean("imagePassCovered"));
+        Assertions.assertEquals("15", stages.getJSONObject(1).getString("chargedCredits"));
+        Assertions.assertEquals("15", stages.getJSONObject(1).getJSONArray("outputs").getJSONObject(0).getString("chargedCredits"));
+    }
+
+    /**
      * 连续创作轮次使用相同任务编号时，工具调用标识仍必须保持唯一。
      *
      * @throws Exception 反射调用私有方法失败

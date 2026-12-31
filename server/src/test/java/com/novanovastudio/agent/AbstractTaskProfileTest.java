@@ -518,6 +518,83 @@ class AbstractTaskProfileTest {
     }
 
     /**
+     * 验证积分提取优先级（畅享卡 > costSettlement > tokenSettlement > requestData > videoBilling）及多图均分。
+     */
+    @Test
+    void shouldResolveChargedCreditsByPriorityAndSplitAcrossMultipleImages() {
+        JSONObject passReq = JSON.parseObject("{\"chargedCredits\":\"12\",\"imagePassCovered\":true}");
+        JSONObject costRes = JSON.parseObject("{\"costSettlement\":{\"actualCredits\":\"6.50\"},\"tokenSettlement\":{\"actualCredits\":\"8\"},\"items\":[{\"url\":\"https://example.com/1.png\"}]}");
+        AiTaskDtos.AiGenerationTaskResponse passTask = new AiTaskDtos.AiGenerationTaskResponse(
+                "task-pass", AiTaskTypes.IMAGE, "model-1", "图片渠道", "success", 100, passReq, costRes, "", null, "", "", "", "");
+        Assertions.assertEquals("0", profile.readChargedCredits(passTask));
+        Assertions.assertTrue(profile.isImagePassCovered(passTask));
+
+        ToolResult passResult = profile.buildResult("task-pass", passTask);
+        Assertions.assertEquals("0", passResult.data().get("chargedCredits"));
+        Assertions.assertEquals(Boolean.TRUE, passResult.data().get("imagePassCovered"));
+
+        JSONObject costReq = JSON.parseObject("{\"chargedCredits\":\"12\",\"videoBilling\":{\"chargedCredits\":\"20\"}}");
+        AiTaskDtos.AiGenerationTaskResponse costTask = new AiTaskDtos.AiGenerationTaskResponse(
+                "task-cost", AiTaskTypes.IMAGE, "model-1", "图片渠道", "success", 100, costReq, costRes, "", null, "", "", "", "");
+        Assertions.assertEquals("6.5", profile.readChargedCredits(costTask));
+        Assertions.assertEquals("6.5", profile.buildResult("task-cost", costTask).data().get("chargedCredits"));
+
+        JSONObject tokenRes = JSON.parseObject("{\"tokenSettlement\":{\"actualCredits\":\"9.25\"},\"items\":[{\"url\":\"https://example.com/1.png\"},{\"url\":\"https://example.com/2.png\"}]}");
+        AiTaskDtos.AiGenerationTaskResponse tokenTask = new AiTaskDtos.AiGenerationTaskResponse(
+                "task-token", AiTaskTypes.IMAGE, "model-1", "图片渠道", "success", 100, costReq, tokenRes, "", null, "", "", "", "");
+        Assertions.assertEquals("9.25", profile.readChargedCredits(tokenTask));
+        Assertions.assertEquals("4.625", AbstractTaskProfile.perItemChargedCredits("9.25", 2));
+
+        JSONObject videoReq = JSON.parseObject("{\"videoBilling\":{\"chargedCredits\":\"18.0\"}}");
+        AiTaskDtos.AiGenerationTaskResponse videoTask = new AiTaskDtos.AiGenerationTaskResponse(
+                "task-video", AiTaskTypes.VIDEO, "model-v", "视频渠道", "success", 100, videoReq, successfulResultData(), "", null, "", "", "", "");
+        Assertions.assertEquals("18", profile.readChargedCredits(videoTask));
+
+        // 负数或非法字符应跳过并回退下一候选，单条均分同样规范化小数尾零
+        JSONObject badRes = JSON.parseObject("{\"costSettlement\":{\"actualCredits\":\"-5\"},\"tokenSettlement\":{\"actualCredits\":\"invalid\"}}");
+        AiTaskDtos.AiGenerationTaskResponse fallbackTask = new AiTaskDtos.AiGenerationTaskResponse(
+                "task-fallback", AiTaskTypes.IMAGE, "model-1", "图片渠道", "success", 100,
+                JSON.parseObject("{\"chargedCredits\":\"10.00\"}"), badRes, "", null, "", "", "", "");
+        Assertions.assertEquals("10", profile.readChargedCredits(fallbackTask));
+        Assertions.assertEquals("10", AbstractTaskProfile.perItemChargedCredits("10.00", 1));
+        Assertions.assertNull(AbstractTaskProfile.perItemChargedCredits("-1", 2));
+        Assertions.assertNull(AbstractTaskProfile.perItemChargedCredits("not-a-number", 2));
+    }
+
+    /**
+     * 验证终态轮次落库时写入单张/均分后的实扣积分与畅享卡标记。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldPersistChargedCreditsIntoTerminalRoundResults() {
+        when(projectAssetService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
+                .thenAnswer(invocation -> {
+                    savedRounds.add(JSON.parseObject(JSON.toJSONString(invocation.getArgument(4))));
+                    return Mono.empty();
+                });
+        JSONObject req = JSON.parseObject("{\"chargedCredits\":\"10\"}");
+        JSONObject res = JSON.parseObject("{\"tokenSettlement\":{\"actualCredits\":\"8\"},\"items\":[{\"url\":\"https://example.com/a.png\"},{\"url\":\"https://example.com/b.png\"}]}");
+        AiTaskDtos.AiGenerationTaskResponse created = new AiTaskDtos.AiGenerationTaskResponse(
+                "task-multi", AiTaskTypes.IMAGE, "model-1", "图片渠道", "pending", 0, req, new JSONObject(), "", null, "", "", "", "");
+        AiTaskDtos.AiGenerationTaskResponse completed = new AiTaskDtos.AiGenerationTaskResponse(
+                "task-multi", AiTaskTypes.IMAGE, "model-1", "图片渠道", "success", 100, req, res, "", null, "", "", "", "");
+        when(aiTaskService.createTaskForUser(anyLong(), any(AiTaskDtos.CreateAiTaskRequest.class), any(Function.class)))
+                .thenReturn(Mono.just(created));
+        when(aiTaskService.getTaskForUser(anyLong(), eq("task-multi"))).thenReturn(Mono.just(completed));
+
+        ToolResult result = profile.executeTool(1L, "generate_image",
+                Map.of("prompt", "海边", "size", "1:1", "resolution", "2K", "model", "model-1", "count", 2),
+                "海边", List.of(), eventEmitter, "session-1", "call-multi").block();
+
+        Assertions.assertNotNull(result);
+        Assertions.assertTrue(result.ok());
+        Assertions.assertEquals("8", result.data().get("chargedCredits"));
+        JSONObject terminalRound = savedRounds.get(savedRounds.size() - 1);
+        Assertions.assertEquals("4", terminalRound.getJSONArray("results").getJSONObject(0).getString("chargedCredits"));
+        Assertions.assertEquals("4", terminalRound.getJSONArray("results").getJSONObject(1).getString("chargedCredits"));
+    }
+
+    /**
      * 构建包含媒体的成功任务结果。
      *
      * @return JSONObject 成功结果

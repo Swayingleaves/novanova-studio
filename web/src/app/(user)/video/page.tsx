@@ -107,7 +107,8 @@ import { resolveDefaultVideoConversationSettings, resolveVideoConversationSettin
 import { formatGenerationStyleMessage } from "@/features/generation/lib/style-command";
 import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { availableVideoModelsForMode, quoteVideoGeneration, readVideoModelBillingConfiguration, reconcileVideoSettingsForModel, resolveBuiltinVideoReferenceLimits, resolveVideoModeForInput, videoGenerationReferenceIssue } from "@/features/generation/lib/video-billing";
-import { requestCreditCost } from "@/features/generation/constants/credits";
+import { requestCreditCost, ResultCreditCostBadge } from "@/features/generation/constants/credits";
+import { normalizeChargedCredits, splitChargedCredits } from "@/features/generation/lib/result-credits";
 import { cancelAiTasksWithRefundPolicy, runCancelWithProviderRequestPolicy } from "@/features/generation/lib/cancel-provider-generation";
 import { getAgentSessionSkills, getAgentSessionState, updateAgentSessionSkills, type AgentTimelineItem, type SuspendedQuestionPayload } from "@/services/api/canvas-agent";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
@@ -142,6 +143,8 @@ type GenerationResult = {
     progress?: number;
     video?: GeneratedVideo;
     error?: string;
+    chargedCredits?: string;
+    imagePassCovered?: boolean;
 };
 
 type WorkflowOutput = {
@@ -159,6 +162,8 @@ type WorkflowOutput = {
     durationMs?: number;
     bytes?: number;
     objectStorage?: ObjectStorageFile;
+    chargedCredits?: string;
+    imagePassCovered?: boolean;
 };
 
 type WorkflowStage = {
@@ -171,6 +176,8 @@ type WorkflowStage = {
     outputs?: WorkflowOutput[];
     error?: string;
     blocking?: boolean;
+    chargedCredits?: string;
+    imagePassCovered?: boolean;
 };
 
 type WorkflowTaskSnapshot = {
@@ -2258,9 +2265,9 @@ export default function VideoPage() {
         }
     };
 
-    const openVideoResultDetail = (video: GeneratedVideo, round: Round) => {
+    const openVideoResultDetail = (video: GeneratedVideo, round: Round, creditInfo?: { chargedCredits?: string; imagePassCovered?: boolean }) => {
         setResultDetail({
-            media: { id: video.id, storageKey: video.storageKey, kind: "video", url: video.url, sourceUrl: video.sourceUrl, ossUrl: video.objectStorage?.url, width: video.width, height: video.height, bytes: video.bytes, durationMs: video.durationMs, mimeType: video.mimeType },
+            media: { id: video.id, storageKey: video.storageKey, kind: "video", url: video.url, sourceUrl: video.sourceUrl, ossUrl: video.objectStorage?.url, width: video.width, height: video.height, bytes: video.bytes, durationMs: video.durationMs, mimeType: video.mimeType, chargedCredits: creditInfo?.chargedCredits, imagePassCovered: creditInfo?.imagePassCovered },
             prompt: round.prompt,
             generationPrompt: round.generationPrompt,
             references: round.references,
@@ -2775,9 +2782,9 @@ export default function VideoPage() {
                 onDownload: downloadVideo,
                 onSaveAsset: saveResultToAssets,
                 onUploadObjectStorage: uploadResultToObjectStorage,
-                onOpenDetail: (video) =>
+                onOpenDetail: (video, creditInfo) =>
                     setResultDetail({
-                        media: { id: video.id, storageKey: video.storageKey, kind: "video", url: video.url, sourceUrl: video.sourceUrl, ossUrl: video.objectStorage?.url, width: video.width, height: video.height, bytes: video.bytes, durationMs: video.durationMs, mimeType: video.mimeType },
+                        media: { id: video.id, storageKey: video.storageKey, kind: "video", url: video.url, sourceUrl: video.sourceUrl, ossUrl: video.objectStorage?.url, width: video.width, height: video.height, bytes: video.bytes, durationMs: video.durationMs, mimeType: video.mimeType, chargedCredits: creditInfo?.chargedCredits, imagePassCovered: creditInfo?.imagePassCovered },
                         prompt: round?.userText || prompt,
                         references: workflowReferences.length ? workflowReferences : roundReferences.images.length ? roundReferences.images : references,
                         videoReferences: roundReferences.videos.length ? roundReferences.videos : videoReferences,
@@ -3261,6 +3268,8 @@ function renderLiveWorkflowImages(data: Record<string, unknown>, call: ToolCallS
             return /\.(png|jpe?g|webp|gif|bmp|avif)(\?|$)/i.test(url);
         });
     if (!images.length) return null;
+    const itemCredits = splitChargedCredits(data.chargedCredits, images.length);
+    const imagePassCovered = data.imagePassCovered === true;
     return (
         <div data-result-layout="compact" className="flex flex-wrap gap-3">
             {images.map(({ item, url }, index) => (
@@ -3269,6 +3278,8 @@ function renderLiveWorkflowImages(data: Record<string, unknown>, call: ToolCallS
                     url={url}
                     storageKey={readVideoStorageKey(item) || undefined}
                     role={readFrameRole(call, item)}
+                    chargedCredits={itemCredits}
+                    imagePassCovered={imagePassCovered}
                 />
             ))}
         </div>
@@ -3287,23 +3298,40 @@ function frameRoleLabel(role?: string): string | undefined {
     return undefined;
 }
 
-function FrameImagePreview({ url, storageKey, role }: { url: string; storageKey?: string; role?: string }) {
+function FrameImagePreview({ url, storageKey, role, chargedCredits, imagePassCovered }: { url: string; storageKey?: string; role?: string; chargedCredits?: string; imagePassCovered?: boolean }) {
     const translate = useTranslation();
     // 有存储键时续签临时地址，地址过期后由渲染错误自动续签一次。
     const media = useMediaUrl({ storageKey, url, kind: "image" });
     const label = frameRoleLabel(role);
+    const normalizedCredits = normalizeChargedCredits(chargedCredits);
     return (
-        <div className="relative w-48 shrink-0 overflow-hidden rounded-xl border border-[var(--studio-line)] sm:w-56">
+        <div className="relative w-48 shrink-0 overflow-hidden rounded-xl border border-[var(--studio-line)] bg-[var(--studio-panel-solid)] sm:w-56">
             {label ? <span className="absolute left-2 top-2 z-10 rounded-md bg-black/65 px-2 py-1 text-xs font-semibold text-white backdrop-blur-sm">{label}</span> : null}
             <Image src={media.url || url} fallback={MEDIA_FALLBACK_IMAGE} alt={label || translate("video.workflowImages")} className="w-full object-cover" preview={{ mask: translate("video.viewFullSize") }} onError={media.onError} />
+            {normalizedCredits !== undefined ? (
+                <div className="flex items-center border-t border-[var(--studio-line)] px-2 py-1.5">
+                    <ResultCreditCostBadge chargedCredits={normalizedCredits} imagePassCovered={imagePassCovered} />
+                </div>
+            ) : null}
         </div>
     );
 }
 
 /** 工作流阶段结果图：有存储键时续签临时地址，加载失败自动续签一次。 */
-function WorkflowImagePreview({ url, storageKey, alt }: { url: string; storageKey?: string; alt: string }) {
+function WorkflowImagePreview({ url, storageKey, alt, chargedCredits, imagePassCovered }: { url: string; storageKey?: string; alt: string; chargedCredits?: string; imagePassCovered?: boolean }) {
     const media = useMediaUrl({ storageKey, url, kind: "image" });
-    return <Image src={media.url || url} alt={alt} className="w-full rounded-xl border border-[var(--studio-line)] object-cover" preview={{ mask: translate("video.viewFullSize") }} onError={media.onError} />;
+    const normalizedCredits = normalizeChargedCredits(chargedCredits);
+    if (normalizedCredits === undefined) {
+        return <Image src={media.url || url} alt={alt} className="w-full rounded-xl border border-[var(--studio-line)] object-cover" preview={{ mask: translate("video.viewFullSize") }} onError={media.onError} />;
+    }
+    return (
+        <div className="overflow-hidden rounded-xl border border-[var(--studio-line)] bg-[var(--studio-panel-solid)]">
+            <Image src={media.url || url} alt={alt} className="w-full object-cover" preview={{ mask: translate("video.viewFullSize") }} onError={media.onError} />
+            <div className="flex items-center border-t border-[var(--studio-line)] px-2.5 py-1.5">
+                <ResultCreditCostBadge chargedCredits={normalizedCredits} imagePassCovered={imagePassCovered} />
+            </div>
+        </div>
+    );
 }
 
 function renderResultVideos(
@@ -3313,45 +3341,48 @@ function renderResultVideos(
         onDownload: (video: GeneratedVideo) => void;
         onSaveAsset: (video: GeneratedVideo) => void;
         onUploadObjectStorage: (video: GeneratedVideo) => Promise<void>;
-        onOpenDetail: (video: GeneratedVideo) => void;
+        onOpenDetail: (video: GeneratedVideo, creditInfo?: { chargedCredits?: string; imagePassCovered?: boolean }) => void;
     },
 ): React.ReactNode {
     // 从 items 数组提取视频数据，转换为 GeneratedVideo 复用 ResultCard
     const items = Array.isArray(data.items) ? (data.items as Record<string, unknown>[]) : [];
-    if (!items.length) return null;
+    const validItems = items.filter((item) => typeof item.url === "string" && Boolean(item.url));
+    if (!validItems.length) return null;
+    const itemCredits = splitChargedCredits(data.chargedCredits, validItems.length);
+    const imagePassCovered = data.imagePassCovered === true;
+    const creditInfo = itemCredits !== undefined || imagePassCovered ? { chargedCredits: itemCredits, imagePassCovered } : undefined;
     return React.createElement(
         "div",
         { className: "grid gap-3 xl:grid-cols-2" },
-        ...items
-            .map((item, i) => {
-                const url = typeof item.url === "string" ? item.url : "";
-                if (!url) return null;
-                // 标识必须跨渲染稳定，否则上传中的 loading 永远匹配不上；缺失时按 storageKey、url 兜底。
-                const id = (typeof item.id === "string" ? item.id : "") || readVideoStorageKey(item) || url;
-                const video: GeneratedVideo = {
-                    id,
-                    url,
-                    // 实时结果同样保留上游原始链接和云存储详情，否则“复制原链接”只能回退到展示地址。
-                    sourceUrl: typeof item.sourceUrl === "string" && item.sourceUrl.trim() ? item.sourceUrl : undefined,
-                    storageKey: readVideoStorageKey(item),
-                    durationMs: typeof item.durationMs === "number" ? item.durationMs : 0,
-                    width: typeof item.width === "number" ? item.width : 0,
-                    height: typeof item.height === "number" ? item.height : 0,
-                    bytes: typeof item.bytes === "number" ? item.bytes : 0,
-                    mimeType: typeof item.mimeType === "string" ? item.mimeType : "video/mp4",
-                    objectStorage: item.objectStorage && typeof item.objectStorage === "object" ? (item.objectStorage as ObjectStorageFile) : undefined,
-                };
-                return React.createElement(ResultCard, {
-                    key: i,
-                    video,
-                    uploadingObjectStorage: callbacks.uploadingObjectStorageId === video.id,
-                    onDownload: callbacks.onDownload,
-                    onSaveAsset: callbacks.onSaveAsset,
-                    onUploadObjectStorage: callbacks.onUploadObjectStorage,
-                    onOpenDetail: callbacks.onOpenDetail,
-                });
-            })
-            .filter(Boolean),
+        ...validItems.map((item, i) => {
+            const url = item.url as string;
+            // 标识必须跨渲染稳定，否则上传中的 loading 永远匹配不上；缺失时按 storageKey、url 兜底。
+            const id = (typeof item.id === "string" ? item.id : "") || readVideoStorageKey(item) || url;
+            const video: GeneratedVideo = {
+                id,
+                url,
+                // 实时结果同样保留上游原始链接和云存储详情，否则“复制原链接”只能回退到展示地址。
+                sourceUrl: typeof item.sourceUrl === "string" && item.sourceUrl.trim() ? item.sourceUrl : undefined,
+                storageKey: readVideoStorageKey(item),
+                durationMs: typeof item.durationMs === "number" ? item.durationMs : 0,
+                width: typeof item.width === "number" ? item.width : 0,
+                height: typeof item.height === "number" ? item.height : 0,
+                bytes: typeof item.bytes === "number" ? item.bytes : 0,
+                mimeType: typeof item.mimeType === "string" ? item.mimeType : "video/mp4",
+                objectStorage: item.objectStorage && typeof item.objectStorage === "object" ? (item.objectStorage as ObjectStorageFile) : undefined,
+            };
+            return React.createElement(ResultCard, {
+                key: i,
+                video,
+                chargedCredits: itemCredits,
+                imagePassCovered,
+                uploadingObjectStorage: callbacks.uploadingObjectStorageId === video.id,
+                onDownload: callbacks.onDownload,
+                onSaveAsset: callbacks.onSaveAsset,
+                onUploadObjectStorage: callbacks.onUploadObjectStorage,
+                onOpenDetail: (selected) => callbacks.onOpenDetail(selected, creditInfo),
+            });
+        }),
     );
 }
 
@@ -3399,7 +3430,7 @@ function buildVideoThreadSections(
         onDownload: (video: GeneratedVideo) => void;
         onSaveAsset: (video: GeneratedVideo) => void;
         onUploadObjectStorage: (video: GeneratedVideo) => void;
-        onOpenDetail: (video: GeneratedVideo, round: Round) => void;
+        onOpenDetail: (video: GeneratedVideo, round: Round, creditInfo?: { chargedCredits?: string; imagePassCovered?: boolean }) => void;
         onRegenerate: (round: Round) => Promise<void>;
         onResumeFailed: (roundId: string, resultId: string | undefined, stagePlanTaskId: string | undefined, taskId: string) => Promise<void>;
         onAdjustDuration: (seconds: string, prompt: string) => void;
@@ -3531,11 +3562,13 @@ function buildVideoThreadSections(
                                     <ResultCard
                                         key={result.id}
                                         video={result.video}
+                                        chargedCredits={result.chargedCredits}
+                                        imagePassCovered={result.imagePassCovered}
                                         uploadingObjectStorage={handlers.uploadingObjectStorageId === result.video.id}
                                         onDownload={handlers.onDownload}
                                         onSaveAsset={handlers.onSaveAsset}
                                         onUploadObjectStorage={handlers.onUploadObjectStorage}
-                                        onOpenDetail={(video) => handlers.onOpenDetail(video, round)}
+                                        onOpenDetail={(video) => handlers.onOpenDetail(video, round, { chargedCredits: result.chargedCredits, imagePassCovered: result.imagePassCovered })}
                                         onRegenerate={() => void handlers.onRegenerate(round)}
                                     />
                                 ) : result.status === "failed" || result.status === "canceled" ? (
@@ -3640,7 +3673,7 @@ function renderWorkflowStages(
         onDownload: (video: GeneratedVideo) => void;
         onSaveAsset: (video: GeneratedVideo) => void;
         onUploadObjectStorage: (video: GeneratedVideo) => void;
-        onOpenDetail: (video: GeneratedVideo, round: Round) => void;
+        onOpenDetail: (video: GeneratedVideo, round: Round, creditInfo?: { chargedCredits?: string; imagePassCovered?: boolean }) => void;
         onRegenerate: (round: Round) => Promise<void>;
         onResumeFailed: (roundId: string, resultId: string | undefined, stagePlanTaskId: string | undefined, taskId: string) => Promise<void>;
     },
@@ -3651,29 +3684,42 @@ function renderWorkflowStages(
         <div className={compactFramePreview ? "flex flex-wrap gap-3" : "grid gap-3 xl:grid-cols-2"}>
             {round.stages?.map((stage) => {
                 const images = (stage.outputs || []).filter((output) => output.taskType === "image" && output.url);
-                const videos = (stage.outputs || []).map(workflowOutputToVideo).filter((video): video is GeneratedVideo => video !== null);
+                const videoOutputs = (stage.outputs || []).flatMap((output) => {
+                    const video = workflowOutputToVideo(output);
+                    return video ? [{ output, video }] : [];
+                });
+                const videos = videoOutputs.map(({ output, video }) => ({
+                    video,
+                    chargedCredits: normalizeChargedCredits(output.chargedCredits) ?? splitChargedCredits(stage.chargedCredits, videoOutputs.length),
+                    imagePassCovered: output.imagePassCovered ?? stage.imagePassCovered,
+                }));
                 return (
                     <div key={stage.planTaskId} className={compactFramePreview ? "w-48 shrink-0 space-y-2 sm:w-56" : "space-y-2"}>
                         {!compactFramePreview ? <div className="text-xs font-medium text-[var(--studio-muted)]">{stage.displayName}</div> : null}
                         {stage.status === "success" && images.length ? (
                             <div className={compactFramePreview ? "flex flex-wrap gap-3" : "grid gap-3 sm:grid-cols-2"}>
-                                {images.map((image, index) =>
-                                    image.url ? (
-                                        compactFramePreview ? <FrameImagePreview key={image.id || image.storageKey || index} url={image.url} storageKey={image.storageKey} role={stage.role} /> : <WorkflowImagePreview key={image.id || image.storageKey || index} url={image.url} storageKey={image.storageKey} alt={stage.displayName} />
-                                    ) : null,
-                                )}
+                                {images.map((image, index) => {
+                                    if (!image.url) return null;
+                                    const imageCredits = normalizeChargedCredits(image.chargedCredits) ?? splitChargedCredits(stage.chargedCredits, images.length);
+                                    const imagePassCovered = image.imagePassCovered ?? stage.imagePassCovered;
+                                    return compactFramePreview
+                                        ? <FrameImagePreview key={image.id || image.storageKey || index} url={image.url} storageKey={image.storageKey} role={stage.role} chargedCredits={imageCredits} imagePassCovered={imagePassCovered} />
+                                        : <WorkflowImagePreview key={image.id || image.storageKey || index} url={image.url} storageKey={image.storageKey} alt={stage.displayName} chargedCredits={imageCredits} imagePassCovered={imagePassCovered} />;
+                                })}
                             </div>
                         ) : null}
                         {stage.status === "success" &&
-                            videos.map((video) => (
+                            videos.map(({ video, chargedCredits, imagePassCovered }) => (
                                 <ResultCard
                                     key={video.id}
                                     video={video}
+                                    chargedCredits={chargedCredits}
+                                    imagePassCovered={imagePassCovered}
                                     uploadingObjectStorage={handlers.uploadingObjectStorageId === video.id}
                                     onDownload={handlers.onDownload}
                                     onSaveAsset={handlers.onSaveAsset}
                                     onUploadObjectStorage={handlers.onUploadObjectStorage}
-                                    onOpenDetail={(item) => handlers.onOpenDetail(item, round)}
+                                    onOpenDetail={(item) => handlers.onOpenDetail(item, round, { chargedCredits, imagePassCovered })}
                                     onRegenerate={() => void handlers.onRegenerate(round)}
                                 />
                             ))}
@@ -3764,6 +3810,8 @@ function buildVideoAssistantText(round: Round): string {
 
 function ResultCard({
     video,
+    chargedCredits,
+    imagePassCovered,
     uploadingObjectStorage,
     onDownload,
     onSaveAsset,
@@ -3772,6 +3820,8 @@ function ResultCard({
     onRegenerate,
 }: {
     video: GeneratedVideo;
+    chargedCredits?: string;
+    imagePassCovered?: boolean;
     uploadingObjectStorage: boolean;
     onDownload: (video: GeneratedVideo) => void;
     onSaveAsset: (video: GeneratedVideo) => void;
@@ -3843,7 +3893,7 @@ function ResultCard({
                 ) : null}
             </div>
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-[var(--studio-line)] px-3 py-2.5">
-                <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-[var(--studio-muted)]">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--studio-muted)]">
                     {hasSize ? (
                         <span>
                             {video.width}x{video.height}
@@ -3851,6 +3901,7 @@ function ResultCard({
                     ) : null}
                     {hasBytes ? <span>{formatBytes(video.bytes)}</span> : null}
                     {hasDuration ? <span>{formatDuration(video.durationMs)}</span> : null}
+                    <ResultCreditCostBadge chargedCredits={chargedCredits} imagePassCovered={imagePassCovered} />
                     {video.objectStorage?.url ? (
                         <Tag className="m-0! text-[10px]!" color="blue">
                             {translate("video.cloudStorage")}</Tag>

@@ -935,7 +935,7 @@ public class AiTaskService {
                         : preparedRequest;
                 task.setRequestData(toTaskRequestSnapshot(effectiveRequest, videoBillingQuote, creditCost));
                 task.setResultData("{}");
-                Mono<Void> chargeOrPass = chargeImageTaskWithPassFallback(userId, taskId, preparedRequest, resolvedModel, creditCost);
+                Mono<Void> chargeOrPass = chargeImageTaskWithPassFallback(task, userId, taskId, preparedRequest, resolvedModel, creditCost);
                 return teamTaskScopeService.usingModel(resolvedModel.modelConfigId(), repository.createTask(task)
                         .then(chargeOrPass)
                         .then(getTaskResponse(taskId, userId))
@@ -1599,7 +1599,7 @@ public class AiTaskService {
     }
 
     /** 生图任务优先尝试生图畅享卡扣减每日额度，未命中或超额时自动回退按积分扣费。 */
-    private Mono<Void> chargeImageTaskWithPassFallback(Long userId, String taskId,
+    private Mono<Void> chargeImageTaskWithPassFallback(AiGenerationTask task, Long userId, String taskId,
                                                        AiTaskDtos.CreateAiTaskRequest request,
                                                        ResolvedModel resolvedModel, BigDecimal creditCost) {
         if (!TYPE_IMAGE.equals(request.taskType()) || imagePassService == null
@@ -1610,9 +1610,18 @@ public class AiTaskService {
         String resolution = imageResolution(request.parameters());
         int count = imageCount(request.parameters());
         return imagePassService.tryConsumeForImageTask(userId, taskId, modelKey, resolution, count)
-                .flatMap(consumed -> Boolean.TRUE.equals(consumed)
-                        ? Mono.empty()
-                        : creditService.chargeTask(userId, taskId, creditCost, request.taskType(), request.generationSource()));
+                .flatMap(consumed -> {
+                    if (!Boolean.TRUE.equals(consumed)) {
+                        return creditService.chargeTask(userId, taskId, creditCost, request.taskType(), request.generationSource());
+                    }
+                    // 畅享卡抵扣成功后同步把任务快照改为 0 积分并标记抵扣来源，避免结果展示和后续结算误按原价处理。
+                    JSONObject snapshot = parseJson(task.getRequestData());
+                    snapshot.put("chargedCredits", "0");
+                    snapshot.put("imagePassCovered", true);
+                    String updatedRequestData = snapshot.toJSONString();
+                    task.setRequestData(updatedRequestData);
+                    return repository.updateTaskRequestData(taskId, updatedRequestData);
+                });
     }
 
     /** 退还任务占用的积分与生图畅享卡每日额度（均具备幂等性）。 */
@@ -2373,7 +2382,8 @@ public class AiTaskService {
                                                              AiTaskDtos.CreateAiTaskRequest request,
                                                              ResolvedModel resolvedModel,
                                                              JSONObject result) {
-        if (task == null || result == null || VideoGenerationMode.DEEP_MOTION_CAPTURE.equals(request.videoGenerationMode())) {
+        if (task == null || result == null || isImagePassCovered(task)
+                || VideoGenerationMode.DEEP_MOTION_CAPTURE.equals(request.videoGenerationMode())) {
             return Mono.just(result);
         }
         AiTaskDtos.AiChannelConfig channel = resolvedModel == null ? null : resolvedModel.channel();
@@ -2471,6 +2481,19 @@ public class AiTaskService {
                     result.put("tokenSettlement", settlement);
                     return result;
                 });
+    }
+
+    /** 判断任务是否已由生图畅享卡抵扣。 */
+    private boolean isImagePassCovered(AiGenerationTask task) {
+        if (task == null || !StringUtils.hasText(task.getRequestData())) {
+            return false;
+        }
+        try {
+            JSONObject snapshot = JSON.parseObject(task.getRequestData());
+            return snapshot != null && Boolean.TRUE.equals(snapshot.getBoolean("imagePassCovered"));
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private static boolean isMediaTokenBilling(String taskType, ResolvedModel resolvedModel) {

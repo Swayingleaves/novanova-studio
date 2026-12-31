@@ -31,7 +31,8 @@ import { ImageSettingsPanel, imageQualityLabel, imageResolutionLabel, imageSizeL
 import { ImageListThumbnail } from "@/features/generation/components/image-list-thumbnail";
 import { MEDIA_FALLBACK_IMAGE, MediaPreview, useMediaFallback } from "@/features/generation/components/media-fallback";
 import { useModelCreditBalance } from "@/features/team/credit-balance";
-import { requestCreditCost } from "@/features/generation/constants/credits";
+import { requestCreditCost, ResultCreditCostBadge } from "@/features/generation/constants/credits";
+import { splitChargedCredits } from "@/features/generation/lib/result-credits";
 import type { CreationComposerAction, CreationConversationItem, CreationReferenceChip, CreationStyleOption, CreationThreadRound, CreationThreadSection } from "@/features/generation/components/creation-workspace-types";
 import { useAgentChatSSE } from "@/features/chat/use-agent-chat-sse";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
@@ -114,6 +115,8 @@ type GenerationResult = {
     progress?: number;
     image?: GeneratedImage;
     error?: string;
+    chargedCredits?: string;
+    imagePassCovered?: boolean;
 };
 
 type RoundConfig = Pick<AiConfig, "model" | "imageModel" | "quality" | "imageResolution" | "size" | "count"> & {
@@ -1216,9 +1219,9 @@ export default function ImagePage() {
         }
     };
 
-    const openImageResultDetail = (image: GeneratedImage, index: number, round: Round) => {
+    const openImageResultDetail = (image: GeneratedImage, index: number, round: Round, creditInfo?: { chargedCredits?: string; imagePassCovered?: boolean }) => {
         setResultDetail({
-            media: { id: image.id, storageKey: image.storageKey, kind: "image", url: image.dataUrl, ossUrl: image.objectStorage?.url, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType },
+            media: { id: image.id, storageKey: image.storageKey, kind: "image", url: image.dataUrl, ossUrl: image.objectStorage?.url, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType, chargedCredits: creditInfo?.chargedCredits, imagePassCovered: creditInfo?.imagePassCovered },
             prompt: round.prompt,
             generationPrompt: round.generationPrompt,
             references: round.references,
@@ -1506,10 +1509,10 @@ export default function ImagePage() {
                 onDownload: downloadImage,
                 onSaveAsset: saveResultToAssets,
                 onUploadObjectStorage: uploadResultToObjectStorage,
-                onOpenDetail: (image, index) => {
+                onOpenDetail: (image, index, creditInfo) => {
                     const roundReferences = chatAttachmentsToImageReferences(round?.attachments);
                     setResultDetail({
-                        media: { id: image.id, storageKey: image.storageKey, kind: "image", url: image.dataUrl, ossUrl: image.objectStorage?.url, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType },
+                        media: { id: image.id, storageKey: image.storageKey, kind: "image", url: image.dataUrl, ossUrl: image.objectStorage?.url, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType, chargedCredits: creditInfo?.chargedCredits, imagePassCovered: creditInfo?.imagePassCovered },
                         prompt: round?.userText || prompt,
                         references: roundReferences.length ? roundReferences : references,
                         onDownload: () => downloadImage(image),
@@ -1729,11 +1732,14 @@ function renderResultImages(
         onDownload: (image: GeneratedImage, index: number) => void;
         onSaveAsset: (image: GeneratedImage, index: number) => void;
         onUploadObjectStorage: (image: GeneratedImage, index: number) => void;
-        onOpenDetail?: (image: GeneratedImage, index: number) => void;
+        onOpenDetail?: (image: GeneratedImage, index: number, creditInfo?: { chargedCredits?: string; imagePassCovered?: boolean }) => void;
     },
 ): React.ReactNode {
     const images = extractGeneratedImages(data);
     if (!images.length) return null;
+    const itemCredits = splitChargedCredits(data.chargedCredits, images.length);
+    const imagePassCovered = data.imagePassCovered === true;
+    const creditInfo = itemCredits !== undefined || imagePassCovered ? { chargedCredits: itemCredits, imagePassCovered } : undefined;
     return (
         <div className="flex flex-wrap items-start gap-3">
             {images.map((image, index) => (
@@ -1741,12 +1747,14 @@ function renderResultImages(
                     key={image.id}
                     image={image}
                     index={index}
+                    chargedCredits={itemCredits}
+                    imagePassCovered={imagePassCovered}
                     uploadingObjectStorage={handlers.uploadingObjectStorageId === image.id}
                     onEdit={handlers.onEdit}
                     onDownload={handlers.onDownload}
                     onSaveAsset={handlers.onSaveAsset}
                     onUploadObjectStorage={handlers.onUploadObjectStorage}
-                    onOpenDetail={handlers.onOpenDetail}
+                    onOpenDetail={handlers.onOpenDetail ? (item, itemIndex) => handlers.onOpenDetail?.(item, itemIndex, creditInfo) : undefined}
                 />
             ))}
         </div>
@@ -1858,7 +1866,7 @@ function buildImageThreadSections(
         onDownload: (image: GeneratedImage, index: number) => void;
         onSaveAsset: (image: GeneratedImage, index: number) => void;
         onUploadObjectStorage: (image: GeneratedImage, index: number) => void;
-        onOpenDetail: (image: GeneratedImage, index: number, round: Round) => void;
+        onOpenDetail: (image: GeneratedImage, index: number, round: Round, creditInfo?: { chargedCredits?: string; imagePassCovered?: boolean }) => void;
         onRegenerate: (round: Round) => Promise<void>;
         onResumeFailed: (roundId: string, resultId: string, taskId: string) => Promise<void>;
         interactiveChoiceRoundId?: string;
@@ -1949,12 +1957,14 @@ function buildImageThreadSections(
                                 image={result.image}
                                 index={index}
                                 aspectRatioHint={round.config.size}
+                                chargedCredits={result.chargedCredits}
+                                imagePassCovered={result.imagePassCovered}
                                 uploadingObjectStorage={handlers.uploadingObjectStorageId === result.image.id}
                                 onEdit={handlers.onEdit}
                                 onDownload={handlers.onDownload}
                                 onSaveAsset={handlers.onSaveAsset}
                                 onUploadObjectStorage={handlers.onUploadObjectStorage}
-                                onOpenDetail={(image, index) => handlers.onOpenDetail(image, index, round)}
+                                onOpenDetail={(image, index) => handlers.onOpenDetail(image, index, round, { chargedCredits: result.chargedCredits, imagePassCovered: result.imagePassCovered })}
                                 onRegenerate={() => void handlers.onRegenerate(round)}
                             />
                         ) : result.status === "failed" || result.status === "canceled" ? (
@@ -2064,6 +2074,8 @@ function ResultCard({
     image,
     index,
     aspectRatioHint,
+    chargedCredits,
+    imagePassCovered,
     uploadingObjectStorage,
     onEdit,
     onDownload,
@@ -2076,6 +2088,8 @@ function ResultCard({
     index: number;
     /** 轮次配置的宽高比（如 9:16）：历史记录没存图片尺寸时用它预留位置，避免先撑满再缩回 */
     aspectRatioHint?: string;
+    chargedCredits?: string;
+    imagePassCovered?: boolean;
     uploadingObjectStorage: boolean;
     onEdit: (image: GeneratedImage, index: number) => void;
     onDownload: (image: GeneratedImage, index: number) => void;
@@ -2159,13 +2173,14 @@ function ResultCard({
                 <WatermarkBadge />
             </div>
             <div className="space-y-2.5 border-t border-[var(--studio-line)] px-3 py-2.5">
-                <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-[var(--studio-muted)]">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--studio-muted)]">
                     {hasSize ? (
                         <span>
                             {displayWidth}x{displayHeight}
                         </span>
                     ) : null}
                     {hasBytes ? <span>{formatBytes(displayBytes)}</span> : null}
+                    <ResultCreditCostBadge chargedCredits={chargedCredits} imagePassCovered={imagePassCovered} />
                     {image.objectStorage?.url ? (
                         <Tag className="m-0! text-[10px]!" color="blue">
                             {translate("image.cloudStorage")}</Tag>

@@ -30,12 +30,14 @@ import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AudioInputSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
+import com.novanovastudio.common.CreditAmounts;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
 import com.novanovastudio.dto.GenerationStyleDtos;
 import com.novanovastudio.service.AiTaskService;
 import com.novanovastudio.service.PersistenceService;
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.net.URI;
 import java.util.ArrayList;
@@ -611,9 +613,17 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
             }
         }
         if ("success".equals(task.status()) && !mediaItems.isEmpty()) {
+            String itemCredits = perItemChargedCredits(readChargedCredits(task), mediaItems.size());
+            boolean passCovered = isImagePassCovered(task);
             List<JSONObject> results = new ArrayList<>();
             for (int index = 0; index < mediaItems.size(); index++) {
                 JSONObject result = terminalResult(callId + (index == 0 ? "" : "-" + index), task.id(), "success", "");
+                if (StringUtils.hasText(itemCredits)) {
+                    result.put("chargedCredits", itemCredits);
+                }
+                if (passCovered) {
+                    result.put("imagePassCovered", true);
+                }
                 result.put(logType(), mediaItems.get(index));
                 results.add(result);
             }
@@ -848,9 +858,12 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
                 Map<String, Object> data = new LinkedHashMap<>();
                 data.put("taskId", taskId);
                 data.put("taskType", task.taskType());
-                String chargedCredits = readChargedCredits(task.requestData());
+                String chargedCredits = readChargedCredits(task);
                 if (StringUtils.hasText(chargedCredits)) {
                     data.put("chargedCredits", chargedCredits);
+                }
+                if (isImagePassCovered(task)) {
+                    data.put("imagePassCovered", true);
                 }
                 List<String> mediaUrls = extractMediaUrls(task.resultData());
                 if (mediaUrls.isEmpty()) {
@@ -902,27 +915,103 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
     }
 
     /**
-     * 从任务请求快照中读取实际扣除积分数。
+     * 按结算优先级读取任务最终扣除积分数。
+     * <p>
+     * 优先级：畅享卡抵扣（0） > 实扣结算（costSettlement） > Token 结算（tokenSettlement）
+     * > 预扣快照（requestData.chargedCredits） > 视频计费快照（videoBilling.chargedCredits）。
      *
-     * @param requestData JSONObject 任务请求快照
+     * @param task AiGenerationTaskResponse 任务响应
      * @return String 扣除积分文本，未记录时返回 null
      */
-    private String readChargedCredits(JSONObject requestData) {
-        if (requestData == null || requestData.isEmpty()) {
+    String readChargedCredits(AiTaskDtos.AiGenerationTaskResponse task) {
+        if (task == null) {
             return null;
         }
-        String direct = requestData.getString("chargedCredits");
-        if (StringUtils.hasText(direct)) {
-            return direct;
+        if (isImagePassCovered(task)) {
+            return "0";
         }
-        JSONObject videoBilling = requestData.getJSONObject("videoBilling");
-        if (videoBilling != null) {
-            String fromVideo = videoBilling.getString("chargedCredits");
-            if (StringUtils.hasText(fromVideo)) {
-                return fromVideo;
+        JSONObject requestData = task.requestData();
+        String[] candidates = {
+                readNestedText(task.resultData(), "costSettlement", "actualCredits"),
+                readNestedText(task.resultData(), "tokenSettlement", "actualCredits"),
+                requestData == null ? null : requestData.getString("chargedCredits"),
+                readNestedText(requestData, "videoBilling", "chargedCredits")
+        };
+        for (String candidate : candidates) {
+            String normalized = normalizeNonNegativeCredits(candidate);
+            if (normalized != null) {
+                return normalized;
             }
         }
         return null;
+    }
+
+    /**
+     * 安全解析并规范化非负积分文本；遇到负数、非法字符或超精度值时返回 null。
+     *
+     * @param value Object 原始积分值
+     * @return String 规范化后的积分文本，非法时返回 null
+     */
+    static String normalizeNonNegativeCredits(Object value) {
+        if (value == null) {
+            return null;
+        }
+        String raw = String.valueOf(value).trim();
+        if (!StringUtils.hasText(raw)) {
+            return null;
+        }
+        try {
+            BigDecimal amount = CreditAmounts.of(raw);
+            return amount.signum() < 0 ? null : CreditAmounts.text(amount);
+        } catch (RuntimeException exception) {
+            return null;
+        }
+    }
+
+    /**
+     * 判断任务是否由生图畅享卡抵扣。
+     *
+     * @param task AiGenerationTaskResponse 任务响应
+     * @return boolean 是否为畅享卡抵扣
+     */
+    boolean isImagePassCovered(AiTaskDtos.AiGenerationTaskResponse task) {
+        JSONObject requestData = task == null ? null : task.requestData();
+        return requestData != null && Boolean.TRUE.equals(requestData.getBoolean("imagePassCovered"));
+    }
+
+    /**
+     * 将单次任务总扣费按产出条数均分，供多图结果卡片分别展示。
+     *
+     * @param totalChargedCredits String 任务总扣除积分文本
+     * @param itemCount int 媒体产出数量
+     * @return String 规范化后的单项扣除积分文本，非法时返回 null
+     */
+    static String perItemChargedCredits(String totalChargedCredits, int itemCount) {
+        String normalized = normalizeNonNegativeCredits(totalChargedCredits);
+        if (normalized == null || itemCount <= 1) {
+            return normalized;
+        }
+        return CreditAmounts.text(CreditAmounts.divide(CreditAmounts.of(normalized), itemCount));
+    }
+
+    /**
+     * 读取两层嵌套 JSON 对象中的非空字符串字段。
+     *
+     * @param root JSONObject 根对象
+     * @param sectionKey String 子对象键名
+     * @param valueKey String 目标字段键名
+     * @return String 字段值，缺失时返回 null
+     */
+    private static String readNestedText(JSONObject root, String sectionKey, String valueKey) {
+        if (root == null || root.isEmpty()) {
+            return null;
+        }
+        JSONObject section = root.getJSONObject(sectionKey);
+        if (section == null || section.isEmpty()) {
+            return null;
+        }
+        String value = section.getString(valueKey);
+        return StringUtils.hasText(value) ? value.trim() : null;
     }
 
     // ===== 消息构建 =====
