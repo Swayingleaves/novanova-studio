@@ -54,9 +54,10 @@ const VIEW_SIZE = 188;
 const VIEW_CENTER = VIEW_SIZE / 2;
 const VIEW_RADIUS = 74;
 
-export function CanvasImageAngleEditor({ node, creditCost, generating, onClose, onSubmit }: {
+export function CanvasImageAngleEditor({ node, creditCost, actualCostSettlement = false, generating, onClose, onSubmit }: {
     node: CanvasImageNode;
     creditCost: CreditAmount;
+    actualCostSettlement?: boolean;
     generating: boolean;
     onClose: () => void;
     onSubmit: (prompt: string) => void;
@@ -172,7 +173,7 @@ export function CanvasImageAngleEditor({ node, creditCost, generating, onClose, 
                     {translate("canvas.angleReset")}
                 </button>
                 <div className="flex items-center gap-3">
-                    <CreditCostDisplay creditCost={creditCost} className="text-sm" />
+                    <CreditCostDisplay creditCost={creditCost} actualCostSettlement={actualCostSettlement} className="text-sm" />
                     <button
                         type="button"
                         className="grid size-10 place-items-center rounded-xl disabled:cursor-not-allowed disabled:opacity-40"

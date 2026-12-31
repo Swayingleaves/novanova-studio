@@ -22,6 +22,7 @@ import { nanoid } from "nanoid";
 import { ImageGeneratingCard, renderPendingImageToolCall } from "./components/pending-image-tool-call";
 import { regenerateImageRound } from "./image-round-regenerate";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
+import { isModelActualCostSettlement } from "@/features/settings/lib/model-picker-groups";
 import { AssetPickerModal, type InsertAssetPayload } from "@/features/assets/components/asset-picker-modal";
 import { useAssetStore } from "@/features/assets/stores/use-asset-store";
 import { useUserStore } from "@/features/auth/stores/use-user-store";
@@ -61,7 +62,15 @@ import { useRecentReferenceAssets } from "@/features/generation/hooks/use-recent
 import type { RecentReferenceAsset } from "@/features/generation/lib/recent-reference-assets";
 import { imageReferenceLabel } from "@/features/generation/lib/image-reference-prompt";
 import { formatImageGenerationSettingsSummary } from "@/features/generation/lib/generation-settings-summary";
-import { saveImageLastUsedSettings, type ImageLastUsedSettings } from "@/features/generation/lib/last-used-generation-settings";
+import {
+    compactMidjourneyParams,
+    formatMidjourneySettingsSummary,
+    normalizeMidjourneyParamsForVersion,
+    resolveEvolinkMidjourneyVersion,
+    validateMidjourneyParams,
+    type MidjourneyImageParams,
+} from "@/features/generation/lib/evolink-midjourney";
+import { saveImageLastUsedSettings } from "@/features/generation/lib/last-used-generation-settings";
 import { resolveDefaultImageConversationSettings, resolveImageConversationSettings, type RestoredImageConversationSettings } from "@/features/generation/lib/conversation-settings-restore";
 import { clearNewConversationDraft, loadNewConversationDraft, peekNewConversationDraft, sanitizeDraftReferences, saveNewConversationDraft } from "@/features/generation/lib/new-conversation-draft";
 import { formatGenerationStyleMessage } from "@/features/generation/lib/style-command";
@@ -119,7 +128,7 @@ type GenerationResult = {
     imagePassCovered?: boolean;
 };
 
-type RoundConfig = Pick<AiConfig, "model" | "imageModel" | "quality" | "imageResolution" | "size" | "count"> & {
+type RoundConfig = Pick<AiConfig, "model" | "imageModel" | "quality" | "imageResolution" | "size" | "count" | "midjourney"> & {
     resolution?: string;
 };
 
@@ -403,6 +412,7 @@ export default function ImagePage() {
         updateConfig("imageResolution", settings.imageResolution);
         updateConfig("size", settings.size);
         updateConfig("count", settings.count);
+        updateConfig("midjourney", settings.midjourney);
     }, [updateConfig]);
 
     const currentImageModel = effectiveConfig.imageModel || effectiveConfig.model;
@@ -414,13 +424,18 @@ export default function ImagePage() {
         }
     }, [configHydrated, currentImageModel, config.imageResolution, effectiveConfig.modelCosts, updateConfig]);
 
-    const updateImageSettings = (key: keyof ImageLastUsedSettings, value: string) => {
+    const updateImageSettings = (key: "quality" | "imageResolution" | "size" | "count", value: string) => {
         updateConfig(key, value);
         void saveImageLastUsedSettings({ [key]: value }).catch((error) => console.error("保存上次图片生成设置失败", error));
     };
 
-    const handleImageSettingsChange = (key: keyof ImageLastUsedSettings, value: string) => {
+    const handleImageSettingsChange = (key: "quality" | "imageResolution" | "size" | "count", value: string) => {
         updateImageSettings(key, value);
+    };
+
+    const handleMidjourneyChange = (next: MidjourneyImageParams) => {
+        updateConfig("midjourney", next);
+        void saveImageLastUsedSettings({ midjourney: next }).catch((error) => console.error("保存上次图片生成设置失败", error));
     };
 
     // Agent chat state
@@ -432,12 +447,14 @@ export default function ImagePage() {
     const [sessionTimeline, setSessionTimeline] = useState<AgentTimelineItem[]>([]);
     const [submittingQuestion, setSubmittingQuestion] = useState(false);
     const model = effectiveConfig.imageModel || effectiveConfig.model;
+    const mjVersion = resolveEvolinkMidjourneyVersion(effectiveConfig, model);
     const agentCreationSettings = {
         model,
         size: effectiveSelectedSkill?.aspectRatio || config.size,
         resolution: config.imageResolution,
         quality: config.quality,
         count: 1,
+        ...(mjVersion ? { midjourney: compactMidjourneyParams(mjVersion, config.midjourney) } : {}),
         ...(effectiveSelectedStyles.length ? { generationStyleIds: effectiveSelectedStyles.map((style) => style.id) } : {}),
     };
 
@@ -693,6 +710,7 @@ export default function ImagePage() {
     const passTooltip = passCovered && myPass
         ? `${myPass.productName}生效中 · 今日剩余 ${myPass.remainingToday} / ${myPass.dailyLimit} 张`
         : null;
+    const actualCostSettlement = !passCovered && isModelActualCostSettlement(effectiveConfig, model, "image");
     const creditBalance = useModelCreditBalance("image");
     const balanceInsufficient = useInsufficientCreditsPrompt({ enabled: !passCovered && effectiveConfig.modelCosts.some((item) => item.model === model && item.taskType === "image"), requiredCredits: creditCost, availableCredits: creditBalance });
     const activeConversation = conversations.find((item) => item.id === activeId) || null;
@@ -749,7 +767,7 @@ export default function ImagePage() {
             setPendingStopping(false);
         }
     };
-    const canGenerate = Boolean(prompt.trim()) && !balanceInsufficient && !isStreaming && !isQueued && !activeConversationPending && !isPromptOptimizing && !uploadingReferenceIds.length;
+    const canGenerate = (Boolean(prompt.trim()) || (Boolean(mjVersion) && imageReferenceAttachments(references).length >= 2)) && !balanceInsufficient && !isStreaming && !isQueued && !activeConversationPending && !isPromptOptimizing && !uploadingReferenceIds.length;
     const allSelected = Boolean(conversations.length) && selectedIds.length === conversations.length;
 
     useEffect(() => {
@@ -872,7 +890,20 @@ export default function ImagePage() {
     const generate = async () => {
         if (isStreaming || isQueued) return;
         const text = prompt.trim();
-        if (!text) {
+        const currentAttachments = imageReferenceAttachments(references);
+        if (mjVersion) {
+            const validation = validateMidjourneyParams(mjVersion, config.midjourney, {
+                prompt: text,
+                referenceCount: currentAttachments.length,
+            });
+            if (validation.errors.length) {
+                message.error(validation.errors[0]);
+                return;
+            }
+            if (validation.warnings.length) {
+                message.warning(validation.warnings[0]);
+            }
+        } else if (!text) {
             message.error(translate("image.enterImagePrompt"));
             return;
         }
@@ -886,7 +917,6 @@ export default function ImagePage() {
         setPendingQuestion(null);
 
         const isNewConversation = !activeIdRef.current && chatMessagesRef.current.length === 0;
-        const currentAttachments = imageReferenceAttachments(references);
         const previousAttachments = imageReferenceAttachments(latestRound?.references || []);
         const attachments = selectGenerationAttachments(text, currentAttachments, previousAttachments);
         const chatAttachments = attachments.map((attachment, index) => ({
@@ -1649,6 +1679,10 @@ export default function ImagePage() {
                             value={model}
                             onChange={(value) => {
                                 updateConfig("imageModel", value);
+                                const nextMjVersion = resolveEvolinkMidjourneyVersion(effectiveConfig, value);
+                                if (nextMjVersion) {
+                                    updateConfig("midjourney", normalizeMidjourneyParamsForVersion(nextMjVersion, config.midjourney));
+                                }
                                 const nextResolution = reconcileImageResolutionForModel(effectiveConfig, value, config.imageResolution);
                                 if (nextResolution) {
                                     updateImageSettings("imageResolution", nextResolution);
@@ -1684,6 +1718,7 @@ export default function ImagePage() {
                     stopping: isStopping || pendingStopping,
                     focusWhenValueSet: focusInitialPrompt,
                     creditCost,
+                    actualCostSettlement,
                     creditLabel: passLabel,
                     creditTooltip: passTooltip,
                     onChange: setPrompt,
@@ -1708,7 +1743,7 @@ export default function ImagePage() {
                     onClose: closeImageSettings,
                     content: (
                         <div className="space-y-4">
-                            <ImageSettingsPanel config={effectiveConfig} model={model} onConfigChange={handleImageSettingsChange} theme={theme} showTitle={false} showCount={false} className="space-y-4 px-0 py-0" />
+                            <ImageSettingsPanel config={effectiveConfig} model={model} onConfigChange={handleImageSettingsChange} midjourney={config.midjourney} onMidjourneyChange={handleMidjourneyChange} theme={theme} showTitle={false} showCount={false} className="space-y-4 px-0 py-0" />
                         </div>
                     ),
                 }}
@@ -1828,7 +1863,11 @@ function chatAttachmentsToImageReferences(attachments: ChatAttachment[] | undefi
 }
 
 /** 根据图片设置生成 composer 按钮摘要，历史配置缺字段时沿用面板默认值。 */
-function buildImageSettingsSummary(settings: Partial<Pick<AiConfig, "quality" | "imageResolution" | "size">> & { resolution?: string }, modelConfig: AiConfig, model: string): string {
+function buildImageSettingsSummary(settings: Partial<Pick<AiConfig, "quality" | "imageResolution" | "size" | "midjourney">> & { resolution?: string }, modelConfig: AiConfig, model: string): string {
+    const mjVersion = resolveEvolinkMidjourneyVersion(modelConfig, model);
+    if (mjVersion) {
+        return formatMidjourneySettingsSummary(mjVersion, settings.midjourney, settings.size);
+    }
     return formatImageGenerationSettingsSummary({
         quality: imageQualityLabel(settings.quality || "medium"),
         resolution: imageResolutionLabel(settings.imageResolution || settings.resolution || "2K"),

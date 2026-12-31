@@ -39,6 +39,7 @@ import com.novanovastudio.ai.VideoResolution;
 import com.novanovastudio.agent.workflow.VideoWorkflowRegistry;
 import com.novanovastudio.agent.workflow.VideoWorkflowDefinition;
 import com.novanovastudio.ai.provider.CustomProviderAdapter;
+import com.novanovastudio.ai.provider.EvolinkMidjourneySupport;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
@@ -884,7 +885,10 @@ public class AiTaskService {
             Function<AiTaskDtos.AiGenerationTaskResponse, Mono<Void>> beforeEnqueue) {
         if (!TYPE_VIDEO.equals(request.taskType()) && request.audioReferences() != null && !request.audioReferences().isEmpty()) return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioInputIsSupportedForVideoTasksOnly")));
         AiTaskDtos.CreateAiTaskRequest normalizedRequest = normalizeVideoGenerationMode(request);
+        boolean allowDeferredImagePromptCheck = TYPE_IMAGE.equals(normalizedRequest.taskType())
+                && normalizedRequest.references() != null && normalizedRequest.references().size() >= 2;
         if (!(TYPE_VIDEO.equals(normalizedRequest.taskType()) && VideoGenerationMode.isSingleVideoOperation(normalizedRequest.videoGenerationMode()))
+                && !allowDeferredImagePromptCheck
                 && !StringUtils.hasText(normalizedRequest.prompt())) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.promptIsRequired")));
         }
@@ -900,8 +904,13 @@ public class AiTaskService {
         return requireTaskStorageWritable(userId, normalizedRequest.taskType()).then(videoPreflight).then(Mono.defer(() -> prepareStyledRequest(userId, normalizedRequest))).flatMap(preparedRequest -> Mono.deferContextual(context -> {
             validateTaskType(preparedRequest.taskType());
             validateGenerationSource(preparedRequest.taskType(), preparedRequest.generationSource());
-            return resolveModel(preparedRequest.taskType(), preparedRequest.model()).flatMap(resolvedModel ->
-                    requireTextTaskPositiveBalance(userId, preparedRequest, resolvedModel).then(Mono.defer(() -> {
+            return resolveModel(preparedRequest.taskType(), preparedRequest.model()).flatMap(resolvedModel -> {
+                    if (!StringUtils.hasText(preparedRequest.prompt())
+                            && !(TYPE_VIDEO.equals(preparedRequest.taskType()) && VideoGenerationMode.isSingleVideoOperation(preparedRequest.videoGenerationMode()))
+                            && !isMidjourneyMultiImagePromptOptional(preparedRequest, resolvedModel)) {
+                        return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.promptIsRequired")));
+                    }
+                    return requireTextTaskPositiveBalance(userId, preparedRequest, resolvedModel).then(Mono.defer(() -> {
                 String taskId = UUID.randomUUID().toString();
                 VideoBillingQuote videoBillingQuote = TYPE_VIDEO.equals(preparedRequest.taskType())
                         ? validateVideoTask(preparedRequest, resolvedModel) : null;
@@ -952,8 +961,27 @@ public class AiTaskService {
                                                         : Mono.empty())
                                                 .then(Mono.error(exception)))))
                                 .thenReturn(response));
-            })));
+            }));
+            });
         }));
+    }
+
+    /**
+     * 判断请求是否允许省略提示词（仅 Evolink 非自定义 Midjourney 图片模型且至少提供 2 张参考图）。
+     *
+     * @param request CreateAiTaskRequest 当前任务请求
+     * @param resolvedModel ResolvedModel 已解析的模型与渠道信息
+     * @return boolean 允许纯参考图免文本描述时返回 true
+     */
+    private boolean isMidjourneyMultiImagePromptOptional(AiTaskDtos.CreateAiTaskRequest request, ResolvedModel resolvedModel) {
+        return TYPE_IMAGE.equals(request.taskType())
+                && request.references() != null
+                && request.references().size() >= 2
+                && resolvedModel != null
+                && !resolvedModel.isCustomModel()
+                && resolvedModel.channel() != null
+                && "evolink".equalsIgnoreCase(resolvedModel.channel().apiFormat())
+                && EvolinkMidjourneySupport.isMidjourneyImageModel(resolvedModel.model());
     }
 
     /**
@@ -1018,7 +1046,8 @@ public class AiTaskService {
      * @return Mono<CreateAiTaskRequest> 已替换为优化提示词并携带快照的任务请求
      */
     private Mono<AiTaskDtos.CreateAiTaskRequest> prepareStyledRequest(Long userId, AiTaskDtos.CreateAiTaskRequest request) {
-        if (TYPE_VIDEO.equals(request.taskType()) && VideoGenerationMode.isSingleVideoOperation(request.videoGenerationMode())
+        if ((TYPE_VIDEO.equals(request.taskType()) && VideoGenerationMode.isSingleVideoOperation(request.videoGenerationMode())
+                || TYPE_IMAGE.equals(request.taskType()))
                 && !StringUtils.hasText(request.prompt())) {
             return Mono.just(request);
         }
@@ -1309,12 +1338,17 @@ public class AiTaskService {
                                             && StringUtils.hasText(channel.baseUrl())
                                             && StringUtils.hasText(channel.apiKey()))
                                     .findFirst()
-                                    .map(channel -> new AiTaskDtos.AiModelOption(
-                                            config.channelId() + CHANNEL_MODEL_SEPARATOR + config.modelName(),
-                                            StringUtils.hasText(config.displayName()) ? config.displayName() : config.modelName(), config.modelType(), channel.name(), channel.apiFormat(), config.defaultModel(),
-                                            config.creditCost(), config.creditUnit(), config.capabilities(), config.videoBillingConfiguration(), config.modelIcon(), config.ownerTeamId(), config.imageBillingConfiguration(),
-                                            Boolean.TRUE.equals(config.isCustomModel()), VideoGenerationConstraintSupport.constraintsByMode(config.customModelConfig()), config.description(),
-                                            statsByModelConfigId.get(config.id()), config.textBillingConfiguration()))
+                                    .map(channel -> {
+                                        boolean actualCostSettlement = (TYPE_IMAGE.equals(config.modelType()) || TYPE_VIDEO.equals(config.modelType()))
+                                                && !Boolean.TRUE.equals(config.isCustomModel())
+                                                && isEvolinkCostSettlementActive(channel);
+                                        return new AiTaskDtos.AiModelOption(
+                                                config.channelId() + CHANNEL_MODEL_SEPARATOR + config.modelName(),
+                                                StringUtils.hasText(config.displayName()) ? config.displayName() : config.modelName(), config.modelType(), channel.name(), channel.apiFormat(), config.defaultModel(),
+                                                config.creditCost(), config.creditUnit(), config.capabilities(), config.videoBillingConfiguration(), config.modelIcon(), config.ownerTeamId(), config.imageBillingConfiguration(),
+                                                Boolean.TRUE.equals(config.isCustomModel()), VideoGenerationConstraintSupport.constraintsByMode(config.customModelConfig()), config.description(),
+                                                statsByModelConfigId.get(config.id()), config.textBillingConfiguration(), actualCostSettlement);
+                                    })
                                     .orElse(null))
                             .filter(java.util.Objects::nonNull)
                             .toList();
@@ -2391,7 +2425,8 @@ public class AiTaskService {
         boolean isEvolinkCostEnabled = channel != null
                 && "evolink".equalsIgnoreCase(channel.apiFormat())
                 && Boolean.TRUE.equals(channel.evolinkCostSettlementEnabled());
-        if (isImageOrVideo(task.getTaskType()) && (isNanaChannel || isEvolinkCostEnabled)) {
+        boolean isImageOrVideoTask = TYPE_IMAGE.equals(task.getTaskType()) || TYPE_VIDEO.equals(task.getTaskType());
+        if (isImageOrVideoTask && (isNanaChannel || isEvolinkCostEnabled)) {
             MediaTokenBillingSupport.MediaCostUsage cost = MediaTokenBillingSupport.readAttachedCost(result);
             if (cost.hasCny()) {
                 BigDecimal creditsPerYuan = channel.creditsPerYuan() == null
@@ -2481,6 +2516,26 @@ public class AiTaskService {
                     result.put("tokenSettlement", settlement);
                     return result;
                 });
+    }
+
+    /** 判断渠道的实扣换算比例与加价倍率是否均为正数（空值按默认 10 / 1 生效）。 */
+    private static boolean hasPositiveSettlementPricing(AiTaskDtos.AiChannelConfig channel) {
+        if (channel == null) {
+            return false;
+        }
+        BigDecimal creditsPerYuan = channel.creditsPerYuan() == null
+                ? NanaCatalogSyncService.DEFAULT_CREDITS_PER_YUAN : channel.creditsPerYuan();
+        BigDecimal multiplier = channel.priceMultiplier() == null
+                ? NanaCatalogSyncService.DEFAULT_PRICE_MULTIPLIER : channel.priceMultiplier();
+        return creditsPerYuan.compareTo(BigDecimal.ZERO) > 0 && multiplier.compareTo(BigDecimal.ZERO) > 0;
+    }
+
+    /** 判断 Evolink 渠道的按实扣费用多退少补是否实际生效。 */
+    private static boolean isEvolinkCostSettlementActive(AiTaskDtos.AiChannelConfig channel) {
+        return channel != null
+                && "evolink".equalsIgnoreCase(channel.apiFormat())
+                && Boolean.TRUE.equals(channel.evolinkCostSettlementEnabled())
+                && hasPositiveSettlementPricing(channel);
     }
 
     /** 判断任务是否已由生图畅享卡抵扣。 */

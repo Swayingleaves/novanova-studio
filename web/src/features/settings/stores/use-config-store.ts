@@ -17,6 +17,7 @@ import { normalizeChannelName } from "../lib/channel-name";
 import { cloneImageSizeMappings } from "@/features/generation/lib/image-size-mappings";
 import type { ImageResolution } from "@/features/generation/lib/image-size-mappings";
 import { refreshModelConfigurationSnapshot } from "../lib/model-configuration-refresh";
+import type { MidjourneyImageParams } from "@/features/generation/lib/evolink-midjourney";
 
 import type { TextBillingConfiguration } from "@/shared/lib/token-billing";
 
@@ -192,6 +193,8 @@ export type AiConfig = {
         resolutionPrices?: Partial<Record<ImageResolution, CreditAmount>>;
         imageBillingConfiguration?: ImageBillingConfiguration | null;
         textBillingConfiguration?: TextBillingConfiguration | null;
+        isCustomModel?: boolean;
+        actualCostSettlement?: boolean;
     }>;
     imageModels: string[];
     videoModels: string[];
@@ -207,6 +210,7 @@ export type AiConfig = {
     imageResolution: string;
     size: string;
     count: string;
+    midjourney?: MidjourneyImageParams;
     canvasImageCount: string;
     canvasVideoCount: string;
 };
@@ -658,6 +662,19 @@ export function resolveModelRequestConfig(config: AiConfig, model: string): AiCo
     };
 }
 
+function isChannelEvolinkCostSettlementActive(channel: ModelChannel | undefined): boolean {
+    if (!channel || channel.apiFormat !== "evolink" || !channel.evolinkCostSettlementEnabled) {
+        return false;
+    }
+    const creditsPerYuan = channel.creditsPerYuan === null || channel.creditsPerYuan === undefined || channel.creditsPerYuan === ""
+        ? 10
+        : Number(channel.creditsPerYuan);
+    const multiplier = channel.priceMultiplier === null || channel.priceMultiplier === undefined || channel.priceMultiplier === ""
+        ? 1
+        : Number(channel.priceMultiplier);
+    return Number.isFinite(creditsPerYuan) && creditsPerYuan > 0 && Number.isFinite(multiplier) && multiplier > 0;
+}
+
 function normalizeConfig(config: Partial<AiConfig> = {}): AiConfig {
     const channels = normalizeChannels(config.channels || defaultChannels);
     const models = modelOptionsFromChannels(channels);
@@ -667,6 +684,24 @@ function normalizeConfig(config: Partial<AiConfig> = {}): AiConfig {
         channels,
         models,
     };
+    if (next.modelCosts.length && channels.length) {
+        const channelById = new Map(channels.map((channel) => [channel.id, channel]));
+        next.modelCosts = next.modelCosts.map((cost) => {
+            const parsed = parseModelOption(cost.model);
+            const channel = parsed ? channelById.get(parsed.channelId) : undefined;
+            if (!channel) return cost;
+            if (channel.apiFormat !== "evolink" || typeof channel.evolinkCostSettlementEnabled === "boolean") {
+                const actualCostSettlement =
+                    (cost.taskType === "image" || cost.taskType === "video") &&
+                    !cost.isCustomModel &&
+                    isChannelEvolinkCostSettlementActive(channel);
+                if (cost.actualCostSettlement !== actualCostSettlement) {
+                    return { ...cost, actualCostSettlement };
+                }
+            }
+            return cost;
+        });
+    }
     next.models = sortModelOptions(models, next);
     next.imageModels = sortModelOptions(normalizeCapabilityList(next.imageModels, next.models, channels), next);
     next.videoModels = sortModelOptions(normalizeCapabilityList(next.videoModels, next.models, channels), next);
@@ -747,20 +782,29 @@ export function configFromModelConfigs(channels: ModelChannel[], modelConfigs: S
                 .filter((item) => item.successRateStats && item.successRateStats.totalCount > 0)
                 .map((item) => [`${item.channelId}${CHANNEL_MODEL_SEPARATOR}${item.modelName}`, item.successRateStats!]),
         ),
-        modelCosts: modelConfigs.map((item) => ({
-            model: `${item.channelId}${CHANNEL_MODEL_SEPARATOR}${item.modelName}`,
-            taskType: item.modelType,
-            credits: item.creditCost,
-            ownerTeamId: item.ownerTeamId,
-            unit: normalizeModelCreditUnit(item.creditUnit, item.modelType),
-            resolutionPrices: item.imageBillingConfiguration?.resolutionPrices,
-            imageBillingConfiguration: item.modelType === "image" ? (item.imageBillingConfiguration ?? null) : null,
-            textBillingConfiguration: item.modelType === "text" ? (item.textBillingConfiguration ?? null) : null,
-        })),
+        modelCosts: modelConfigs.map((item) => {
+            const channel = channels.find((entry) => entry.id === item.channelId);
+            const actualCostSettlement =
+                (item.modelType === "image" || item.modelType === "video") &&
+                !item.isCustomModel &&
+                isChannelEvolinkCostSettlementActive(channel);
+            return {
+                model: `${item.channelId}${CHANNEL_MODEL_SEPARATOR}${item.modelName}`,
+                taskType: item.modelType,
+                credits: item.creditCost,
+                ownerTeamId: item.ownerTeamId,
+                unit: normalizeModelCreditUnit(item.creditUnit, item.modelType),
+                resolutionPrices: item.imageBillingConfiguration?.resolutionPrices,
+                imageBillingConfiguration: item.modelType === "image" ? (item.imageBillingConfiguration ?? null) : null,
+                textBillingConfiguration: item.modelType === "text" ? (item.textBillingConfiguration ?? null) : null,
+                isCustomModel: Boolean(item.isCustomModel),
+                actualCostSettlement,
+            };
+        }),
     });
 }
 
-function configFromServerModels(modelList: ServerAiModelList | null) {
+export function configFromServerModels(modelList: ServerAiModelList | null) {
     const models = modelList?.models || [];
     const channels = new Map<string, ModelChannel>();
     for (const model of models) {
@@ -775,8 +819,12 @@ function configFromServerModels(modelList: ServerAiModelList | null) {
                 baseUrl: "",
                 apiKey: "",
                 models: [],
+                evolinkCostSettlementEnabled: false,
             });
         if (!channel.models.includes(parsed.model)) channel.models.push(parsed.model);
+        if (model.actualCostSettlement && normalizeApiFormat(model.apiFormat) === "evolink") {
+            channel.evolinkCostSettlementEnabled = true;
+        }
         channels.set(parsed.channelId, channel);
     }
     const defaultByType = (capability: ModelCapability) => models.find((model) => model.capability === capability && model.defaultModel)?.value || "";
@@ -802,6 +850,8 @@ function configFromServerModels(modelList: ServerAiModelList | null) {
             resolutionPrices: model.imageBillingConfiguration?.resolutionPrices,
             imageBillingConfiguration: model.capability === "image" ? (model.imageBillingConfiguration ?? null) : null,
             textBillingConfiguration: model.capability === "text" ? (model.textBillingConfiguration ?? null) : null,
+            isCustomModel: Boolean(model.isCustomModel),
+            actualCostSettlement: Boolean(model.actualCostSettlement),
         })),
         modelCapabilities: models.map((model) => ({ model: model.value, capabilities: model.capabilities || [] })),
         videoModelBillingConfigurations: models
@@ -900,7 +950,8 @@ function parseModelOption(value: string) {
 }
 
 function normalizeApiFormat(value: unknown): ApiCallFormat {
-    if (value === "pixelrouter" || value === "martllm" || value === "openrouter" || value === "nana" || value === "newapi" || value === "evolink" || value === "imagineart" || value === "gemini" || value === "agnes" || value === "anthropic" || value === "seedance" || value === "minimax" || value === "dashscope" || value === "loopling" || value === "custom") return value;
+    const normalized = typeof value === "string" ? value.trim().toLowerCase() : value;
+    if (normalized === "pixelrouter" || normalized === "martllm" || normalized === "openrouter" || normalized === "nana" || normalized === "newapi" || normalized === "evolink" || normalized === "imagineart" || normalized === "gemini" || normalized === "agnes" || normalized === "anthropic" || normalized === "seedance" || normalized === "minimax" || normalized === "dashscope" || normalized === "loopling" || normalized === "custom") return normalized;
     return "openai";
 }
 

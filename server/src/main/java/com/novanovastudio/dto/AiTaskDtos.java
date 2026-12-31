@@ -125,7 +125,7 @@ public final class AiTaskDtos {
         }
 
         /**
-         * 校验提示词是否必填；单视频处理操作允许不填提示词。
+         * 校验提示词是否必填；单视频处理操作或携带至少2张参考图的图片请求（由服务层校验是否为Midjourney模型）允许不填提示词。
          *
          * @return boolean 提示词是否有效
          */
@@ -133,6 +133,9 @@ public final class AiTaskDtos {
         @AssertTrue(message = "business.promptIsRequired")
         public boolean isPromptProvidedWhenRequired() {
             if ("video".equals(taskType) && com.novanovastudio.ai.VideoGenerationMode.isSingleVideoOperation(videoGenerationMode)) {
+                return true;
+            }
+            if ("image".equals(taskType) && references != null && references.size() >= 2) {
                 return true;
             }
             return prompt != null && !prompt.isBlank();
@@ -330,6 +333,7 @@ public final class AiTaskDtos {
      * @param description String 模型说明，为空时不展示
      * @param successRateStats ModelSuccessRateStats 最近统计窗口内的模型调用成功率，无调用记录时为null
      * @param textBillingConfiguration TextBillingConfiguration 文本模型按Token计费单价与可选容量配置
+     * @param actualCostSettlement Boolean 是否按实际费用多退少补结算（仅对开启实扣结算的 Evolink 图片/视频模型为 true）
      */
     public record AiModelOption(String value, String label, String capability, String provider, String apiFormat,
                                 Boolean defaultModel, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal creditCost, String creditUnit, List<String> capabilities,
@@ -337,7 +341,20 @@ public final class AiTaskDtos {
                                 ImageBillingConfiguration imageBillingConfiguration, Boolean isCustomModel,
                                 Map<String, VideoGenerationConstraints> videoGenerationConstraints, String description,
                                 ModelStatsDtos.ModelSuccessRateStats successRateStats,
-                                TextBillingConfiguration textBillingConfiguration) {
+                                TextBillingConfiguration textBillingConfiguration,
+                                Boolean actualCostSettlement) {
+        /** 保持旧调用方不返回按实扣多退少补标记。 */
+        public AiModelOption(String value, String label, String capability, String provider, String apiFormat,
+                             Boolean defaultModel, BigDecimal creditCost, String creditUnit, List<String> capabilities,
+                             VideoBillingConfiguration videoBillingConfiguration, String icon, Long ownerTeamId,
+                             ImageBillingConfiguration imageBillingConfiguration, Boolean isCustomModel,
+                             Map<String, VideoGenerationConstraints> videoGenerationConstraints, String description,
+                             ModelStatsDtos.ModelSuccessRateStats successRateStats,
+                             TextBillingConfiguration textBillingConfiguration) {
+            this(value, label, capability, provider, apiFormat, defaultModel, creditCost, creditUnit, capabilities,
+                    videoBillingConfiguration, icon, ownerTeamId, imageBillingConfiguration, isCustomModel,
+                    videoGenerationConstraints, description, successRateStats, textBillingConfiguration, Boolean.FALSE);
+        }
         /** 保持旧调用方不返回文本Token计费配置。 */
         public AiModelOption(String value, String label, String capability, String provider, String apiFormat,
                              Boolean defaultModel, BigDecimal creditCost, String creditUnit, List<String> capabilities,

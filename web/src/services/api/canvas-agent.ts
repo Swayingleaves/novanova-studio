@@ -7,6 +7,7 @@ import { serverBaseUrl, serverGet, serverPost } from "@/services/api/server-requ
 import type { ServerSystemMessage } from "@/services/api/server-ai-task";
 import type { SkillOption } from "@/services/api/server-content";
 import type { VideoGenerationMode } from "@/features/settings/stores/use-config-store";
+import type { MidjourneyImageParams } from "@/features/generation/lib/evolink-midjourney";
 import type { TokenUsageSummary } from "@/shared/lib/token-billing";
 
 export type AgentAttachment = {
@@ -24,6 +25,7 @@ export type CreationSettings = {
     resolution?: string;
     quality?: string;
     count?: number;
+    midjourney?: MidjourneyImageParams;
     seconds?: string;
     watermark?: boolean;
     generationStyleIds?: number[];

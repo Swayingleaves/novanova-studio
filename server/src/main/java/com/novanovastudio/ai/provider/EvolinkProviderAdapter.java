@@ -241,8 +241,10 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
                     .flatMap(finished -> storeImageResult(context, existingProviderTaskId, finished));
         }
         List<AiTaskDtos.AiTaskMediaReference> imageReferences = AiTaskParameterReader.safeReferences(context.request().references());
-        // Gemini/Nano Banana 单次最多14张参考图，其余模型16张。
-        int maximumImages = usesGeminiImageSemantics(context.model()) ? 14 : 16;
+        // Midjourney 最多20张参考图；Gemini/Nano Banana 单次最多14张参考图；其余模型16张。
+        int maximumImages = EvolinkMidjourneySupport.isMidjourneyImageModel(context.model())
+                ? EvolinkMidjourneySupport.MAX_REFERENCE_IMAGES
+                : usesGeminiImageSemantics(context.model()) ? 14 : 16;
         if (imageReferences.size() > maximumImages) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.evolinkSupportsUpToImages", maximumImages)));
         }
@@ -283,6 +285,14 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
      * @return Mono<JSONObject> 已保存的图片媒体结果
      */
     private Mono<JSONObject> createImageTask(AiTaskExecutionContext context, List<String> imageUrls) {
+        if (EvolinkMidjourneySupport.isMidjourneyImageModel(context.model())) {
+            Map<String, Object> payload = EvolinkMidjourneySupport.buildPayload(
+                    context.model(), context.request().prompt(), context.request().parameters(), imageUrls);
+            log.info("创建Evolink Midjourney图片任务: taskId={}, model={}, imageCount={}, quality={}, modelParams={}, promptLength={}",
+                    context.task().getId(), context.model(), imageUrls.size(), payload.get("quality"),
+                    payload.get("model_params"), String.valueOf(payload.get("prompt")).length());
+            return sendImageGenerationAndPoll(context, payload);
+        }
         boolean geminiSemantics = usesGeminiImageSemantics(context.model());
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", context.model());
@@ -321,6 +331,17 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
         }
         log.info("创建Evolink图片任务: taskId={}, model={}, imageCount={}, qualityAsResolution={}, quality={}, resolution={}", context.task().getId(),
                 context.model(), imageUrls.size(), qualityAsResolution, payload.get("quality"), payload.get("resolution"));
+        return sendImageGenerationAndPoll(context, payload);
+    }
+
+    /**
+     * 发送 Evolink 图片创建请求并轮询转存结果。
+     *
+     * @param context AiTaskExecutionContext 当前 AI 任务上下文
+     * @param payload Map<String, Object> 待发送请求体
+     * @return Mono<JSONObject> 已保存的图片媒体结果
+     */
+    private Mono<JSONObject> sendImageGenerationAndPoll(AiTaskExecutionContext context, Map<String, Object> payload) {
         return aiHttpClient.sendJsonRequest(context.channel(), "POST", IMAGE_GENERATION_PATH, AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
                 .map(AiJsonUtils::responsePayload)
                 .flatMap(created -> {
@@ -351,7 +372,7 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
             return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.evolinkTaskCompletedWithoutImageURL")));
         }
         return Flux.fromIterable(results)
-                .concatMap(url -> storeImage(context, String.valueOf(url)))
+                .flatMapSequential(url -> storeImage(context, String.valueOf(url)), 4)
                 .collectList()
                 .map(items -> AiJsonUtils.jsonObject(Map.of("items", items, "providerTaskId", providerTaskId)))
                 .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, response));

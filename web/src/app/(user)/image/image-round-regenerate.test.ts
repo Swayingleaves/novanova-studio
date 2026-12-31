@@ -129,3 +129,25 @@ test("buildImageRoundRegeneratePayload 只携带历史风格快照，不重新�
     });
     assert.equal("generationStyleIds" in payload.creationSettings, false);
 });
+
+test("buildImageRoundRegeneratePayload 透传历史 midjourney 参数", () => {
+    const payload = buildImageRoundRegeneratePayload(
+        {
+            prompt: "生成赛博朋克城市",
+            config: {
+                imageModel: "ev::mj-v8.2",
+                size: "16:9",
+                midjourney: { speed: "fast", quality: "hd", stylize: 400, sref: "random" },
+            },
+            references: [],
+        },
+        "fallback-model",
+    );
+
+    assert.deepEqual(payload.creationSettings.midjourney, {
+        speed: "fast",
+        quality: "hd",
+        stylize: 400,
+        sref: "random",
+    });
+});

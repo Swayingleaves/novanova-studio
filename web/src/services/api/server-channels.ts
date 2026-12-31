@@ -41,6 +41,7 @@ export type ServerAiModelList = {
         icon: string | null;
         description?: string | null;
         successRateStats?: ModelSuccessRateStats | null;
+        actualCostSettlement?: boolean | null;
     }>;
     imageModels: string[];
     videoModels: string[];

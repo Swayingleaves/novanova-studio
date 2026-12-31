@@ -14,6 +14,8 @@ export interface ModelCreditCost {
     resolutionPrices?: Partial<Record<ImageResolution, CreditAmount>>;
     /** 图片模型按 Token 计费配置。 */
     imageBillingConfiguration?: ImageBillingConfiguration | null;
+    /** 是否开启按实际费用结算（提交预扣，完成后多退少补）。 */
+    actualCostSettlement?: boolean;
 }
 
 /** 请求积分消耗计算入参。 */

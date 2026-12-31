@@ -764,7 +764,7 @@ public class CanvasAgenticTools {
                 settings.generationStyleIds(), settings.generationStyleSnapshots(),
                 settings.generationStyleIdsByType(), settings.videoGenerationMode(),
                 "", settings.imageModel(), settings.imageSize(),
-                settings.imageResolution(), settings.imageQuality());
+                settings.imageResolution(), settings.imageQuality(), settings.textModel(), settings.midjourney());
     }
 
     private Map<String, Object> buildFrontendOkPayload(ToolResult result) {

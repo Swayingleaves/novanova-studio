@@ -233,6 +233,13 @@ const MODEL_FAMILY_RULES: readonly ModelFamilyRule[] = [
         iconPath: "/icons/agnes.svg",
         matches: (name, apiFormat) => apiFormat === "agnes" || name.includes("agnes"),
     },
+    {
+        familyId: "midjourney",
+        familyName: "Midjourney",
+        iconKey: "midjourney",
+        monochrome: true,
+        matches: (name) => name.includes("midjourney") || /(?:^|[^a-z0-9])mj[-_]?v\d/.test(name),
+    },
 ];
 
 const OTHER_MODEL_FAMILY_ID = "__other__";
@@ -452,13 +459,98 @@ export function resolveModelSuccessRateTone(successRate: number): ModelSuccessRa
 }
 
 export type ModelOptionPriceBadge = {
-    /** 紧凑展示文案，如 "5/次"、"2~10/次"、"10/秒"、"免费"。 */
+    /** 紧凑展示文案，如 "5/次"、"2~10/次"、"10/秒"、"免费"、"预扣 2/次"。 */
     label: string;
-    /** 悬停详细说明，如各分辨率/分档价目明细。 */
+    /** 悬停详细说明，如各分辨率/分档价目明细或实扣结算说明。 */
     title: string;
     /** 是否为 0 积分免费模型。 */
     isFree: boolean;
+    /** 是否开启按实际费用结算（提交预扣，完成后多退少补）。 */
+    actualCostSettlement?: boolean;
 };
+
+/**
+ * 判断模型是否处于按实际费用结算（提交预扣，完成后多退少补）模式。
+ * 仅对图片和视频模型生效；兼容模型级 actualCostSettlement 标记与渠道级 evolinkCostSettlementEnabled 开关。
+ */
+function isChannelSettlementPricingPositive(channel: { creditsPerYuan?: number | string | null; priceMultiplier?: number | string | null }): boolean {
+    const creditsPerYuan = channel.creditsPerYuan === null || channel.creditsPerYuan === undefined || channel.creditsPerYuan === ""
+        ? 10
+        : Number(channel.creditsPerYuan);
+    const multiplier = channel.priceMultiplier === null || channel.priceMultiplier === undefined || channel.priceMultiplier === ""
+        ? 1
+        : Number(channel.priceMultiplier);
+    return Number.isFinite(creditsPerYuan) && creditsPerYuan > 0 && Number.isFinite(multiplier) && multiplier > 0;
+}
+
+export function isModelActualCostSettlement(
+    config: Partial<Pick<AiConfig, "channels" | "modelCosts">>,
+    model: string,
+    capability?: ModelCapability,
+): boolean {
+    const trimmed = model.trim();
+    if (!trimmed) return false;
+    const costEntry = findModelCostEntry(config, trimmed, capability);
+    const effectiveType = capability || costEntry?.taskType;
+    if (effectiveType !== "image" && effectiveType !== "video") {
+        return false;
+    }
+    if (typeof costEntry?.actualCostSettlement === "boolean") {
+        return costEntry.actualCostSettlement;
+    }
+    if (costEntry?.isCustomModel) {
+        return false;
+    }
+    const channel = config.channels ? modelOptionChannel(config as AiConfig, trimmed) : undefined;
+    return Boolean(
+        channel &&
+        channel.apiFormat === "evolink" &&
+        channel.evolinkCostSettlementEnabled &&
+        isChannelSettlementPricingPositive(channel),
+    );
+}
+
+function applyActualCostSettlementBadge(
+    badge: ModelOptionPriceBadge | null,
+    actualCost: boolean,
+    unit: "次" | "秒" | "1M Token",
+    isTokenPriced = false,
+): ModelOptionPriceBadge | null {
+    if (!actualCost) return badge;
+    if (!badge) {
+        return {
+            label: "按实结算",
+            title: "任务完成后按实际费用结算",
+            isFree: false,
+            actualCostSettlement: true,
+        };
+    }
+    if (isTokenPriced) {
+        return {
+            label: badge.label === "免费" ? "按实结算" : badge.label,
+            isFree: false,
+            actualCostSettlement: true,
+            title: `按实际费用多退少补（${badge.title}；若未返回实扣费用则按 Token 结算）`,
+        };
+    }
+    if (badge.isFree) {
+        return {
+            label: `预扣 0/${unit}`,
+            title: `提交时预扣 0 积分/${unit}，任务完成后按实际费用多退少补；若未返回实扣费用则按预扣结算。`,
+            isFree: false,
+            actualCostSettlement: true,
+        };
+    }
+    const title = badge.title.startsWith("消耗 ")
+        ? `提交时预扣 ${badge.title.slice(3)}，任务完成后按实际费用多退少补；若未返回实扣费用则按预扣结算。`
+        : `提交时预扣（${badge.title}），任务完成后按实际费用多退少补；若未返回实扣费用则按预扣结算。`;
+    return {
+        label: `预扣 ${badge.label}`,
+        title,
+        isFree: false,
+        actualCostSettlement: true,
+    };
+}
 
 function parseValidCreditAmount(value: CreditAmount | null | undefined) {
     if (value === null || value === undefined || value === "") return null;
@@ -474,7 +566,7 @@ function parseValidCreditAmount(value: CreditAmount | null | undefined) {
  * 解析模型在选择器中的价格展示文案，支持图片分辨率分档、视频模式/分辨率分档以及按次/按秒计费。
  */
 export function resolveModelOptionPrice(
-    config: Partial<Pick<AiConfig, "modelCosts" | "videoModelBillingConfigurations">>,
+    config: Partial<Pick<AiConfig, "channels" | "modelCosts" | "videoModelBillingConfigurations">>,
     model: string,
     capability?: ModelCapability,
 ): ModelOptionPriceBadge | null {
@@ -484,12 +576,14 @@ export function resolveModelOptionPrice(
     const costEntry = findModelCostEntry(config, trimmed, capability);
 
     const effectiveType = capability || costEntry?.taskType;
+    const actualCost = isModelActualCostSettlement(config, trimmed, capability);
 
     // 1. 视频模型：优先读取分档计费表，汇总区间价格；无分档时回退基础单价。
     if (effectiveType === "video") {
         const videoConfig = config.videoModelBillingConfigurations?.find((item) => item.model === trimmed)?.videoBillingConfiguration;
         const unitKey = videoConfig?.billingUnit || costEntry?.unit;
         const unit = unitKey === "token" ? "1M Token" : unitKey === "second" ? "秒" : "次";
+        const isTokenPriced = unitKey === "token";
         const tieredAmounts: ReturnType<typeof creditAmount>[] = [];
         if (videoConfig?.modePrices) {
             for (const resolutionMap of Object.values(videoConfig.modePrices)) {
@@ -507,10 +601,10 @@ export function resolveModelOptionPrice(
             }
         }
         if (tieredAmounts.length) {
-            return buildPriceRangeBadge(tieredAmounts, unit);
+            return applyActualCostSettlementBadge(buildPriceRangeBadge(tieredAmounts, unit), actualCost, unit, isTokenPriced);
         }
         const fallback = parseValidCreditAmount(costEntry?.credits);
-        return fallback ? buildPriceRangeBadge([fallback], unit) : null;
+        return applyActualCostSettlementBadge(fallback ? buildPriceRangeBadge([fallback], unit) : null, actualCost, unit, isTokenPriced);
     }
 
     // 2. 图片模型：若按 Token 计费则展示输入/输出费率；否则若配置了 1K/2K/4K/8K 分辨率价目表，展示价格区间并在悬停提示各档明细。
@@ -525,11 +619,16 @@ export function resolveModelOptionPrice(
                 String(imageBilling.imageInputCreditsPerMillion).trim() !== ""
                     ? creditText(imageBilling.imageInputCreditsPerMillion)
                     : inText;
-            return {
-                label: `入${inText}/出${outText} · 1M`,
-                title: `按 Token 结算（文本输入 ${inText}、图片输入 ${imgText}、输出 ${outText} 积分/100万 Token）`,
-                isFree: Number(inText) === 0 && Number(imgText) === 0 && Number(outText) === 0,
-            };
+            return applyActualCostSettlementBadge(
+                {
+                    label: `入${inText}/出${outText} · 1M`,
+                    title: `按 Token 结算（文本输入 ${inText}、图片输入 ${imgText}、输出 ${outText} 积分/100万 Token）`,
+                    isFree: Number(inText) === 0 && Number(imgText) === 0 && Number(outText) === 0,
+                },
+                actualCost,
+                "1M Token",
+                true,
+            );
         }
         const resolutionEntries: Array<[string, ReturnType<typeof creditAmount>]> = [];
         if (costEntry?.resolutionPrices) {
@@ -541,7 +640,7 @@ export function resolveModelOptionPrice(
         if (resolutionEntries.length) {
             const amounts = resolutionEntries.map(([, amount]) => amount);
             const detail = resolutionEntries.map(([res, amount]) => `${res}: ${creditText(amount)}`).join(" · ");
-            return buildPriceRangeBadge(amounts, "次", `${detail} 积分/次`);
+            return applyActualCostSettlementBadge(buildPriceRangeBadge(amounts, "次", `${detail} 积分/次`), actualCost, "次");
         }
     }
 
@@ -575,10 +674,10 @@ export function resolveModelOptionPrice(
     }
 
     // 4. 普通按次模型
-    const baseAmount = parseValidCreditAmount(costEntry?.credits);
-    if (!baseAmount) return null;
     const unit = costEntry?.unit === "second" ? "秒" : "次";
-    return buildPriceRangeBadge([baseAmount], unit);
+    const baseAmount = parseValidCreditAmount(costEntry?.credits);
+    if (!baseAmount) return applyActualCostSettlementBadge(null, actualCost, unit);
+    return applyActualCostSettlementBadge(buildPriceRangeBadge([baseAmount], unit), actualCost, unit);
 }
 
 function buildPriceRangeBadge(

@@ -291,6 +291,7 @@ public class AgentTaskOrchestrator {
         if (StringUtils.hasText(settings.quality())) config.put("quality", settings.quality());
         if (StringUtils.hasText(settings.seconds())) config.put("videoSeconds", settings.seconds());
         if (settings.watermark() != null) config.put("videoWatermark", settings.watermark());
+        if (settings.midjourney() != null && !settings.midjourney().isEmpty()) config.put("midjourney", settings.midjourney());
         config.put("videoGenerationMode", VideoGenerationMode.defaultIfBlank(settings.videoGenerationMode()));
         return config;
     }
@@ -656,6 +657,7 @@ public class AgentTaskOrchestrator {
         if (StringUtils.hasText(settings.quality())) args.put("quality", settings.quality());
         if (StringUtils.hasText(settings.seconds())) args.put("seconds", settings.seconds());
         if (settings.watermark() != null) args.put("watermark", settings.watermark());
+        if (settings.midjourney() != null && !settings.midjourney().isEmpty()) args.put("midjourney", settings.midjourney());
         args.put("count", 1);
         args.put("entrySource", AiTaskSources.VIDEO_PAGE);
         args.put("videoGenerationMode", VideoGenerationMode.defaultIfBlank(settings.videoGenerationMode()));

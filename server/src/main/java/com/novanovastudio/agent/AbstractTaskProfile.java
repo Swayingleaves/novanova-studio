@@ -175,6 +175,11 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
             params.put("resolution", args.get("resolution"));
         }
 
+        // Evolink Midjourney 图片系列结构化参数透传。
+        if (args.get("midjourney") instanceof Map<?, ?> mj && !mj.isEmpty()) {
+            params.put("midjourney", mj);
+        }
+
         // 视频额外参数
         if ("video".equals(name())) {
             if (args.containsKey("seconds")) params.put("seconds", args.get("seconds"));
@@ -1056,6 +1061,9 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
         if (StringUtils.hasText(settings.quality())) values.add("质量=" + settings.quality());
         if (StringUtils.hasText(settings.seconds())) values.add("时长=" + settings.seconds());
         if (settings.watermark() != null) values.add("水印=" + settings.watermark());
+        if (settings.midjourney() != null && !settings.midjourney().isEmpty()) {
+            values.add("Midjourney=" + JSON.toJSONString(settings.midjourney()));
+        }
         if (AiTaskTypes.VIDEO.equals(taskType())) {
             values.add("视频生成模式=" + VideoGenerationMode.defaultIfBlank(settings.videoGenerationMode()));
         }

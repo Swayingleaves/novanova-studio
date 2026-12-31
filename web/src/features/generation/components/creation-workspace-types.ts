@@ -153,6 +153,8 @@ export type CreationComposerProps = {
     canSubmit: boolean;
     /** 下一句将消耗的积分；null 表示无法报价，undefined 表示本次提交不涉及扣费、不展示价格。 */
     creditCost?: CreditAmount | null;
+    /** 是否按实际费用结算（提交预扣，完成后多退少补）。 */
+    actualCostSettlement?: boolean;
     /** 覆盖积分展示的自定义标签（例如命中生图畅享卡时显示「畅享免积分」）。 */
     creditLabel?: string | null;
     /** 自定义积分标签或生图畅享卡的悬停提示文案。 */

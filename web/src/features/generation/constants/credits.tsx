@@ -27,23 +27,63 @@ export function CreditSymbol({ className, ...props }: ComponentProps<"span">) {
 }
 
 /**
+ * 格式化多退少补模型的预扣结算悬停说明。
+ *
+ * @param creditCost 提交时预扣的积分数量
+ * @return 面向用户的中文规则说明
+ */
+export function formatActualCostSettlementTooltip(creditCost: CreditAmount): string {
+    const formatted = creditCost.toLocaleString(currentLanguageTag());
+    return `提交时预扣 ${formatted} 积分，任务完成后按实际费用多退少补；若未返回实扣费用则按预扣结算。`;
+}
+
+/**
  * 渲染统一的积分消耗内容。
  *
- * @param creditCost 本次操作消耗的积分
+ * @param creditCost 本次操作消耗或预扣的积分
+ * @param actualCostSettlement 是否按实际费用多退少补结算
+ * @param hideTooltip 是否隐藏内层 Tooltip（外层按钮已统一提供 Tooltip 时避免双层提示）
  * @param className 自定义样式类名
  * @param props span 元素属性
  * @return 积分图标与数值
  */
-export function CreditCostDisplay({ creditCost, className, ...props }: ComponentProps<"span"> & { creditCost: CreditAmount }) {
+export function CreditCostDisplay({
+    creditCost,
+    actualCostSettlement = false,
+    hideTooltip = false,
+    className,
+    ...props
+}: ComponentProps<"span"> & {
+    creditCost: CreditAmount;
+    actualCostSettlement?: boolean;
+    hideTooltip?: boolean;
+}) {
     const translate = useTranslation();
     const formattedCreditCost = creditCost.toLocaleString(currentLanguageTag());
-    const description = translate("generation.costsCredits", { value0: formattedCreditCost });
-    return (
-        <span {...props} className={`inline-flex items-center gap-1 tabular-nums ${className ?? ""}`}>
+    const description = actualCostSettlement
+        ? formatActualCostSettlementTooltip(creditCost)
+        : translate("generation.costsCredits", { value0: formattedCreditCost });
+    const displayText = actualCostSettlement ? `预扣 ${formattedCreditCost}` : formattedCreditCost;
+    if (actualCostSettlement && !hideTooltip) {
+        return (
             <Tooltip title={description}>
-                <CreditSymbol className="cursor-help" aria-label={description} />
+                <span {...props} className={`inline-flex cursor-help items-center gap-1 whitespace-nowrap tabular-nums ${className ?? ""}`} aria-label={description}>
+                    <CreditSymbol aria-hidden="true" />
+                    {displayText}
+                </span>
             </Tooltip>
-            {formattedCreditCost}
+        );
+    }
+    return (
+        <span {...props} className={`inline-flex items-center gap-1 whitespace-nowrap tabular-nums ${className ?? ""}`}>
+            {hideTooltip ? (
+                <CreditSymbol aria-hidden="true" />
+            ) : (
+                <Tooltip title={description}>
+                    <CreditSymbol className="cursor-help" aria-label={description} />
+                </Tooltip>
+            )}
+            {displayText}
         </span>
     );
 }

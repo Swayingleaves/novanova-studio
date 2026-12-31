@@ -6,6 +6,7 @@ import { Cog } from "lucide-react";
 
 import type { AiConfig } from "@/features/settings/stores/use-config-store";
 import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
+import { formatMidjourneySettingsSummary, resolveEvolinkMidjourneyVersion } from "@/features/generation/lib/evolink-midjourney";
 import { ImageSettingsPanel, imageQualityLabel, imageResolutionLabel, imageSizeLabel, normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
 import { SettingsPopoverShell } from "./settings-popover-shell";
 import { useCanvasTheme } from "./canvas-theme-provider";
@@ -51,10 +52,15 @@ export function CanvasImageSettingsPopover({
 }
 
 function buildImageSettingsSummary(config: AiConfig) {
+    const activeModel = config.imageModel || config.model;
+    const mjVersion = resolveEvolinkMidjourneyVersion(config, activeModel);
+    if (mjVersion) {
+        return formatMidjourneySettingsSummary(mjVersion, config.midjourney, config.size);
+    }
     const quality = config.quality || "auto";
     const resolution = resolveSupportedImageResolution(
         config.modelCosts,
-        config.imageModel || config.model,
+        activeModel,
         config.imageResolution || "2K",
     );
     const size = config.size || "auto";

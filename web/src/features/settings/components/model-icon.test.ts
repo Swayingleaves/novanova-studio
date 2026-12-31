@@ -105,3 +105,14 @@ test("resolveModelIconByKey 自动匹配与默认图标返回空串", () => {
     assert.equal(resolveModelIconByKey(null), "");
     assert.equal(resolveModelIconByKey("unknown-key"), "");
 });
+
+test("resolveModelIcon 为 Midjourney 和 mj-v 系列匹配单色图标并启用暗色反色", () => {
+    assert.equal(resolveModelIcon("mj-v8.2"), "/icons/lobe/midjourney.svg");
+    assert.equal(resolveModelIcon("mj-v8.1"), "/icons/lobe/midjourney.svg");
+    assert.equal(resolveModelIcon("mj-v7"), "/icons/lobe/midjourney.svg");
+    assert.equal(resolveModelIcon("midjourney-v6"), "/icons/lobe/midjourney.svg");
+    assert.equal(isMonochromeModelIcon("mj-v8.2"), true);
+    assert.equal(isMonochromeModelIcon("midjourney"), true);
+    assert.equal(MODEL_ICON_MONOCHROME_KEYS.has("midjourney"), true);
+    assert.equal(resolveModelIconByKey("midjourney"), "/icons/lobe/midjourney.svg");
+});

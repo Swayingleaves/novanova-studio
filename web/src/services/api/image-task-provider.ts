@@ -3,6 +3,7 @@ import { translateMessage as translate } from "@/features/locale/translate";
 import { nanoid } from "nanoid";
 
 import { buildImageReferencePromptText } from "@/features/generation/lib/image-reference-prompt";
+import { compactMidjourneyParams, resolveEvolinkMidjourneyVersion } from "@/features/generation/lib/evolink-midjourney";
 import type { ReferenceImage } from "@/features/generation/types/image";
 import type { AiConfig } from "@/features/settings/stores/use-config-store";
 import { createAiTask, waitAiTask, type ServerAiTaskMediaReference, type ServerGenerationSource } from "@/services/api/server-ai-task";
@@ -14,12 +15,20 @@ export async function requestServerGeneratedImages(config: AiConfig, prompt: str
     if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
     if (mask) throw new Error(translate("generation.serverTasksDoNotSupportMaskEditingYet"));
     const model = config.model || config.imageModel;
-    const count = normalizeImageCount(config.count);
+    const mjVersion = resolveEvolinkMidjourneyVersion(config, model);
+    const count = mjVersion ? 1 : normalizeImageCount(config.count);
+    const parameters: Record<string, unknown> = {
+        count,
+        quality: config.quality,
+        resolution: config.imageResolution,
+        size: config.size,
+        ...(mjVersion ? { midjourney: compactMidjourneyParams(mjVersion, config.midjourney) } : {}),
+    };
     const task = await createAiTask({
         taskType: "image",
         prompt: references.length ? buildImageReferencePromptText(prompt, references) : prompt,
         model,
-        parameters: { count, quality: config.quality, resolution: config.imageResolution, size: config.size },
+        parameters,
         references: references.map(toServerReference),
         generationSource,
         generationStyleIds: options?.generationStyleIds,

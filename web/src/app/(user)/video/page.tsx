@@ -51,6 +51,7 @@ import type { ReferenceImage } from "@/features/generation/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/features/generation/types/media";
 import { PromptSelectDialog } from "@/features/prompts/components/prompt-select-dialog";
 import { ModelPicker } from "@/features/settings/components/model-picker";
+import { isModelActualCostSettlement } from "@/features/settings/lib/model-picker-groups";
 import { useConfigStore, useEffectiveConfig, type AiConfig, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 import { resolveMediaStorageInfo, resolveMediaUrl, uploadMediaFile } from "@/features/storage/services/file-storage";
 import { isTemporaryMediaItem } from "@/features/storage/storage-quota-notice";
@@ -1214,6 +1215,7 @@ export default function VideoPage() {
         size: config.size, seconds: config.videoSeconds, imageCount: effectiveImageCount, videoCount: effectiveVideoCount, audioCount: effectiveAudioCount })
         || videoGenerationReferenceIssue(config.videoGenerationMode, effectiveImageCount, effectiveVideoCount, effectiveAudioCount);
     const creditCost = activeQuote === null ? undefined : activeQuote.available ? (activeQuote.credits ?? null) : null;
+    const actualCostSettlement = !selectedSkill?.workflowType && config.videoGenerationMode !== "deep-motion-capture" && isModelActualCostSettlement(effectiveConfig, model, "video");
     const creditRequirement = selectedSkill?.workflowType
         ? modelCreditRequirement(activeQuote?.available ? (workflowImageConfirmNext ? workflowVideoStageQuote ? [workflowVideoStageQuote] : [] : serverWorkflowQuote?.stages ?? []) : [])
         : { requiredCredits: creditCost, availableCredits: creditBalance };
@@ -3093,6 +3095,7 @@ export default function VideoPage() {
                     stopping: isStopping || pendingStopping,
                     focusWhenValueSet: focusInitialPrompt,
                     creditCost,
+                    actualCostSettlement,
                     quoteUnavailableReason: activeQuote && !activeQuote.available ? activeQuote.reason : undefined,
                     onChange: setPrompt,
                     onStyleSelect: (style) => setSelectedStyles([style]),

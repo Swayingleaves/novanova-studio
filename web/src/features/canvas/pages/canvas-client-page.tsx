@@ -27,6 +27,7 @@ import { captureVideoFirstFrameJpeg, clipAudioBlobInBrowser, clipVideoBlobInBrow
 import { cancelCompositionTask, waitVideoCompositionTask, type VideoCompositionTask } from "@/services/api/video-composition";
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
+import { resolveEvolinkMidjourneyVersion, validateMidjourneyParams } from "@/features/generation/lib/evolink-midjourney";
 import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { normalizeVideoGenerationCount } from "@/features/generation/components/video-settings-panel";
 import { availableVideoModelsForMode, availableVideoResolutions, readVideoModelBillingConfiguration, quoteVideoGeneration, reconcileVideoSettingsForModel, resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
@@ -60,7 +61,7 @@ import { CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKG
 import { parseCanvasScriptFile } from "../../../services/api/canvas-script";
 import { CanvasScriptEditorModal } from "../components/canvas-script-editor-modal";
 import { applyCanvasNodeAttributes, clampSpeechLanguage, clampSpeechPitch, clampSpeechSpeed, clampSpeechVolume, isAssetCardNode, isBackgroundNode, isDirectorDeskNode, isImageNode, isScriptNode, isStoryboardNode, isTextNode, isVideoCompositionNode, isAudioNode, isVideoNode, updateAssetCardNodeData, updateCanvasNodeExecution, updateCanvasNodeFrame, updateCanvasNodeTitle, updateDirectorDeskData, updateScriptNodeContent, updateStoryboardNodeContent, updateStoryboardNodeData, type CanvasNodeAttributes } from "../domain/canvas-node";
-import { applyCanvasNodeConfig, centeredNodeFrame, generationNodeSize, videoSourceSize, applyGeneratedImageToBatchNodes, arrangeCanvasAgentTaskNodes, findCanvasConnectionDropTarget, findNonOverlappingCanvasNodePosition, resolveConnectedNodeDropPosition, moveCanvasNodesFromOrigins, expandBackgroundBoardsToMembers, reconcileBackgroundBoardMembership, normalizeBackgroundBoardMembers, createBackgroundLabel, updateBackgroundBoardFrame, updateBackgroundBoardLabels, normalizeCanvasConnection, readCanvasNodePrompt, resetInterruptedCanvasNodes, selectCanvasNodesInRectangle, synchronizeImageBatchRootExecution, updateCanvasNodeSelection } from "../domain/canvas-page-node";
+import { applyCanvasNodeConfig, centeredNodeFrame, generationNodeSize, videoSourceSize, applyGeneratedImageToBatchNodes, appendExtraImagesToBatch, expandSingleNodeIntoImageBatch, arrangeCanvasAgentTaskNodes, findCanvasConnectionDropTarget, findNonOverlappingCanvasNodePosition, resolveConnectedNodeDropPosition, moveCanvasNodesFromOrigins, expandBackgroundBoardsToMembers, reconcileBackgroundBoardMembership, normalizeBackgroundBoardMembers, createBackgroundLabel, updateBackgroundBoardFrame, updateBackgroundBoardLabels, normalizeCanvasConnection, readCanvasNodePrompt, resetInterruptedCanvasNodes, selectCanvasNodesInRectangle, synchronizeImageBatchRootExecution, updateCanvasNodeSelection } from "../domain/canvas-page-node";
 import { canComposeVideo, readVideoCompositionConnectionError, synchronizeVideoCompositionInputs } from "../domain/video-composition";
 import { arrangeCanvasLayout } from "../domain/canvas-layout";
 import { canvasNodeContainsPoint, isBatchConnectionSourceNode, planBatchNodesToVideoConnections, readCanvasNodesBounds } from "../domain/canvas-batch-connection";
@@ -72,6 +73,7 @@ import { mergeTimelineItems, partitionTimelineByAssistantMessage } from "@/share
 import { resolveSelectedSkillsByIds } from "@/features/skill-market/components/agent-skill-selector";
 import { CreationSettingsModal } from "@/features/generation/components/creation-settings-modal";
 import { ModelPicker } from "@/features/settings/components/model-picker";
+import { isModelActualCostSettlement } from "@/features/settings/lib/model-picker-groups";
 import type { CanvasAgentBatchItem, CanvasAgentBatchState, CanvasAgentPendingApproval, CanvasAgentQueuedPrompt, CanvasAssistantReference, CanvasAssistantTraceStep, CanvasAudioNode, CanvasDefaultModels, CanvasScriptContent, CanvasScriptNode } from "../types";
 import type { CanvasImageCropRect } from "../components/canvas-node-crop-dialog";
 import { CanvasThemeProvider, useCanvasTheme } from "../components/canvas-theme-provider";
@@ -1489,6 +1491,11 @@ function CanvasWorkspacePage() {
         if (!angleImageNode) return null;
         const config = buildGenerationConfig(canvasEffectiveConfig, angleImageNode, "image");
         return requestCreditCost({ modelCosts: config.modelCosts, model: config.model, taskType: "image", count: 1, resolution: config.imageResolution });
+    }, [angleImageNode, canvasEffectiveConfig]);
+    const angleActualCostSettlement = useMemo(() => {
+        if (!angleImageNode) return false;
+        const config = buildGenerationConfig(canvasEffectiveConfig, angleImageNode, "image");
+        return isModelActualCostSettlement(config, config.model, "image");
     }, [angleImageNode, canvasEffectiveConfig]);
     const canvasResourceReferences = useMemo(() => {
         if (!promptPanelNode) return EMPTY_RESOURCE_REFERENCES;
@@ -5752,6 +5759,26 @@ function CanvasWorkspacePage() {
                     return failedCanvasGenerationResult(nodeId, canvasError("configuration", videoQuote.reason));
                 }
             }
+            if (mode === "image") {
+                const mjVersion = resolveEvolinkMidjourneyVersion(generationConfig, generationConfig.imageModel || generationConfig.model);
+                if (mjVersion) {
+                    const isSettingGraphNode = Boolean(sourceNode && isImageNode(sourceNode) && sourceNode.generation.settingGraph);
+                    const hasSourceRef = Boolean(generationOptions?.editSource || (sourceNode && isImageNode(sourceNode) && sourceNode.content.source));
+                    const mjReferenceCount = isSettingGraphNode ? generationContext.referenceImages.length : hasSourceRef ? 1 : generationContext.referenceImages.length;
+                    const mjPrompt = generationContext.prompt.trim();
+                    const mjValidation = validateMidjourneyParams(mjVersion, generationConfig.midjourney, {
+                        prompt: mjPrompt,
+                        referenceCount: mjReferenceCount,
+                    });
+                    if (mjValidation.errors.length) {
+                        message.error(mjValidation.errors[0]);
+                        return failedCanvasGenerationResult(nodeId, canvasError("invalid_parameter", mjValidation.errors[0], "midjourney"));
+                    }
+                    if (mjValidation.warnings.length) {
+                        message.warning(mjValidation.warnings[0]);
+                    }
+                }
+            }
             // 解析参考素材和读取视频时长期间可能重复点击发送，提交前再次检查。
             if (isGenerationRunning(nodeId)) {
                 return failedCanvasGenerationResult(nodeId, canvasError("configuration", translate("canvas.nodeIsGeneratingWaitForCompletion")));
@@ -5790,7 +5817,8 @@ function CanvasWorkspacePage() {
                     const isSettingGraphNode = Boolean(sourceNode && isImageNode(sourceNode) && sourceNode.generation.settingGraph);
                     const settingGraphAspectRatio = sourceNode && isImageNode(sourceNode) ? sourceNode.generation.settingGraph?.aspectRatio : undefined;
                     const generationSize = isSettingGraphNode ? settingGraphAspectRatio || "16:9" : generationConfig.size;
-                    const count = isSettingGraphNode ? 1 : normalizeImageGenerationCount(generationOptions?.imageCount ?? generationConfig.count);
+                    const mjVersion = resolveEvolinkMidjourneyVersion(generationConfig, generationConfig.imageModel || generationConfig.model);
+                    const count = isSettingGraphNode || mjVersion ? 1 : normalizeImageGenerationCount(generationOptions?.imageCount ?? generationConfig.count);
                     const originalReference =
                         sourceNode && isImageNode(sourceNode) && sourceNode.content.source
                             ? [
@@ -5936,25 +5964,124 @@ function CanvasWorkspacePage() {
                                           onTaskCreated: markTaskCreated,
                                           onProgress: updateTargetProgress,
                                       });
-                                const [image] = await generationRequest;
+                                const generatedImages = await generationRequest;
                                 if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
-                                const completedStyleSnapshots = image.generationStyleSnapshots?.length ? image.generationStyleSnapshots : styleSnapshots;
-                                const uploaded = await reuseOrUploadImage(image);
+                                if (!generatedImages.length) {
+                                    throw new Error(translate("generation.imageTaskCompletedWithoutImages"));
+                                }
+                                if (generatedImages.length === 1) {
+                                    const image = generatedImages[0];
+                                    const completedStyleSnapshots = image.generationStyleSnapshots?.length ? image.generationStyleSnapshots : styleSnapshots;
+                                    const uploaded = await reuseOrUploadImage(image);
+                                    if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
+                                    const imageSize = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
+                                    updateNodes((currentNodes) =>
+                                        applyGeneratedImageToBatchNodes(currentNodes, {
+                                            rootId,
+                                            targetId,
+                                            attributes: {
+                                                ...imageAttributes(uploaded),
+                                                generationStyleIds: styleIds,
+                                                generationStyleSnapshots: completedStyleSnapshots,
+                                            },
+                                            ...imageSize,
+                                        }),
+                                    );
+                                    return { nodeId: targetId, chargedCredits: image.chargedCredits };
+                                }
+
+                                const uploadResults = await mapWithConcurrency(generatedImages, 4, async (item): Promise<{ item: typeof item; uploaded: UploadedImage } | null> => {
+                                    try {
+                                        const uploaded = await reuseOrUploadImage(item);
+                                        return { item, uploaded };
+                                    } catch (uploadError) {
+                                        console.warn("[Midjourney] 批量图片转存失败，尝试回退远程地址", uploadError);
+                                        const fallbackUrl = item.objectStorage?.url || (item.dataUrl && /^https?:\/\//i.test(item.dataUrl) ? item.dataUrl : "");
+                                        if (!fallbackUrl) return null;
+                                        return {
+                                            item,
+                                            uploaded: {
+                                                url: fallbackUrl,
+                                                storageKey: item.storageKey || "",
+                                                width: item.width && item.width > 0 ? item.width : imageConfig.width,
+                                                height: item.height && item.height > 0 ? item.height : imageConfig.height,
+                                                bytes: item.bytes ?? 0,
+                                                mimeType: item.mimeType || "image/png",
+                                                ...(item.objectStorage ? { objectStorage: item.objectStorage } : {}),
+                                            },
+                                        };
+                                    }
+                                });
                                 if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
-                                const imageSize = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
-                                updateNodes((currentNodes) =>
-                                    applyGeneratedImageToBatchNodes(currentNodes, {
-                                        rootId,
-                                        targetId,
+                                const usableResults = uploadResults.filter((entry): entry is { item: (typeof generatedImages)[number]; uploaded: UploadedImage } => entry !== null);
+                                const failedUploadCount = generatedImages.length - usableResults.length;
+                                if (!usableResults.length) {
+                                    throw new Error(translate("generation.imageTaskCompletedWithoutImages"));
+                                }
+                                if (failedUploadCount > 0) {
+                                    message.warning(translate("generation.mjPartialUploadFailed", { value0: failedUploadCount }));
+                                }
+                                const totalChargedCredits = generatedImages.reduce<string | undefined>((sum, item) => {
+                                    if (!item.chargedCredits) return sum;
+                                    return creditText((sum ? creditAmount(sum) : creditAmount(0)).add(creditAmount(item.chargedCredits)));
+                                }, undefined);
+                                const batchItems = usableResults.map(({ item, uploaded }) => {
+                                    const completedStyleSnapshots = item.generationStyleSnapshots?.length ? item.generationStyleSnapshots : styleSnapshots;
+                                    const imageSize = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
+                                    return {
                                         attributes: {
                                             ...imageAttributes(uploaded),
                                             generationStyleIds: styleIds,
                                             generationStyleSnapshots: completedStyleSnapshots,
                                         },
                                         ...imageSize,
-                                    }),
-                                );
-                                return { nodeId: targetId, chargedCredits: image.chargedCredits };
+                                    };
+                                });
+
+                                if (count === 1) {
+                                    const expandedChildIds = batchItems.map((_, index) => `image-${index}-${nanoid(8)}`);
+                                    updateNodes((currentNodes) =>
+                                        expandSingleNodeIntoImageBatch(currentNodes, {
+                                            rootId,
+                                            rootSize: { width: IMAGE_GENERATION_NODE_WIDTH, height: IMAGE_GENERATION_NODE_HEIGHT },
+                                            childIds: expandedChildIds,
+                                            title: isSettingGraphNode && sourceNode ? sourceNode.title : translate("canvas.imageGeneration"),
+                                            prompt: effectivePrompt,
+                                            generationAttributes,
+                                            batchUsesReferenceImages: referenceImages.length > 0,
+                                            images: batchItems,
+                                        }).nodes,
+                                    );
+                                    updateConnections((prev) => [
+                                        ...prev,
+                                        ...expandedChildIds.map((childId) => createRightToLeftConnection(rootId, childId)),
+                                    ]);
+                                    return { nodeId: rootId, chargedCredits: totalChargedCredits };
+                                }
+
+                                const [firstBatchItem, ...extraBatchItems] = batchItems;
+                                const extraChildIds = extraBatchItems.map((_, index) => `image-${index}-${nanoid(8)}`);
+                                updateNodes((currentNodes) => {
+                                    const withFirst = applyGeneratedImageToBatchNodes(currentNodes, {
+                                        rootId,
+                                        targetId,
+                                        attributes: firstBatchItem.attributes,
+                                        width: firstBatchItem.width,
+                                        height: firstBatchItem.height,
+                                    });
+                                    return appendExtraImagesToBatch(withFirst, {
+                                        rootId,
+                                        extraChildIds,
+                                        prompt: effectivePrompt,
+                                        generationAttributes,
+                                        images: extraBatchItems,
+                                    }).nodes;
+                                });
+                                updateConnections((prev) => [
+                                    ...prev,
+                                    ...extraChildIds.map((childId) => createRightToLeftConnection(rootId, childId)),
+                                ]);
+                                return { nodeId: targetId, chargedCredits: totalChargedCredits };
                             } catch (error) {
                                 if (isGenerationCanceled(error)) {
                                     updateNodes((prev) =>
@@ -7842,6 +7969,7 @@ function CanvasWorkspacePage() {
                         containerRef={containerRef}
                         size={size}
                         creditCost={angleCreditCost}
+                        actualCostSettlement={angleActualCostSettlement}
                         generating={runningNodeId === angleImageNode.id || isGenerationRunning(angleImageNode.id)}
                         onClose={() => setAngleEditorNodeId(null)}
                         onSubmit={(prompt) => {
@@ -8503,6 +8631,7 @@ function CanvasAngleEditorHost({
     containerRef,
     size,
     creditCost,
+    actualCostSettlement = false,
     generating,
     onClose,
     onSubmit,
@@ -8511,6 +8640,7 @@ function CanvasAngleEditorHost({
     containerRef: React.RefObject<HTMLElement | null>;
     size: { width: number; height: number };
     creditCost: Parameters<typeof CanvasImageAngleEditor>[0]["creditCost"];
+    actualCostSettlement?: boolean;
     generating: boolean;
     onClose: () => void;
     onSubmit: (prompt: string) => void;
@@ -8541,10 +8671,24 @@ function CanvasAngleEditorHost({
             <CanvasImageAngleEditor
                 node={angleImageNode}
                 creditCost={creditCost}
+                actualCostSettlement={actualCostSettlement}
                 generating={generating}
                 onClose={onClose}
                 onSubmit={onSubmit}
             />
         </div>
     );
+}
+
+async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, worker: (item: T, index: number) => Promise<R>): Promise<R[]> {
+    const results = new Array<R>(items.length);
+    let cursor = 0;
+    const runners = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+        while (cursor < items.length) {
+            const index = cursor++;
+            results[index] = await worker(items[index], index);
+        }
+    });
+    await Promise.all(runners);
+    return results;
 }

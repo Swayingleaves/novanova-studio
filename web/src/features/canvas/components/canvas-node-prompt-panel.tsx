@@ -18,14 +18,16 @@ import { App, Button, Modal, Select, Slider, Tooltip } from "antd";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 import { ModelPicker } from "@/features/settings/components/model-picker";
+import { isModelActualCostSettlement } from "@/features/settings/lib/model-picker-groups";
 import { listSkills, type SkillOption } from "@/services/api/server-content";
 import { defaultConfig, normalizeModelOptionValue, useEffectiveConfig, type AiConfig } from "@/features/settings/stores/use-config-store";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
+import { isEvolinkMidjourneyModel } from "@/features/generation/lib/evolink-midjourney";
 import { reconcileImageResolutionForModel, resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 import { normalizeVideoGenerationCount } from "@/features/generation/components/video-settings-panel";
 import { modelCreditBalance } from "@/features/team/credit-balance";
-import { CreditCostDisplay, requestCreditCost } from "@/features/generation/constants/credits";
+import { CreditCostDisplay, formatActualCostSettlementTooltip, requestCreditCost } from "@/features/generation/constants/credits";
 import { availableVideoModelsForMode, quoteVideoGeneration, reconcileVideoSettingsForModel } from "@/features/generation/lib/video-billing";
 import { probeVideoDurationSeconds } from "@/features/generation/lib/video-duration";
 import { isSingleVideoMode, readVideoGenerationConstraintIssue, readVideoModelConfiguration } from "@/features/generation/lib/video-generation-constraints";
@@ -276,6 +278,14 @@ export function CanvasNodePromptPanel({
         imagePassCovered && myPass
             ? `${myPass.productName}生效中 · 今日剩余 ${myPass.remainingToday} / ${myPass.dailyLimit} 张`
             : undefined;
+    const activeBillingModel = mode === "video" ? (config.videoModel || config.model) : config.model;
+    const actualCostSettlement =
+        (mode === "image" || (mode === "video" && !motionCapture)) &&
+        !imagePassCovered &&
+        creditCost !== null &&
+        isModelActualCostSettlement(config, activeBillingModel, mode);
+    const actualCostTooltip =
+        actualCostSettlement && creditCost !== null ? formatActualCostSettlementTooltip(creditCost) : undefined;
 
     const balanceCheckEnabled =
         !isRunning && mode !== "text" && !imagePassCovered && config.modelCosts.some((item) => item.model === config.model && item.taskType === mode);
@@ -824,6 +834,7 @@ export function CanvasNodePromptPanel({
                                     const nextResolution = reconcileImageResolutionForModel(config, model, config.imageResolution);
                                     onConfigChange(node.id, {
                                         model,
+                                        ...(isEvolinkMidjourneyModel(config, model) ? { count: 1 } : {}),
                                         ...(nextResolution ? { imageResolution: nextResolution } : {}),
                                     });
                                 }}
@@ -953,7 +964,7 @@ export function CanvasNodePromptPanel({
                             </Tooltip>
                         </>
                     ) : null}
-                    <Tooltip title={!isRunning && mode === "text" ? textBillingTooltip : !isRunning && creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : !isRunning ? imagePassTooltip : undefined}>
+                    <Tooltip title={!isRunning && mode === "text" ? textBillingTooltip : !isRunning && creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : !isRunning ? (imagePassTooltip || actualCostTooltip) : undefined}>
                         <span className="inline-flex shrink-0">
                             <Button
                                 type="primary"
@@ -961,7 +972,7 @@ export function CanvasNodePromptPanel({
                                 danger={isRunning}
                                 disabled={isPromptGenerating || uploadingReference || (!isRunning && (!canSubmit || (mode === "video" && !videoQuote?.available)))}
                                 onClick={() => (isRunning ? onStop(node.id) : submit())}
-                                aria-label={isRunning ? translate("canvas.stopGeneration") : mode === "text" ? translate("canvas.generateText") : imagePassCovered ? "畅享免积分" : creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : translate("canvas.generateCostsCredits", { value0: creditCost.toLocaleString(currentLanguageTag()) })}
+                                aria-label={isRunning ? translate("canvas.stopGeneration") : mode === "text" ? translate("canvas.generateText") : imagePassCovered ? "畅享免积分" : creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : actualCostSettlement ? `生成，${actualCostTooltip}` : translate("canvas.generateCostsCredits", { value0: creditCost.toLocaleString(currentLanguageTag()) })}
                             >
                                 <span className="flex items-center gap-1.5">
                                     {isRunning ? (
@@ -979,9 +990,9 @@ export function CanvasNodePromptPanel({
                                             ) : creditCost === null ? (
                                                 <span className="text-xs font-medium">{translate("canvas.quoteUnavailable")}</span>
                                             ) : (
-                                                <CreditCostDisplay creditCost={creditCost} className="text-xs font-medium" />
+                                                <CreditCostDisplay creditCost={creditCost} actualCostSettlement={actualCostSettlement} hideTooltip={actualCostSettlement} className="text-xs font-medium" />
                                             )}
-                                            <ArrowUp className="size-4" />
+                                            <ArrowUp className="size-4 shrink-0" />
                                         </>
                                     )}
                                 </span>
@@ -1116,7 +1127,9 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNode, mode: CanvasN
         count: String(
             mode === "video"
                 ? normalizeVideoGenerationCount((isVideoNode(node) ? node.generation.count : undefined) || globalConfig.canvasVideoCount || defaultConfig.canvasVideoCount)
-                : normalizeImageGenerationCount((isImageNode(node) ? node.generation.count : undefined) || (mode === "image" ? globalConfig.canvasImageCount || globalConfig.count : globalConfig.count) || defaultConfig.count),
+                : mode === "image" && isEvolinkMidjourneyModel(globalConfig, model)
+                    ? 1
+                    : normalizeImageGenerationCount((isImageNode(node) ? node.generation.count : undefined) || (mode === "image" ? globalConfig.canvasImageCount || globalConfig.count : globalConfig.count) || defaultConfig.count),
         ),
         canvasVideoCount: String(normalizeVideoGenerationCount((isVideoNode(node) ? node.generation.count : undefined) || globalConfig.canvasVideoCount || defaultConfig.canvasVideoCount)),
     };

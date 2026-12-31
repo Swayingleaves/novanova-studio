@@ -1,4 +1,5 @@
 import type { ReferenceImage } from "@/features/generation/types/image";
+import type { MidjourneyImageParams } from "@/features/generation/lib/evolink-midjourney";
 import type { AiConfig } from "@/features/settings/stores/use-config-store";
 import type { GenerationStyleSnapshot } from "@/services/api/server-content";
 import { imageReferenceAttachments } from "@/features/generation/lib/reference-attachments";
@@ -10,7 +11,7 @@ type ImageRoundRegenerateInput = {
     config: ImageGenerationSettings;
 };
 
-type ImageGenerationSettings = Partial<Pick<AiConfig, "model" | "imageModel" | "quality" | "imageResolution" | "size" | "count">>;
+type ImageGenerationSettings = Partial<Pick<AiConfig, "model" | "imageModel" | "quality" | "imageResolution" | "size" | "count" | "midjourney">>;
 
 type ImageRoundAttachment = {
     url: string;
@@ -28,6 +29,7 @@ type ImageRoundRegeneratePayload = {
         resolution?: string;
         quality?: string;
         count?: number;
+        midjourney?: MidjourneyImageParams;
         generationStyleSnapshots?: GenerationStyleSnapshot[];
     };
 };
@@ -49,6 +51,7 @@ export function buildImageRoundRegeneratePayload(round: ImageRoundRegenerateInpu
             ...(round.config.imageResolution ? { resolution: round.config.imageResolution } : {}),
             ...(round.config.quality ? { quality: round.config.quality } : {}),
             count: 1,
+            ...(round.config.midjourney ? { midjourney: round.config.midjourney } : {}),
             ...(round.generationStyleSnapshots?.length ? { generationStyleSnapshots: round.generationStyleSnapshots } : {}),
         },
     };

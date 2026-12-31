@@ -47,6 +47,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 import { PromptSelectDialog } from "@/features/prompts/components/prompt-select-dialog";
 import { useModelConfigurationGuard } from "@/features/settings/hooks/use-model-configuration-guard";
 import { ModelPicker } from "@/features/settings/components/model-picker";
+import { isModelActualCostSettlement } from "@/features/settings/lib/model-picker-groups";
 import { useConfigStore, useEffectiveConfig, type AiConfig, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 import { uploadMediaFile } from "@/features/storage/services/file-storage";
 import { uploadImage } from "@/features/storage/services/image-storage";
@@ -191,6 +192,9 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
                 );
                 updateConfig("size", settings.size);
                 updateConfig("count", settings.count);
+                if (settings.midjourney) {
+                    updateConfig("midjourney", settings.midjourney);
+                }
             })
             : loadVideoLastUsedSettings().then((settings) => {
                 if (cancelled) return;
@@ -722,6 +726,7 @@ export function HomepageGenerationComposer({ prompt, onPromptChange, target, onT
                 running={false}
                 canSubmit={canSubmit}
                 creditCost={creditCost}
+                actualCostSettlement={(target === "image" || config.videoGenerationMode !== "deep-motion-capture") && isModelActualCostSettlement(effectiveConfig, target === "image" ? imageModel : videoModel, target)}
                 quoteUnavailableReason={quoteIssue || undefined}
                 headerExtra={(
                     <Segmented

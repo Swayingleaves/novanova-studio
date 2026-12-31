@@ -394,6 +394,9 @@ public class MediaAgenticRunner {
             } else if (args.get("count") == null && settings.count() != null) {
                 args.put("count", settings.count());
             }
+            if (settings.midjourney() != null && !settings.midjourney().isEmpty()) {
+                args.put("midjourney", settings.midjourney());
+            }
         }
         if (!StringUtils.hasText(str(args.get("prompt"))) && StringUtils.hasText(request.message())) {
             args.put("prompt", request.message());

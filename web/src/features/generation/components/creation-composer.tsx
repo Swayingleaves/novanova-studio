@@ -22,7 +22,7 @@ import {
     useCreationComposerModuleConfig,
 } from "@/features/generation/stores/use-creation-composer-config-store";
 import type { CreationComposerComponentKey } from "@/services/api/creation-composer-config";
-import { CreditCostDisplay } from "@/features/generation/constants/credits";
+import { CreditCostDisplay, formatActualCostSettlementTooltip } from "@/features/generation/constants/credits";
 import { GenerationStyleCover, GenerationStyleMenu } from "@/features/generation/components/generation-style-picker";
 import { filterGenerationStyles, MAX_GENERATION_STYLE_SELECTION_COUNT } from "@/features/generation/lib/generation-style-library";
 import { getStyleCommandRange, parseGenerationStyleMessage, removeStyleCommand } from "@/features/generation/lib/style-command";
@@ -58,6 +58,7 @@ export function CreationComposer({
     queued = false,
     canSubmit,
     creditCost,
+    actualCostSettlement = false,
     creditLabel,
     creditTooltip,
     quoteUnavailableReason,
@@ -502,41 +503,47 @@ export function CreationComposer({
                                     />
                                 </Tooltip>
                             ) : (
-                                <Tooltip
-                                    title={
-                                        !queued && !running && creditCost === null
-                                            ? quoteUnavailableReason?.trim() || translate("generation.quoteUnavailableForThisConfiguration")
-                                            : !queued && !running && creditTooltip
-                                              ? creditTooltip
-                                              : undefined
-                                    }
-                                >
-                                    <span className="inline-flex">
-                                        <button
-                                            type="button"
-                                            data-tour="creation-submit"
-                                            className="creation-composer-submit-trigger creation-composer-submit-trigger-cost"
-                                            disabled={!canSubmit || requestActive}
-                                            onClick={onSubmit}
-                                            aria-label={queued ? translate("generation.queued") : running ? translate("generation.generating") : creditLabel ? creditLabel : creditCost === undefined ? translate("generation.generate") : creditCost === null ? quoteUnavailableReason?.trim() || translate("generation.quoteUnavailableForThisConfiguration") : translate("generation.generateCostsCredits", { value0: creditCost.toLocaleString(currentLanguageTag()) })}
+                                (() => {
+                                    const showActualCost = Boolean(actualCostSettlement && !creditLabel && creditCost !== undefined && creditCost !== null);
+                                    const actualCostTooltip = showActualCost ? formatActualCostSettlementTooltip(creditCost!) : undefined;
+                                    return (
+                                        <Tooltip
+                                            title={
+                                                !queued && !running && creditCost === null
+                                                    ? quoteUnavailableReason?.trim() || translate("generation.quoteUnavailableForThisConfiguration")
+                                                    : !queued && !running && (creditTooltip || actualCostTooltip)
+                                                      ? creditTooltip || actualCostTooltip
+                                                      : undefined
+                                            }
                                         >
-                                            {queued || running ? (
-                                                queued ? translate("generation.queued") : translate("generation.generating")
-                                            ) : (
-                                                <>
-                                                    {creditLabel ? (
-                                                        <span className="text-xs font-medium">{creditLabel}</span>
-                                                    ) : creditCost === undefined ? null : creditCost === null ? (
-                                                        <span className="text-xs font-medium">{translate("generation.quoteUnavailable")}</span>
+                                            <span className="inline-flex">
+                                                <button
+                                                    type="button"
+                                                    data-tour="creation-submit"
+                                                    className="creation-composer-submit-trigger creation-composer-submit-trigger-cost"
+                                                    disabled={!canSubmit || requestActive}
+                                                    onClick={onSubmit}
+                                                    aria-label={queued ? translate("generation.queued") : running ? translate("generation.generating") : creditLabel ? creditLabel : creditCost === undefined ? translate("generation.generate") : creditCost === null ? quoteUnavailableReason?.trim() || translate("generation.quoteUnavailableForThisConfiguration") : showActualCost ? `生成，${actualCostTooltip}` : translate("generation.generateCostsCredits", { value0: creditCost.toLocaleString(currentLanguageTag()) })}
+                                                >
+                                                    {queued || running ? (
+                                                        queued ? translate("generation.queued") : translate("generation.generating")
                                                     ) : (
-                                                        <CreditCostDisplay creditCost={creditCost} className="text-xs font-medium" />
+                                                        <>
+                                                            {creditLabel ? (
+                                                                <span className="text-xs font-medium">{creditLabel}</span>
+                                                            ) : creditCost === undefined ? null : creditCost === null ? (
+                                                                <span className="text-xs font-medium">{translate("generation.quoteUnavailable")}</span>
+                                                            ) : (
+                                                                <CreditCostDisplay creditCost={creditCost} actualCostSettlement={showActualCost} hideTooltip={showActualCost} className="text-xs font-medium" />
+                                                            )}
+                                                            <ArrowUp className="size-[18px] shrink-0" strokeWidth={2.1} />
+                                                        </>
                                                     )}
-                                                    <ArrowUp className="size-[18px] shrink-0" strokeWidth={2.1} />
-                                                </>
-                                            )}
-                                        </button>
-                                    </span>
-                                </Tooltip>
+                                                </button>
+                                            </span>
+                                        </Tooltip>
+                                    );
+                                })()
                             )}
                         </div>
                     </div>

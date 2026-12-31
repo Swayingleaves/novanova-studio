@@ -1,4 +1,5 @@
 import { teamStorageKey } from "@/features/team/stores/use-team-store";
+import type { MidjourneyImageParams } from "./evolink-midjourney";
 import localforage from "localforage";
 
 export type ImageLastUsedSettings = {
@@ -6,6 +7,7 @@ export type ImageLastUsedSettings = {
     imageResolution: string;
     size: string;
     count: string;
+    midjourney?: MidjourneyImageParams;
 };
 
 export type VideoLastUsedSettings = {

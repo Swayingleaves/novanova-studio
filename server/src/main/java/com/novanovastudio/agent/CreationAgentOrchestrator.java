@@ -1914,7 +1914,8 @@ public class CreationAgentOrchestrator {
                 && !historical.generationStyleSnapshots().isEmpty() ? null : historical.generationStyleIdsByType();
         return new CreationSettings(current.model(), current.size(), current.resolution(), current.quality(),
                 current.count(), current.seconds(), current.watermark(), styleIds, historical.generationStyleSnapshots(),
-                styleIdsByType, current.videoGenerationMode(), current.videoModel(), current.imageModel());
+                styleIdsByType, current.videoGenerationMode(), current.videoModel(), current.imageModel(),
+                current.imageSize(), current.imageResolution(), current.imageQuality(), current.textModel(), current.midjourney());
     }
 
     /**

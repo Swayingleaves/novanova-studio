@@ -24,6 +24,7 @@ import java.util.Map;
  * @param imageResolution String 工作流图片阶段清晰度
  * @param imageQuality String 工作流图片阶段画质
  * @param textModel String 画布对话与Agent使用的文本模型编码（channelId::modelName）
+ * @param midjourney Map<String, Object> Evolink Midjourney 图片系列结构化参数
  * @author   zhenglin.cn.cq@gmail.com
  * @date     2026-07-23 00:00
  */
@@ -44,8 +45,23 @@ public record CreationSettings(
         String imageSize,
         String imageResolution,
         String imageQuality,
-        String textModel
+        String textModel,
+        Map<String, Object> midjourney
 ) {
+
+    /**
+     * 保留 Midjourney 参数扩展前的17参数构造方式。
+     */
+    public CreationSettings(String model, String size, String resolution, String quality, Integer count,
+                            String seconds, Boolean watermark, List<Long> generationStyleIds,
+                            List<GenerationStyleDtos.GenerationStyleSnapshot> generationStyleSnapshots,
+                            Map<String, List<Long>> generationStyleIdsByType, String videoGenerationMode,
+                            String videoModel, String imageModel, String imageSize, String imageResolution,
+                            String imageQuality, String textModel) {
+        this(model, size, resolution, quality, count, seconds, watermark, generationStyleIds,
+                generationStyleSnapshots, generationStyleIdsByType, videoGenerationMode, videoModel,
+                imageModel, imageSize, imageResolution, imageQuality, textModel, null);
+    }
 
     /**
      * 保留文本模型扩展前的16参数构造方式。
@@ -58,7 +74,7 @@ public record CreationSettings(
                             String imageQuality) {
         this(model, size, resolution, quality, count, seconds, watermark, generationStyleIds,
                 generationStyleSnapshots, generationStyleIdsByType, videoGenerationMode, videoModel,
-                imageModel, imageSize, imageResolution, imageQuality, null);
+                imageModel, imageSize, imageResolution, imageQuality, null, null);
     }
 
     /**
@@ -83,7 +99,7 @@ public record CreationSettings(
                             Map<String, List<Long>> generationStyleIdsByType, String videoGenerationMode,
                             String videoModel) {
         this(model, size, resolution, quality, count, seconds, watermark, generationStyleIds,
-                generationStyleSnapshots, generationStyleIdsByType, videoGenerationMode, videoModel, null, null, null, null, null);
+                generationStyleSnapshots, generationStyleIdsByType, videoGenerationMode, videoModel, null, null, null, null, null, null);
     }
 
     /**
@@ -109,7 +125,7 @@ public record CreationSettings(
                             Map<String, List<Long>> generationStyleIdsByType, String videoGenerationMode,
                             String videoModel, String imageModel) {
         this(model, size, resolution, quality, count, seconds, watermark, generationStyleIds,
-                generationStyleSnapshots, generationStyleIdsByType, videoGenerationMode, videoModel, imageModel, null, null, null, null);
+                generationStyleSnapshots, generationStyleIdsByType, videoGenerationMode, videoModel, imageModel, null, null, null, null, null);
     }
 
     /**
@@ -132,7 +148,7 @@ public record CreationSettings(
                             List<GenerationStyleDtos.GenerationStyleSnapshot> generationStyleSnapshots,
                             Map<String, List<Long>> generationStyleIdsByType, String videoGenerationMode) {
         this(model, size, resolution, quality, count, seconds, watermark, generationStyleIds,
-                generationStyleSnapshots, generationStyleIdsByType, videoGenerationMode, null, null, null, null, null, null);
+                generationStyleSnapshots, generationStyleIdsByType, videoGenerationMode, null, null, null, null, null, null, null);
     }
 
     /**
@@ -154,7 +170,7 @@ public record CreationSettings(
                             List<GenerationStyleDtos.GenerationStyleSnapshot> generationStyleSnapshots,
                             Map<String, List<Long>> generationStyleIdsByType) {
         this(model, size, resolution, quality, count, seconds, watermark, generationStyleIds,
-                generationStyleSnapshots, generationStyleIdsByType, null, null, null, null, null, null, null);
+                generationStyleSnapshots, generationStyleIdsByType, null, null, null, null, null, null, null, null);
     }
 
     /**
@@ -170,7 +186,7 @@ public record CreationSettings(
      */
     public CreationSettings(String model, String size, String resolution, String quality, Integer count,
                             String seconds, Boolean watermark) {
-        this(model, size, resolution, quality, count, seconds, watermark, null, null, null, null, null, null, null, null, null, null);
+        this(model, size, resolution, quality, count, seconds, watermark, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     /**
@@ -190,6 +206,6 @@ public record CreationSettings(
                             String seconds, Boolean watermark, List<Long> generationStyleIds,
                             List<GenerationStyleDtos.GenerationStyleSnapshot> generationStyleSnapshots) {
         this(model, size, resolution, quality, count, seconds, watermark, generationStyleIds,
-                generationStyleSnapshots, null, null, null, null, null, null, null, null);
+                generationStyleSnapshots, null, null, null, null, null, null, null, null, null);
     }
 }

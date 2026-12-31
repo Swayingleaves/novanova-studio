@@ -10,6 +10,7 @@ import { getAiTaskInfo, readAiTaskError, waitAiTask, type AiTaskErrorDetails } f
 import { type GenerationStyleSnapshot } from "@/services/api/server-content";
 import { type VideoCompositionTask } from "@/services/api/video-composition";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
+import { isEvolinkMidjourneyModel } from "@/features/generation/lib/evolink-midjourney";
 import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 import { normalizeVideoGenerationCount } from "@/features/generation/components/video-settings-panel";
@@ -568,7 +569,9 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasDomainNode |
         videoWatermark: node && isVideoNode(node) ? node.generation.watermark || config.videoWatermark || defaultConfig.videoWatermark : config.videoWatermark || defaultConfig.videoWatermark,
         count: String(
             mode === "image"
-                ? normalizeImageGenerationCount((node && isImageNode(node) ? node.generation.count : undefined) || config.canvasImageCount || config.count || defaultConfig.count)
+                ? isEvolinkMidjourneyModel(config, model)
+                    ? 1
+                    : normalizeImageGenerationCount((node && isImageNode(node) ? node.generation.count : undefined) || config.canvasImageCount || config.count || defaultConfig.count)
                 : mode === "video"
                   ? normalizeVideoGenerationCount((node && isVideoNode(node) ? node.generation.count : undefined) || config.canvasVideoCount || defaultConfig.canvasVideoCount)
                   : 1,

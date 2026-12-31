@@ -1025,4 +1025,35 @@ class AiTaskServiceTest {
                 anyLong(), anyString(), anyString(), anyString(), anyString(), any(), any());
     }
 
+    /**
+     * Evolink Midjourney 图片模型携带至少 2 张参考图时允许空提示词；非 Midjourney 图片模型仍必须拒绝空提示词。
+     */
+    @Test
+    void shouldAllowEmptyPromptOnlyForMidjourneyWithAtLeastTwoImages() {
+        AiTaskDtos.AiChannelConfig evolink = new AiTaskDtos.AiChannelConfig(
+                "ch-evolink", "Evolink", "https://api.evolink.ai/v1", "key", "evolink", List.of("mj-v8.2", "gpt-image-1"));
+        AiTaskDtos.AiChannelConfig openai = new AiTaskDtos.AiChannelConfig(
+                "ch-openai", "OpenAI", "https://api.openai.com/v1", "key", "openai", List.of("gpt-image-1"));
+        when(channelModelConfigService.getPlatformAiChannels()).thenReturn(Mono.just(List.of(evolink, openai)));
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(
+                new PersistenceDtos.ModelConfig("mc-mj", "ch-evolink", "mj-v8.2", AiTaskTypes.IMAGE,
+                        List.of("image-to-image"), true, 0, java.math.BigDecimal.ZERO, true, "high"),
+                new PersistenceDtos.ModelConfig("mc-other", "ch-openai", "gpt-image-1", AiTaskTypes.IMAGE,
+                        List.of("image-to-image"), true, 0, java.math.BigDecimal.ZERO, true, "high")
+        )));
+
+        AiTaskDtos.AiTaskMediaReference r1 = new AiTaskDtos.AiTaskMediaReference("1", "1.png", "image/png", "k1", "https://img/1.png");
+        AiTaskDtos.AiTaskMediaReference r2 = new AiTaskDtos.AiTaskMediaReference("2", "2.png", "image/png", "k2", "https://img/2.png");
+
+        AiTaskDtos.CreateAiTaskRequest mjBlend = new AiTaskDtos.CreateAiTaskRequest(
+                AiTaskTypes.IMAGE, "", "ch-evolink::mj-v8.2", Map.of(), List.of(r1, r2), List.of(), AiTaskSources.IMAGE_PAGE);
+        Assertions.assertTrue(mjBlend.isPromptProvidedWhenRequired());
+        Assertions.assertNotNull(service.createTask(mjBlend).block());
+
+        AiTaskDtos.CreateAiTaskRequest nonMjEmpty = new AiTaskDtos.CreateAiTaskRequest(
+                AiTaskTypes.IMAGE, "", "ch-openai::gpt-image-1", Map.of(), List.of(r1, r2), List.of(), AiTaskSources.IMAGE_PAGE);
+        Assertions.assertTrue(nonMjEmpty.isPromptProvidedWhenRequired());
+        Assertions.assertThrows(BusinessException.class, () -> service.createTask(nonMjEmpty).block());
+    }
+
 }

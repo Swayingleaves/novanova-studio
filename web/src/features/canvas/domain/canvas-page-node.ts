@@ -1,7 +1,7 @@
 
 import { isSingleVideoMode } from "@/features/generation/lib/video-generation-constraints";
 import { translateMessage as translate } from "@/features/locale/translate";
-import { CANVAS_BACKGROUND_DEFAULT_COLOR, CANVAS_BACKGROUND_LABEL_DEFAULT_COLOR, CANVAS_BACKGROUND_LABEL_DEFAULT_FONT_SIZE, CANVAS_BACKGROUND_LABEL_LEGACY_COLOR, CANVAS_BACKGROUND_LABEL_MAX_FONT_SIZE, CANVAS_BACKGROUND_LABEL_MIN_BOX_HEIGHT, CANVAS_BACKGROUND_LABEL_MIN_BOX_WIDTH, CANVAS_BACKGROUND_LABEL_MIN_FONT_SIZE, CANVAS_BACKGROUND_LABEL_PADDING, CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, getCanvasNodeTemplate } from "../constants.ts";
+import { CANVAS_BACKGROUND_DEFAULT_COLOR, CANVAS_BACKGROUND_LABEL_DEFAULT_COLOR, CANVAS_BACKGROUND_LABEL_DEFAULT_FONT_SIZE, CANVAS_BACKGROUND_LABEL_LEGACY_COLOR, CANVAS_BACKGROUND_LABEL_MAX_FONT_SIZE, CANVAS_BACKGROUND_LABEL_MIN_BOX_HEIGHT, CANVAS_BACKGROUND_LABEL_MIN_BOX_WIDTH, CANVAS_BACKGROUND_LABEL_MIN_FONT_SIZE, CANVAS_BACKGROUND_LABEL_PADDING, CANVAS_BACKGROUND_MIN_HEIGHT, CANVAS_BACKGROUND_MIN_WIDTH, CANVAS_BACKGROUND_PADDING, createImageNode, getCanvasNodeTemplate } from "../constants.ts";
 import type { CanvasBackgroundLabel, CanvasBackgroundNode, CanvasConnection, CanvasNode, CanvasNodeFrame, CanvasPoint } from "../types.ts";
 import { fitAspectRatio, MINIMUM_CONTENT_NODE_DIMENSION, nodeSizeFromRatioWithMinimum, parseAspectRatio } from "../utils/canvas-node-size.ts";
 import {
@@ -576,4 +576,183 @@ export function synchronizeImageBatchRootExecution(nodes: CanvasNode[], rootId: 
               errorMessage,
           })
         : node);
+}
+
+export type MultiImageBatchItem = {
+    attributes: CanvasNodeAttributes;
+    width: number;
+    height: number;
+};
+
+/**
+ * 将单节点多图结果展开为批次根节点与全部结果子节点（≤4 张按 2 列，>4 张按 4 列排布并避障）。
+ */
+export function expandSingleNodeIntoImageBatch(
+    nodes: CanvasNode[],
+    options: {
+        rootId: string;
+        rootSize: NodeSize;
+        childIds: string[];
+        title?: string;
+        prompt: string;
+        generationAttributes: CanvasNodeAttributes;
+        batchUsesReferenceImages: boolean;
+        images: MultiImageBatchItem[];
+    },
+): { nodes: CanvasNode[]; childIds: string[] } {
+    const existingRoot = nodes.find((node) => node.id === options.rootId);
+    if (!existingRoot || !isImageNode(existingRoot) || !options.images.length) {
+        return { nodes, childIds: [] };
+    }
+    const usedChildIds = options.images.map((_, index) => options.childIds[index] || `${options.rootId}-child-${index + 1}`);
+    const centeredRootFrame = centeredNodeFrame(existingRoot.frame, options.rootSize);
+    const updatedRootBase = applyCanvasNodeAttributes(existingRoot, {
+        ...options.generationAttributes,
+        isBatchRoot: true,
+        batchChildIds: usedChildIds,
+        batchUsesReferenceImages: options.batchUsesReferenceImages,
+        imageBatchExpanded: true,
+        ...(existingRoot.generation.settingGraph ? { settingGraph: existingRoot.generation.settingGraph } : {}),
+    });
+    const updatedRoot = updateCanvasNodeFrame(
+        options.title ? { ...updatedRootBase, title: options.title } : updatedRootBase,
+        centeredRootFrame,
+    );
+
+    const colCount = options.images.length <= 4 ? 2 : 4;
+    const occupiedNodes = nodes.filter((node) => node.id !== options.rootId);
+    const placedChildren: CanvasNode[] = [];
+    const horizontalGap = 54;
+    const rowGap = 54;
+    const rootGap = 180;
+
+    options.images.forEach((item, index) => {
+        const col = index % colCount;
+        const row = Math.floor(index / colCount);
+        const preferredPosition = {
+            x: updatedRoot.frame.position.x + updatedRoot.frame.width + rootGap + col * (item.width + horizontalGap),
+            y: updatedRoot.frame.position.y + row * (item.height + rowGap),
+        };
+        const position = findNonOverlappingCanvasNodePosition(
+            [...occupiedNodes, updatedRoot, ...placedChildren],
+            preferredPosition,
+            item.width,
+            item.height,
+        );
+        const baseChild = createImageNode({
+            id: usedChildIds[index],
+            title: `${index + 1}/${options.images.length}`,
+            position,
+        });
+        const configuredChild = applyCanvasNodeAttributes(baseChild, {
+            ...options.generationAttributes,
+            ...item.attributes,
+            prompt: options.prompt,
+            batchRootId: options.rootId,
+            isBatchRoot: false,
+            batchChildIds: [],
+        });
+        placedChildren.push(
+            updateCanvasNodeFrame(configuredChild, {
+                position,
+                width: item.width,
+                height: item.height,
+            }),
+        );
+    });
+
+    const nextNodes = [
+        ...nodes.map((node) => (node.id === options.rootId ? updatedRoot : node)),
+        ...placedChildren,
+    ];
+    return {
+        nodes: synchronizeImageBatchRootExecution(nextNodes, options.rootId),
+        childIds: usedChildIds,
+    };
+}
+
+/**
+ * 在已有批次节点中追加单槽位返回的额外图片为子节点，并同步批次根节点状态。
+ */
+export function appendExtraImagesToBatch(
+    nodes: CanvasNode[],
+    options: {
+        rootId: string;
+        extraChildIds: string[];
+        prompt: string;
+        generationAttributes: CanvasNodeAttributes;
+        images: MultiImageBatchItem[];
+    },
+): { nodes: CanvasNode[]; addedChildIds: string[] } {
+    const existingRoot = nodes.find((node) => node.id === options.rootId);
+    if (!existingRoot || !isImageNode(existingRoot) || !options.images.length) {
+        return { nodes, addedChildIds: [] };
+    }
+    const existingChildIds = existingRoot.grouping.childIds || [];
+    const addedChildIds = options.images.map((_, index) => options.extraChildIds[index] || `${options.rootId}-extra-${existingChildIds.length + index + 1}`);
+    const nextChildIds = [...existingChildIds, ...addedChildIds];
+    const totalCount = nextChildIds.length;
+    const colCount = totalCount <= 4 ? 2 : 4;
+    const horizontalGap = 54;
+    const rowGap = 54;
+    const rootGap = 180;
+
+    const placedChildren: CanvasNode[] = [];
+    options.images.forEach((item, index) => {
+        const globalIndex = existingChildIds.length + index;
+        const col = globalIndex % colCount;
+        const row = Math.floor(globalIndex / colCount);
+        const preferredPosition = {
+            x: existingRoot.frame.position.x + existingRoot.frame.width + rootGap + col * (item.width + horizontalGap),
+            y: existingRoot.frame.position.y + row * (item.height + rowGap),
+        };
+        const position = findNonOverlappingCanvasNodePosition(
+            [...nodes, ...placedChildren],
+            preferredPosition,
+            item.width,
+            item.height,
+        );
+        const baseChild = createImageNode({
+            id: addedChildIds[index],
+            title: `${globalIndex + 1}/${totalCount}`,
+            position,
+        });
+        const configuredChild = applyCanvasNodeAttributes(baseChild, {
+            ...options.generationAttributes,
+            ...item.attributes,
+            prompt: options.prompt,
+            batchRootId: options.rootId,
+            isBatchRoot: false,
+            batchChildIds: [],
+        });
+        placedChildren.push(
+            updateCanvasNodeFrame(configuredChild, {
+                position,
+                width: item.width,
+                height: item.height,
+            }),
+        );
+    });
+
+    const updatedRoot = applyCanvasNodeAttributes(existingRoot, {
+        batchChildIds: nextChildIds,
+        isBatchRoot: true,
+        imageBatchExpanded: true,
+    });
+    const childIndexMap = new Map(existingChildIds.map((id, idx) => [id, idx]));
+    const nextNodes = [
+        ...nodes.map((node) => {
+            if (node.id === options.rootId) return updatedRoot;
+            const siblingIndex = childIndexMap.get(node.id);
+            if (siblingIndex !== undefined && isImageNode(node)) {
+                return { ...node, title: `${siblingIndex + 1}/${totalCount}` };
+            }
+            return node;
+        }),
+        ...placedChildren,
+    ];
+    return {
+        nodes: synchronizeImageBatchRootExecution(nextNodes, options.rootId),
+        addedChildIds,
+    };
 }

@@ -29,6 +29,7 @@ export function resolveModelIcon(model: string, apiFormat?: ApiCallFormat): stri
     if (name.includes("vidu")) return "/icons/vidu.svg";
     if (isSandAiModel(name)) return "/icons/sandai-color.svg";
     if (/(?:^|[^a-z0-9])muse(?=$|[^a-z0-9]|\d)/.test(name)) return "/icons/meta-color.svg";
+    if (name.includes("midjourney") || /(?:^|[^a-z0-9])mj[-_]?v\d/.test(name)) return "/icons/lobe/midjourney.svg";
     return "";
 }
 
@@ -39,7 +40,7 @@ export function resolveModelIcon(model: string, apiFormat?: ApiCallFormat): stri
  */
 export function isMonochromeModelIcon(model: string, apiFormat?: ApiCallFormat): boolean {
     const icon = resolveModelIcon(model, apiFormat);
-    return icon === "/icons/openai.svg" || icon === "/icons/grok.svg" || icon === "/icons/sandai-color.svg";
+    return icon === "/icons/openai.svg" || icon === "/icons/grok.svg" || icon === "/icons/sandai-color.svg" || icon === "/icons/lobe/midjourney.svg";
 }
 
 /**

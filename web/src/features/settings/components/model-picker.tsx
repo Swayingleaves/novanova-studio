@@ -4,7 +4,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AudioLines, Check, ChevronDown, ChevronRight, Clapperboard, Clock, Coins, GripVertical, Image as ImageIcon, Layers, Maximize2, Star, Video, X, Zap } from "lucide-react";
-import { App, Popover } from "antd";
+import { App, Popover, Tooltip } from "antd";
 
 import { cn } from "@/shared/lib/utils";
 import {
@@ -819,8 +819,23 @@ function isFilledText(value: string | undefined): value is string {
     return Boolean(value?.trim());
 }
 
-/** 模型价格胶囊标签，清晰展示按次/按秒单价或区间价。 */
+/** 模型价格胶囊标签，清晰展示按次/按秒单价、区间价或多退少补预扣标识。 */
 function ModelPriceBadge({ price }: { price: ModelOptionPriceBadge }) {
+    if (price.actualCostSettlement) {
+        return (
+            <Tooltip title={price.title} zIndex={1300} mouseEnterDelay={0.15}>
+                <span className="inline-flex max-w-full flex-wrap items-center gap-1" aria-label={price.title}>
+                    <span className="inline-flex max-w-full items-center gap-0.5 rounded-full bg-[var(--studio-surface-raised)] px-1.5 py-0.5 text-[11px]! font-medium leading-none text-[var(--studio-muted)] tabular-nums wrap-anywhere">
+                        <Zap className="size-2.5 shrink-0 fill-current" strokeWidth={2.4} aria-hidden="true" />
+                        <span>{price.label}</span>
+                    </span>
+                    <span className="inline-flex shrink-0 items-center rounded-full bg-[color-mix(in_srgb,var(--studio-warning)_14%,transparent)] px-1.5 py-0.5 text-[11px]! font-medium leading-none text-[var(--studio-warning)]">
+                        多退少补
+                    </span>
+                </span>
+            </Tooltip>
+        );
+    }
     return (
         <span
             title={price.title}

@@ -299,3 +299,22 @@ test("视频恢复支持 video-upscale 模式、后端 watermark 字段与大写
         videoAudio: "true",
     });
 });
+
+test("点击历史图片任务时恢复 midjourney 参数快照", () => {
+    const config = createTestConfig();
+    const restored = resolveImageConversationSettings(
+        [
+            {
+                results: [{ id: "mj-1" }],
+                config: {
+                    imageModel: "2::img-pro",
+                    size: "16:9",
+                    midjourney: { speed: "draft", stylize: 300, raw: true },
+                },
+            },
+        ],
+        config,
+    );
+
+    assert.deepEqual(restored.midjourney, { speed: "draft", stylize: 300, raw: true });
+});

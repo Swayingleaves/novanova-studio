@@ -7,6 +7,8 @@ import { type MouseEvent, type ReactNode, useEffect, useMemo } from "react";
 import { ConfigProvider } from "antd";
 import { availableImageResolutions } from "@/features/generation/lib/image-billing";
 import { IMAGE_ASPECT_RATIOS, IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
+import { resolveEvolinkMidjourneyVersion, type MidjourneyImageParams } from "@/features/generation/lib/evolink-midjourney";
+import { MidjourneySettingsSection } from "./midjourney-settings-section";
 
 import type { CanvasTheme } from "@/shared/lib/canvas-theme";
 import { useConfigStore, type AiConfig } from "@/features/settings/stores/use-config-store";
@@ -27,6 +29,8 @@ type ImageSettingsPanelProps = {
     showResolution?: boolean;
     showRatio?: boolean;
     countPresets?: readonly number[];
+    midjourney?: MidjourneyImageParams;
+    onMidjourneyChange?: (next: MidjourneyImageParams) => void;
 };
 
 /** 图片画质选项。 */
@@ -66,11 +70,18 @@ export function ImageSettingsPanel({
     showResolution = true,
     showRatio = true,
     countPresets = IMAGE_COUNT_PRESETS,
+    midjourney,
+    onMidjourneyChange,
 }: ImageSettingsPanelProps) {
     const translate = useTranslation();
-    const storeModelCosts = useConfigStore((state) => state.config.modelCosts);
-    const modelCosts = config.modelCosts ?? storeModelCosts;
+    const storeConfig = useConfigStore((state) => state.config);
+    const storeUpdateConfig = useConfigStore((state) => state.updateConfig);
+    const modelCosts = config.modelCosts ?? storeConfig.modelCosts;
     const activeModel = (model || config.imageModel || config.model || "").trim();
+    const mjVersion = useMemo(
+        () => resolveEvolinkMidjourneyVersion({ ...storeConfig, ...config }, activeModel),
+        [storeConfig, config, activeModel],
+    );
     const supportedResolutions = useMemo(
         () => (resolutionOptions?.length ? [...resolutionOptions] : availableImageResolutions(modelCosts, activeModel)),
         [resolutionOptions, modelCosts, activeModel],
@@ -88,11 +99,28 @@ export function ImageSettingsPanel({
 
     // 切换模型或打开包含已下线清晰度的设置面板时，自动校准为当前模型支持的清晰度。
     useEffect(() => {
-        if (!showResolution || !supportedResolutions.length || !rawResolution) return;
+        if (mjVersion || !showResolution || !supportedResolutions.length || !rawResolution) return;
         if (!supportedResolutions.includes(rawResolution as ImageResolution)) {
             onConfigChange("imageResolution", imageResolution);
         }
-    }, [showResolution, supportedResolutions, rawResolution, imageResolution, onConfigChange]);
+    }, [mjVersion, showResolution, supportedResolutions, rawResolution, imageResolution, onConfigChange]);
+
+    if (mjVersion) {
+        return (
+            <ImageSettingsTheme theme={theme}>
+                <MidjourneySettingsSection
+                    version={mjVersion}
+                    params={midjourney ?? storeConfig.midjourney}
+                    onChange={onMidjourneyChange ?? ((next) => storeUpdateConfig("midjourney", next))}
+                    size={sizeRaw}
+                    onSizeChange={(nextSize) => onConfigChange("size", nextSize)}
+                    theme={theme}
+                    showTitle={showTitle}
+                    className={className}
+                />
+            </ImageSettingsTheme>
+        );
+    }
 
     return (
         <ImageSettingsTheme theme={theme}>

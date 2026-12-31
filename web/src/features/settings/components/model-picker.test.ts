@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { configFromModelConfigs, createModelChannel, normalizeServerModelConfig } from "@/features/settings/stores/use-config-store";
+import {
+    configFromModelConfigs,
+    configFromServerModels,
+    createModelChannel,
+    normalizeServerModelConfig,
+    useConfigStore,
+} from "@/features/settings/stores/use-config-store";
 import {
     favoriteModelsStorageKey,
     filterVisibleFavoriteModels,
@@ -14,6 +20,7 @@ import {
     groupModelOptionsByChannel,
     groupModelOptionsByModelFamily,
     hasMultipleBillingUnits,
+    isModelActualCostSettlement,
     resolveActiveBillingGroupId,
     resolveActiveChannelId,
     resolveActiveModelFamilyId,
@@ -431,4 +438,257 @@ test("常用模型按用户隔离存储键，支持置顶收藏、取消、可�
     assert.deepEqual(reordered, ["ch-a::vid-1", "ch-a::img-1", "ch-a::vid-2"]);
 
     assert.deepEqual(toggleFavoriteModel(reordered, "ch-a::img-1"), ["ch-a::vid-1", "ch-a::vid-2"]);
+});
+
+test("configFromModelConfigs 仅对开启实扣结算且定价有效的非自定义 Evolink 图片与视频模型标记 actualCostSettlement", () => {
+    const channels = [
+        createModelChannel({ id: "ch-evo-on", name: "海外", apiFormat: "evolink", evolinkCostSettlementEnabled: true, creditsPerYuan: 10, priceMultiplier: 1.2, models: ["img-1", "vid-1", "txt-1", "aud-1", "img-custom"] }),
+        createModelChannel({ id: "ch-evo-off", name: "海外关", apiFormat: "evolink", evolinkCostSettlementEnabled: false, models: ["img-2"] }),
+        createModelChannel({ id: "ch-evo-zero-rate", name: "海外零汇率", apiFormat: "evolink", evolinkCostSettlementEnabled: true, creditsPerYuan: 0, priceMultiplier: 1, models: ["img-zr"] }),
+        createModelChannel({ id: "ch-evo-zero-mult", name: "海外零倍率", apiFormat: "evolink", evolinkCostSettlementEnabled: true, creditsPerYuan: 10, priceMultiplier: 0, models: ["img-zm"] }),
+        createModelChannel({ id: "ch-nana", name: "NANA", apiFormat: "nana", evolinkCostSettlementEnabled: true, models: ["img-3"] }),
+    ];
+    const base = {
+        capabilities: [],
+        defaultModel: false,
+        enabled: true,
+        sortOrder: 0,
+        creditCost: "2",
+        creditUnit: "generation" as const,
+        thinkingEnabled: false,
+        reasoningEffort: "high" as const,
+        requestConcurrency: 1,
+        convertImageSizeToPixels: false,
+        imageSizeMappings: null,
+        customBodyParameters: {},
+        videoBillingConfiguration: null,
+        imageBillingConfiguration: null,
+        displayName: null,
+        modelIcon: null,
+        description: null,
+        isCustomModel: false,
+        customModelConfig: {},
+    };
+    const configs = [
+        normalizeServerModelConfig({ ...base, id: "m1", channelId: "ch-evo-on", modelName: "img-1", modelType: "image", defaultModel: true }),
+        normalizeServerModelConfig({ ...base, id: "m2", channelId: "ch-evo-on", modelName: "vid-1", modelType: "video", defaultModel: true }),
+        normalizeServerModelConfig({ ...base, id: "m3", channelId: "ch-evo-on", modelName: "txt-1", modelType: "text", defaultModel: true }),
+        normalizeServerModelConfig({ ...base, id: "m4", channelId: "ch-evo-on", modelName: "aud-1", modelType: "audio", defaultModel: true }),
+        normalizeServerModelConfig({ ...base, id: "m5", channelId: "ch-evo-on", modelName: "img-custom", modelType: "image", isCustomModel: true }),
+        normalizeServerModelConfig({ ...base, id: "m6", channelId: "ch-evo-off", modelName: "img-2", modelType: "image" }),
+        normalizeServerModelConfig({ ...base, id: "m7", channelId: "ch-evo-zero-rate", modelName: "img-zr", modelType: "image" }),
+        normalizeServerModelConfig({ ...base, id: "m8", channelId: "ch-evo-zero-mult", modelName: "img-zm", modelType: "image" }),
+        normalizeServerModelConfig({ ...base, id: "m9", channelId: "ch-nana", modelName: "img-3", modelType: "image" }),
+    ];
+
+    const aiConfig = configFromModelConfigs(channels, configs);
+    const flagOf = (model: string) => aiConfig.modelCosts.find((item) => item.model === model)?.actualCostSettlement;
+    assert.equal(flagOf("ch-evo-on::img-1"), true);
+    assert.equal(flagOf("ch-evo-on::vid-1"), true);
+    assert.equal(flagOf("ch-evo-on::txt-1"), false);
+    assert.equal(flagOf("ch-evo-on::aud-1"), false);
+    assert.equal(flagOf("ch-evo-on::img-custom"), false);
+    assert.equal(flagOf("ch-evo-off::img-2"), false);
+    assert.equal(flagOf("ch-evo-zero-rate::img-zr"), false);
+    assert.equal(flagOf("ch-evo-zero-mult::img-zm"), false);
+    assert.equal(flagOf("ch-nana::img-3"), false);
+
+    // 通过 setChannels 关闭渠道开关时，modelCosts[*].actualCostSettlement 必须同步失效。
+    const prevConfig = useConfigStore.getState().config;
+    try {
+        useConfigStore.setState({ config: aiConfig });
+        assert.equal(isModelActualCostSettlement(useConfigStore.getState().config, "ch-evo-on::img-1", "image"), true);
+        const disabledChannels = aiConfig.channels.map((ch) =>
+            ch.id === "ch-evo-on" ? { ...ch, evolinkCostSettlementEnabled: false } : ch,
+        );
+        useConfigStore.getState().setChannels(disabledChannels);
+        const updated = useConfigStore.getState().config;
+        assert.equal(updated.modelCosts.find((item) => item.model === "ch-evo-on::img-1")?.actualCostSettlement, false);
+        assert.equal(isModelActualCostSettlement(updated, "ch-evo-on::img-1", "image"), false);
+    } finally {
+        useConfigStore.setState({ config: prevConfig });
+    }
+});
+
+test("configFromServerModels 兼容混合大小写 apiFormat 并正确透传非自定义实扣标记", () => {
+    const serverConfig = configFromServerModels({
+        models: [
+            {
+                value: "ch-evo::img-ok",
+                label: "图片",
+                capability: "image",
+                provider: "海外",
+                apiFormat: "EvoLink" as "evolink",
+                defaultModel: true,
+                creditCost: "2",
+                creditUnit: "generation",
+                capabilities: [],
+                videoBillingConfiguration: null,
+                isCustomModel: false,
+                videoGenerationConstraints: {},
+                imageBillingConfiguration: null,
+                icon: null,
+                actualCostSettlement: true,
+            },
+            {
+                value: "ch-evo::img-custom",
+                label: "自定义图",
+                capability: "image",
+                provider: "海外",
+                apiFormat: "EvoLink" as "evolink",
+                defaultModel: false,
+                creditCost: "2",
+                creditUnit: "generation",
+                capabilities: [],
+                videoBillingConfiguration: null,
+                isCustomModel: true,
+                videoGenerationConstraints: {},
+                imageBillingConfiguration: null,
+                icon: null,
+                actualCostSettlement: false,
+            },
+        ],
+        imageModels: ["ch-evo::img-ok", "ch-evo::img-custom"],
+        videoModels: [],
+        textModels: [],
+        audioModels: [],
+    });
+
+    assert.equal(serverConfig.channels[0]?.evolinkCostSettlementEnabled, true);
+    assert.equal(isModelActualCostSettlement(serverConfig, "ch-evo::img-ok", "image"), true);
+    assert.equal(isModelActualCostSettlement(serverConfig, "ch-evo::img-custom", "image"), false);
+});
+
+test("多退少补模式下价格徽章改为预扣语义且 0 积分不显示免费，未开启及文本模型保持不变", () => {
+    const config = {
+        channels: [
+            createModelChannel({ id: "ch-evo", name: "海外", apiFormat: "evolink", evolinkCostSettlementEnabled: true, models: ["img-channel-flag", "txt-evo"] }),
+            createModelChannel({ id: "ch-normal", name: "常规", apiFormat: "openai", models: ["img-normal"] }),
+        ],
+        modelCosts: [
+            { model: "ch-evo-flag::img-single", taskType: "image" as const, credits: "2", unit: "generation" as const, actualCostSettlement: true },
+            {
+                model: "ch-evo-flag::img-tiered",
+                taskType: "image" as const,
+                credits: "2",
+                unit: "generation" as const,
+                resolutionPrices: { "1K": "2", "2K": "5", "4K": "10" },
+                actualCostSettlement: true,
+            },
+            {
+                model: "ch-evo-flag::img-zero",
+                taskType: "image" as const,
+                credits: "0",
+                unit: "generation" as const,
+                actualCostSettlement: true,
+            },
+            {
+                model: "ch-evo-flag::img-token",
+                taskType: "image" as const,
+                credits: "1",
+                unit: "token" as const,
+                imageBillingConfiguration: {
+                    resolutionPrices: {},
+                    billingUnit: "token" as const,
+                    inputCreditsPerMillion: "1",
+                    outputCreditsPerMillion: "2",
+                },
+                actualCostSettlement: true,
+            },
+            {
+                model: "ch-evo-flag::vid-sec",
+                taskType: "video" as const,
+                credits: "10",
+                unit: "second" as const,
+                actualCostSettlement: true,
+            },
+            {
+                model: "ch-evo-flag::vid-token-zero",
+                taskType: "video" as const,
+                credits: "0",
+                unit: "token" as const,
+                actualCostSettlement: true,
+            },
+            {
+                model: "ch-evo::img-explicit-false",
+                taskType: "image" as const,
+                credits: "2",
+                unit: "generation" as const,
+                actualCostSettlement: false,
+            },
+            { model: "ch-evo::img-no-price", taskType: "image" as const, credits: "", unit: "generation" as const },
+            { model: "ch-evo::img-channel-flag", taskType: "image" as const, credits: "3", unit: "generation" as const },
+            { model: "ch-evo::txt-evo", taskType: "text" as const, credits: "0", unit: "token" as const },
+            { model: "ch-normal::img-normal", taskType: "image" as const, credits: "2", unit: "generation" as const },
+        ],
+        videoModelBillingConfigurations: [
+            {
+                model: "ch-evo-flag::vid-sec",
+                capabilities: ["text-to-video"],
+                videoBillingConfiguration: {
+                    billingUnit: "second" as const,
+                    minimumDurationSeconds: 5,
+                    modePrices: {
+                        "text-to-video": { "720p": "8", "1080p": "12" },
+                    },
+                },
+            },
+        ],
+    };
+
+    // 兼容模型级与渠道级两种开关来源，且显式 false 不回退渠道开关、文本模型不受影响
+    assert.equal(isModelActualCostSettlement(config, "ch-evo-flag::img-single", "image"), true);
+    assert.equal(isModelActualCostSettlement(config, "ch-evo::img-channel-flag", "image"), true);
+    assert.equal(isModelActualCostSettlement(config, "ch-evo::img-explicit-false", "image"), false);
+    assert.equal(isModelActualCostSettlement(config, "ch-evo::txt-evo", "text"), false);
+    assert.equal(isModelActualCostSettlement(config, "ch-normal::img-normal", "image"), false);
+
+    const vidTokenZero = resolveModelOptionPrice(config, "ch-evo-flag::vid-token-zero", "video");
+    assert.equal(vidTokenZero?.label, "按实结算");
+    assert.equal(vidTokenZero?.isFree, false);
+    assert.equal(vidTokenZero?.actualCostSettlement, true);
+    assert.doesNotMatch(vidTokenZero?.label || "", /免费/);
+
+    const noPrice = resolveModelOptionPrice(config, "ch-evo::img-no-price", "image");
+    assert.equal(noPrice?.label, "按实结算");
+    assert.equal(noPrice?.isFree, false);
+    assert.equal(noPrice?.actualCostSettlement, true);
+
+    const single = resolveModelOptionPrice(config, "ch-evo-flag::img-single", "image");
+    assert.equal(single?.label, "预扣 2/次");
+    assert.equal(single?.actualCostSettlement, true);
+    assert.equal(single?.isFree, false);
+    assert.match(single?.title || "", /提交时预扣 2 积分\/次，任务完成后按实际费用多退少补/);
+
+    const tiered = resolveModelOptionPrice(config, "ch-evo-flag::img-tiered", "image");
+    assert.equal(tiered?.label, "预扣 2~10/次");
+    assert.equal(tiered?.actualCostSettlement, true);
+    assert.match(tiered?.title || "", /1K: 2.*2K: 5.*4K: 10/);
+    assert.match(tiered?.title || "", /多退少补/);
+
+    const zero = resolveModelOptionPrice(config, "ch-evo-flag::img-zero", "image");
+    assert.equal(zero?.label, "预扣 0/次");
+    assert.equal(zero?.isFree, false);
+    assert.equal(zero?.actualCostSettlement, true);
+    assert.doesNotMatch(zero?.label || "", /免费/);
+
+    const token = resolveModelOptionPrice(config, "ch-evo-flag::img-token", "image");
+    assert.equal(token?.label, "入1/出2 · 1M");
+    assert.equal(token?.isFree, false);
+    assert.equal(token?.actualCostSettlement, true);
+    assert.match(token?.title || "", /若未返回实扣费用则按 Token 结算/);
+
+    const video = resolveModelOptionPrice(config, "ch-evo-flag::vid-sec", "video");
+    assert.equal(video?.label, "预扣 8~12/秒");
+    assert.equal(video?.actualCostSettlement, true);
+    assert.match(video?.title || "", /提交时预扣 8~12 积分\/秒/);
+
+    // 文本与普通模型维持原有展示
+    const textBadge = resolveModelOptionPrice(config, "ch-evo::txt-evo", "text");
+    assert.equal(textBadge?.label, "免费");
+    assert.equal(textBadge?.actualCostSettlement, undefined);
+
+    const normal = resolveModelOptionPrice(config, "ch-normal::img-normal", "image");
+    assert.equal(normal?.label, "2/次");
+    assert.equal(normal?.actualCostSettlement, undefined);
 });

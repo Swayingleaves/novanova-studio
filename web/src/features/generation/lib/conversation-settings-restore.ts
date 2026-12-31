@@ -1,4 +1,5 @@
 import { modelOptionName, type AiConfig, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
+import type { MidjourneyImageParams } from "./evolink-midjourney";
 import { DEFAULT_IMAGE_LAST_USED_SETTINGS, DEFAULT_VIDEO_LAST_USED_SETTINGS } from "./last-used-generation-settings";
 import { resolveSupportedImageResolution } from "./image-billing";
 import { reconcileVideoSettingsForModel } from "./video-billing";
@@ -19,6 +20,7 @@ export type RestoredImageConversationSettings = {
     imageResolution: string;
     size: string;
     count: string;
+    midjourney?: MidjourneyImageParams;
 };
 
 /** 视频会话恢复/重置后的完整参数快照。 */
@@ -42,6 +44,7 @@ type ImageHistoryRound = {
         resolution?: string;
         size?: string;
         count?: string | number;
+        midjourney?: MidjourneyImageParams;
     };
 };
 
@@ -118,6 +121,9 @@ export function resolveImageConversationSettings(
 
     const restoredModel = matchAvailableModel(roundConfig.imageModel || roundConfig.model, config.imageModels);
     const imageModel = restoredModel || defaults.imageModel;
+    const midjourney = roundConfig.midjourney && typeof roundConfig.midjourney === "object"
+        ? { ...roundConfig.midjourney }
+        : undefined;
     return {
         imageModel,
         quality: roundConfig.quality?.trim() || defaults.quality,
@@ -128,6 +134,7 @@ export function resolveImageConversationSettings(
         ),
         size: roundConfig.size?.trim() || defaults.size,
         count: roundConfig.count !== undefined && String(roundConfig.count).trim() ? String(roundConfig.count).trim() : defaults.count,
+        ...(midjourney ? { midjourney } : {}),
     };
 }
 
@@ -210,7 +217,16 @@ function reconcileRestoredVideoSettings(config: AiConfig, settings: RestoredVide
 
 function hasAnyImageConfig(config: ImageHistoryRound["config"]): boolean {
     if (!config) return false;
-    return Boolean(config.imageModel || config.model || config.quality || config.imageResolution || config.resolution || config.size || config.count);
+    return Boolean(
+        config.imageModel
+        || config.model
+        || config.quality
+        || config.imageResolution
+        || config.resolution
+        || config.size
+        || config.count
+        || (config.midjourney && typeof config.midjourney === "object" && Object.keys(config.midjourney).length > 0),
+    );
 }
 
 function isVideoGenerationRound(round: VideoHistoryRound): boolean {
