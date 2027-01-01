@@ -2753,6 +2753,7 @@ html[data-theme="forest"] .canvas-floating-toolbar {
 
 /* L3 浮层：高不透明磨砂防止与底层文字串字。 */
 html[data-theme="forest"] .ant-dropdown .ant-dropdown-menu,
+html[data-theme="forest"] .ant-dropdown-menu-submenu .ant-dropdown-menu,
 html[data-theme="forest"] .ant-popover .ant-popover-container,
 html[data-theme="forest"] .ant-select-dropdown {
     background: rgba(255, 255, 255, 0.94);
@@ -3001,6 +3002,7 @@ html[data-theme="aurora"] .canvas-floating-toolbar {
 
 /* L3 浮层（antd@6.5.0 实际类名）：高不透明暗色磨砂防止透字。 */
 html[data-theme="aurora"] .ant-dropdown .ant-dropdown-menu,
+html[data-theme="aurora"] .ant-dropdown-menu-submenu .ant-dropdown-menu,
 html[data-theme="aurora"] .ant-popover .ant-popover-container,
 html[data-theme="aurora"] .ant-select-dropdown {
     background: rgba(14, 19, 16, 0.94);
