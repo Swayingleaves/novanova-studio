@@ -2306,10 +2306,10 @@ const PROMPT_REF_CHIP_STYLES = `
 .prompt-ref-chip[data-ref-kind="image"]{background:rgba(37,99,235,.09);color:#1d4ed8;border-color:rgba(37,99,235,.16)}
 .prompt-ref-chip[data-ref-kind="video"]{background:rgba(124,58,237,.09);color:#6d28d9;border-color:rgba(124,58,237,.16)}
 .prompt-ref-chip[data-ref-kind="audio"]{background:rgba(5,150,105,.09);color:#047857;border-color:rgba(5,150,105,.16)}
-:is(html[data-theme="dark"],html[data-theme="purple"]) .prompt-ref-chip{background:rgba(148,163,184,.16);color:#cbd5e1;border-color:rgba(203,213,225,.20)}
-:is(html[data-theme="dark"],html[data-theme="purple"]) .prompt-ref-chip[data-ref-kind="image"]{background:rgba(96,165,250,.14);color:#93c5fd;border-color:rgba(147,197,253,.20)}
-:is(html[data-theme="dark"],html[data-theme="purple"]) .prompt-ref-chip[data-ref-kind="video"]{background:rgba(167,139,250,.15);color:#c4b5fd;border-color:rgba(196,181,253,.20)}
-:is(html[data-theme="dark"],html[data-theme="purple"]) .prompt-ref-chip[data-ref-kind="audio"]{background:rgba(52,211,153,.14);color:#6ee7b7;border-color:rgba(110,231,183,.20)}
+:is(html[data-theme="dark"],html[data-theme="purple"],html[data-theme="aurora"]) .prompt-ref-chip{background:rgba(148,163,184,.16);color:#cbd5e1;border-color:rgba(203,213,225,.20)}
+:is(html[data-theme="dark"],html[data-theme="purple"],html[data-theme="aurora"]) .prompt-ref-chip[data-ref-kind="image"]{background:rgba(96,165,250,.14);color:#93c5fd;border-color:rgba(147,197,253,.20)}
+:is(html[data-theme="dark"],html[data-theme="purple"],html[data-theme="aurora"]) .prompt-ref-chip[data-ref-kind="video"]{background:rgba(167,139,250,.15);color:#c4b5fd;border-color:rgba(196,181,253,.20)}
+:is(html[data-theme="dark"],html[data-theme="purple"],html[data-theme="aurora"]) .prompt-ref-chip[data-ref-kind="audio"]{background:rgba(52,211,153,.14);color:#6ee7b7;border-color:rgba(110,231,183,.20)}
 .prompt-ref-chip[data-ref-highlighted="true"]{box-shadow:0 0 0 1.5px currentColor;filter:brightness(1.08)}
 .prompt-ref-chip .ref-chip-close{display:inline-flex;align-items:center;justify-content:center;width:0;height:15px;margin-left:0;border-radius:50%;font-size:12px;line-height:1;opacity:0;overflow:hidden;pointer-events:none;cursor:pointer;flex-shrink:0;transition:width .14s ease,opacity .14s ease,margin-left .14s ease,background-color .14s ease}
 .prompt-ref-chip:hover .ref-chip-close{width:15px;margin-left:2px;opacity:.82;pointer-events:auto}

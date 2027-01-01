@@ -8,6 +8,7 @@ import Link from "@/shared/lib/team-navigation";
 import { BookOpen, Layers3, Menu } from "lucide-react";
 
 import { AppSidebar } from "@/features/app-shell/components/app-sidebar";
+import { AuroraBackdrop } from "@/features/theme/components/aurora-backdrop";
 import { ForestBackdrop } from "@/features/theme/components/forest-backdrop";
 import { CommunityMenu } from "@/features/community/components/community-menu";
 import { ExternalLinkEntry } from "@/features/external-link/components/external-link-entry";
@@ -67,6 +68,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     return (
         <div className="studio-shell-bg relative isolate flex h-dvh flex-col overflow-hidden">
             {!hideSidebar && <ForestBackdrop />}
+            {!hideSidebar && <AuroraBackdrop />}
             <TopNotificationBanner />
             <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
                 {/* Sidebar */}

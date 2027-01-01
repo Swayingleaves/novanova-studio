@@ -164,6 +164,40 @@ export const canvasThemes = {
             grid: "#66766b",
         },
     },
+    aurora: {
+        canvas: {
+            background: "#050706",
+            backgroundGradient: "#050706",
+            dot: "rgba(52, 211, 153, 0.28)",
+            selectionStroke: "#c7f36b",
+            selectionFill: "rgba(199, 243, 107, 0.12)",
+        },
+        node: {
+            label: "#c9d3c6",
+            fill: "#0c110e",
+            panel: "#0c110e",
+            stroke: "#26332c",
+            activeStroke: "#c7f36b",
+            placeholder: "#849282",
+            text: "#f3f6f0",
+            muted: "#c9d3c6",
+            faint: "#849282",
+        },
+        toolbar: {
+            panel: "rgba(14, 19, 16, 0.72)",
+            border: "rgba(220, 255, 225, 0.10)",
+            item: "#c9d3c6",
+            itemHover: "rgba(199, 243, 107, 0.10)",
+            activeBg: "rgba(199, 243, 107, 0.16)",
+            activeText: "#f3f6f0",
+            activeGradient: "#c7f36b",
+            activeGradientText: "#11170a",
+        },
+        directorDesk: {
+            background: "#141d19",
+            grid: "#537568",
+        },
+    },
     purple: {
         canvas: {
             background: "#050505",

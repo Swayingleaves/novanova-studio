@@ -7,6 +7,7 @@ import { useEffect } from "react";
 import { usePathname, useRouter } from "@/shared/lib/team-navigation";
 
 import { AppShell } from "@/features/app-shell/components/app-shell";
+import { AuroraBackdrop } from "@/features/theme/components/aurora-backdrop";
 import { ForestBackdrop } from "@/features/theme/components/forest-backdrop";
 import { BrandLoader } from "@/shared/components/brand-loader";
 import { safeAuthRedirect } from "@/features/auth/lib/oauth2-login";
@@ -85,6 +86,7 @@ function UserLoadingFallback() {
     return (
         <div className="studio-shell-bg relative isolate flex h-dvh items-center justify-center">
             <ForestBackdrop />
+            <AuroraBackdrop />
             <div className="relative z-10">
                 <BrandLoader size="lg" ariaLabel={translate("layout.loading")} />
             </div>

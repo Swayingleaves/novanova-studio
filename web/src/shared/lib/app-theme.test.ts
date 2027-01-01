@@ -70,3 +70,20 @@ test("getAntThemeConfig 浅色-森系主题使用浅色算法与高可读磨砂�
     assert.equal(config.components?.Segmented?.itemSelectedColor, "#ffffff");
     assert.equal(config.token?.colorBgSpotlight, undefined);
 });
+
+test("getAntThemeConfig 暗色-极光主题使用暗色算法、反色 Tooltip 底与磨砂表面", () => {
+    const config = getAntThemeConfig("aurora");
+
+    assert.equal(config.algorithm, antdTheme.darkAlgorithm);
+    assert.equal(config.token?.colorBgLayout, "#050706");
+    assert.equal(config.token?.colorBgContainer, "rgba(14,19,16,0.78)");
+    assert.equal(config.token?.colorBgElevated, "rgba(14,19,16,0.94)");
+    assert.equal(config.token?.colorText, "#f3f6f0");
+    assert.equal(config.token?.colorTextSecondary, "#c9d3c6");
+    assert.equal(config.token?.colorTextTertiary, "#95a393");
+    assert.equal(config.components?.Modal?.contentBg, "rgba(13,18,15,0.95)");
+    assert.equal(config.components?.Table?.rowHoverBg, "rgba(199,243,107,0.06)");
+    assert.equal(config.components?.Segmented?.itemSelectedBg, "#c7f36b");
+    assert.equal(config.components?.Segmented?.itemSelectedColor, "#11170a");
+    assert.equal(config.token?.colorBgSpotlight, "#dfe4d8");
+});

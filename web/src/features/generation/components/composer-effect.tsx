@@ -178,7 +178,7 @@ type Palette = {
 
 function isDarkTheme(): boolean {
     const theme = document.documentElement.dataset.theme;
-    return theme === "dark" || theme === "purple";
+    return theme === "dark" || theme === "aurora" || theme === "purple";
 }
 
 function readPalette(effectTheme: ComposerEffectTheme): Palette {

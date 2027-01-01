@@ -362,6 +362,95 @@ html[data-theme="forest"] {
     --auth-ray-blend: normal;
 }
 
+/* 暗色-极光（aurora）必须位于 light/dark 之后，保证 generate-pwa.mjs 仍提取第 1/2 个 --studio-bg 与 --studio-action 作为 light/dark。 */
+html[data-theme="aurora"] {
+    --background: #050706;
+    --foreground: #f3f6f0;
+    --border: rgba(220, 255, 225, 0.11);
+    --ring: #c7f36b;
+    --card: rgba(14, 19, 16, 0.45);
+    --card-foreground: #f3f6f0;
+    --popover: rgba(14, 19, 16, 0.94);
+    --popover-foreground: #f3f6f0;
+    --primary: #c7f36b;
+    --primary-foreground: #11170a;
+    --secondary: rgba(20, 27, 23, 0.74);
+    --secondary-foreground: #e6eee4;
+    --muted: rgba(20, 27, 23, 0.70);
+    --muted-foreground: #95a393;
+    --accent: rgba(199, 243, 107, 0.14);
+    --accent-foreground: #d6ff82;
+    --destructive: #ff7c7c;
+    --input: rgba(220, 255, 225, 0.18);
+    --sidebar: rgba(14, 19, 16, 0.45);
+    --sidebar-foreground: #e6eee4;
+    --sidebar-primary: #c7f36b;
+    --sidebar-primary-foreground: #11170a;
+    --sidebar-accent: rgba(199, 243, 107, 0.16);
+    --sidebar-accent-foreground: #f3f6f0;
+    --sidebar-border: rgba(220, 255, 225, 0.09);
+    --sidebar-ring: #c7f36b;
+    --studio-bg: #050706;
+    --studio-bg-soft: #0c110e;
+    --studio-bg-depth: #121814;
+    --studio-shell-gradient: #050706;
+    --studio-page: #050706;
+    --aurora-mist-intensity: 1;
+    --studio-glass-blur: 32px;
+    --studio-glass-sat: 1.32;
+    --studio-rail: rgba(14, 19, 16, 0.45);
+    --studio-glass: rgba(14, 19, 16, 0.45);
+    --studio-panel: rgba(14, 19, 16, 0.45);
+    --studio-composer-surface: rgba(14, 19, 16, 0.45);
+    --studio-composer-border: rgba(220, 255, 225, 0.12);
+    --studio-banner-bg: rgba(14, 19, 16, 0.38);
+    --studio-glass-auth: rgba(14, 19, 16, 0.50);
+    --studio-glass-strong: rgba(16, 22, 18, 0.58);
+    --studio-surface: rgba(14, 19, 16, 0.76);
+    --studio-surface-soft: rgba(16, 22, 18, 0.68);
+    --studio-surface-raised: rgba(20, 27, 23, 0.74);
+    --studio-surface-hover: rgba(28, 38, 32, 0.78);
+    --studio-panel-solid: rgba(14, 19, 16, 0.94);
+    --studio-ink: #f3f6f0;
+    --studio-text: #c9d3c6;
+    --studio-muted: #95a393;
+    --studio-faint: #849282;
+    --studio-line: rgba(220, 255, 225, 0.10);
+    --studio-line-strong: rgba(220, 255, 225, 0.18);
+    --studio-action: #c7f36b;
+    --studio-action-hover: #d6ff82;
+    --studio-action-foreground: #11170a;
+    --studio-action-emphasis: #76963c;
+    --studio-primary: var(--studio-action);
+    --studio-primary-hover: var(--studio-action-hover);
+    --studio-primary-active: #afda54;
+    --studio-primary-soft: rgba(199, 243, 107, 0.16);
+    --studio-primary-line: rgba(199, 243, 107, 0.36);
+    --studio-accent: #db4f97;
+    --studio-accent-soft: color-mix(in srgb, var(--studio-accent) 18%, transparent);
+    --studio-accent-line: color-mix(in srgb, var(--studio-accent) 34%, transparent);
+    --studio-new: #60a5fa;
+    --studio-brand-start: #8db2ff;
+    --studio-brand-middle: #aa92ff;
+    --studio-brand-end: #ff95d1;
+    --studio-brand-glow: rgba(141, 178, 255, 0.28);
+    --studio-brand-shine: rgba(255, 255, 255, 0.96);
+    --studio-brand-shine-soft: rgba(255, 255, 255, 0.22);
+    --studio-success: #5ed69b;
+    --studio-warning: #f3c969;
+    --studio-danger: #ff7c7c;
+    --studio-info: #75b7f5;
+    --studio-media: #121814;
+    --studio-shadow: 0 14px 36px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(220, 255, 225, 0.08);
+    --studio-composer-submit: #9ba398;
+    --studio-composer-submit-foreground: #141914;
+    --studio-sidebar-active: rgba(199, 243, 107, 0.18);
+    --studio-scrollbar: rgba(148, 175, 158, 0.42);
+    --studio-scrollbar-track: rgba(148, 175, 158, 0.10);
+    --auth-ray-opacity: 1;
+    --auth-ray-blend: screen;
+}
+
 @layer base {
     * {
         @apply border-border outline-ring/50;
@@ -395,17 +484,17 @@ html[data-theme="forest"] {
         color: var(--studio-text);
     }
 
-    :is(html[data-theme="dark"], html[data-theme="purple"]) .model-picker-icon-monochrome {
+    :is(html[data-theme="dark"], html[data-theme="purple"], html[data-theme="aurora"]) .model-picker-icon-monochrome {
         background: color-mix(in srgb, var(--background) 78%, transparent);
         box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent);
     }
 
-    :is(html[data-theme="dark"], html[data-theme="purple"]) .model-picker-icon-monochrome img {
+    :is(html[data-theme="dark"], html[data-theme="purple"], html[data-theme="aurora"]) .model-picker-icon-monochrome img {
         filter: invert(1);
     }
 
     /* Qwen 图标是深蓝色，暗色主题下保留原色，改用浅底保证对比度，不做漂白。 */
-    :is(html[data-theme="dark"], html[data-theme="purple"]) .model-picker-icon-qwen {
+    :is(html[data-theme="dark"], html[data-theme="purple"], html[data-theme="aurora"]) .model-picker-icon-qwen {
         background: #ffffff;
         box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent);
     }
@@ -2109,8 +2198,8 @@ html[data-theme="forest"] {
     color: var(--studio-faint) !important;
 }
 
-html[data-theme="dark"] .creation-composer-submit.ant-btn:disabled:not(.ant-btn-loading),
-html[data-theme="dark"] .creation-composer-submit-trigger:disabled {
+:is(html[data-theme="dark"], html[data-theme="aurora"]) .creation-composer-submit.ant-btn:disabled:not(.ant-btn-loading),
+:is(html[data-theme="dark"], html[data-theme="aurora"]) .creation-composer-submit-trigger:disabled {
     background: var(--studio-composer-submit) !important;
     color: var(--studio-composer-submit-foreground) !important;
     opacity: 1 !important;
@@ -2742,4 +2831,254 @@ html[data-theme="forest"] .auth-showcase-card {
     box-shadow: 0 4px 16px rgba(23, 26, 23, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.82);
     backdrop-filter: blur(18px) saturate(1.2);
     -webkit-backdrop-filter: blur(18px) saturate(1.2);
+}
+
+/* 暗色-极光（aurora）苔原极光背景层与 L1/L1.5/L2/L3 磨砂材质覆写。 */
+.aurora-backdrop {
+    display: none;
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    overflow: hidden;
+    pointer-events: none;
+    background: #050706;
+    contain: strict;
+}
+
+html[data-theme="aurora"] .aurora-backdrop {
+    display: block;
+}
+
+.aurora-mist-wash {
+    position: absolute;
+    inset: 0;
+    background:
+        radial-gradient(56% 46% at 14% 8%, rgba(52, 211, 153, 0.24) 0%, transparent 72%),
+        radial-gradient(48% 42% at 86% 6%, rgba(56, 189, 248, 0.22) 0%, transparent 70%),
+        radial-gradient(50% 38% at 50% 16%, rgba(163, 230, 53, 0.14) 0%, transparent 74%);
+    opacity: var(--aurora-mist-intensity, 1);
+    mix-blend-mode: screen;
+}
+
+.aurora-ray {
+    position: absolute;
+    top: -28%;
+    height: 150%;
+    filter: blur(36px);
+    transform-origin: 50% 0;
+    will-change: transform;
+    mix-blend-mode: screen;
+    opacity: calc(var(--aurora-ray-o) * var(--aurora-mist-intensity, 1));
+    background: linear-gradient(180deg, var(--aurora-ray-color) 0%, transparent 76%);
+    animation: aurora-ray-sway var(--aurora-ray-dur) ease-in-out infinite alternate;
+    animation-delay: var(--aurora-ray-delay);
+}
+
+.aurora-ray-1 {
+    left: 6%;
+    width: 18%;
+    --aurora-ray-angle: 18deg;
+    --aurora-ray-o: 0.26;
+    --aurora-ray-dur: 21s;
+    --aurora-ray-delay: 0s;
+    --aurora-ray-color: #34d399;
+}
+
+.aurora-ray-2 {
+    left: 41%;
+    width: 21%;
+    --aurora-ray-angle: 13deg;
+    --aurora-ray-o: 0.18;
+    --aurora-ray-dur: 25s;
+    --aurora-ray-delay: -5s;
+    --aurora-ray-color: #a3e635;
+}
+
+.aurora-ray-3 {
+    left: 73%;
+    width: 18%;
+    --aurora-ray-angle: 20deg;
+    --aurora-ray-o: 0.24;
+    --aurora-ray-dur: 19s;
+    --aurora-ray-delay: -9s;
+    --aurora-ray-color: #38bdf8;
+}
+
+.aurora-fade-bottom {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(5, 7, 6, 0) 0%, rgba(5, 7, 6, 0.56) 58%, #050706 94%);
+}
+
+@keyframes aurora-ray-sway {
+    0% {
+        transform: rotate(calc(var(--aurora-ray-angle) - 3deg)) translate3d(-2%, 0, 0) scaleY(1);
+    }
+
+    100% {
+        transform: rotate(calc(var(--aurora-ray-angle) + 3deg)) translate3d(2%, 0, 0) scaleY(1.06);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .aurora-ray {
+        animation: none;
+        transform: rotate(var(--aurora-ray-angle));
+    }
+}
+
+@media (max-width: 640px) {
+    html[data-theme="aurora"] {
+        --studio-glass-blur: 20px;
+    }
+
+    .aurora-ray-2 {
+        display: none;
+    }
+
+    .aurora-ray {
+        filter: blur(24px);
+    }
+}
+
+html[data-theme="aurora"] .studio-shell-bg {
+    isolation: isolate;
+}
+
+html[data-theme="aurora"] .studio-sidebar-rail {
+    background: var(--studio-rail);
+    border-right: 1px solid rgba(220, 255, 225, 0.09);
+    box-shadow: 1px 0 0 rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(var(--studio-glass-blur, 32px)) saturate(var(--studio-glass-sat, 1.32));
+    -webkit-backdrop-filter: blur(var(--studio-glass-blur, 32px)) saturate(var(--studio-glass-sat, 1.32));
+}
+
+html[data-theme="aurora"] .studio-glass,
+html[data-theme="aurora"] .studio-toolbar,
+html[data-theme="aurora"] .studio-panel,
+html[data-theme="aurora"] .studio-forest-pill {
+    background: var(--studio-glass);
+    border: 1px solid rgba(220, 255, 225, 0.11);
+    box-shadow: var(--studio-shadow);
+    backdrop-filter: blur(var(--studio-glass-blur, 32px)) saturate(var(--studio-glass-sat, 1.32));
+    -webkit-backdrop-filter: blur(var(--studio-glass-blur, 32px)) saturate(var(--studio-glass-sat, 1.32));
+}
+
+html[data-theme="aurora"] .creation-composer-tray {
+    background: var(--studio-composer-surface);
+    border-color: var(--studio-composer-border);
+    box-shadow: var(--studio-shadow);
+    backdrop-filter: blur(var(--studio-glass-blur, 32px)) saturate(var(--studio-glass-sat, 1.32));
+    -webkit-backdrop-filter: blur(var(--studio-glass-blur, 32px)) saturate(var(--studio-glass-sat, 1.32));
+}
+
+html[data-theme="aurora"] .creation-composer-tray:focus-within {
+    border-color: var(--studio-action);
+    box-shadow: var(--studio-shadow), 0 0 0 3px var(--studio-primary-soft);
+}
+
+html[data-theme="aurora"] .studio-top-banner {
+    background: var(--studio-banner-bg);
+    border-bottom-color: rgba(220, 255, 225, 0.09);
+    backdrop-filter: blur(18px) saturate(1.22);
+    -webkit-backdrop-filter: blur(18px) saturate(1.22);
+}
+
+html[data-theme="aurora"] .studio-panel-solid {
+    background: rgba(14, 19, 16, 0.60);
+    border-color: rgba(220, 255, 225, 0.11);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(220, 255, 225, 0.07);
+    backdrop-filter: blur(20px) saturate(1.25);
+    -webkit-backdrop-filter: blur(20px) saturate(1.25);
+}
+
+html[data-theme="aurora"] .canvas-floating-toolbar {
+    border: 1px solid rgba(220, 255, 225, 0.11);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(220, 255, 225, 0.09);
+    backdrop-filter: blur(22px) saturate(1.25);
+    -webkit-backdrop-filter: blur(22px) saturate(1.25);
+}
+
+/* L3 浮层（antd@6.5.0 实际类名）：高不透明暗色磨砂防止透字。 */
+html[data-theme="aurora"] .ant-dropdown .ant-dropdown-menu,
+html[data-theme="aurora"] .ant-popover .ant-popover-container,
+html[data-theme="aurora"] .ant-select-dropdown {
+    background: rgba(14, 19, 16, 0.94);
+    border: 1px solid rgba(220, 255, 225, 0.11);
+    backdrop-filter: blur(22px) saturate(1.25);
+    -webkit-backdrop-filter: blur(22px) saturate(1.25);
+}
+
+html[data-theme="aurora"] .ant-modal .ant-modal-container,
+html[data-theme="aurora"] .ant-drawer .ant-drawer-section {
+    background: rgba(13, 18, 15, 0.95);
+    backdrop-filter: blur(22px) saturate(1.2);
+    -webkit-backdrop-filter: blur(22px) saturate(1.2);
+}
+
+/* 登录页 /auth：极光三色光柱（翡翠 / 青柠 / 深海幽蓝）与暗夜磨砂卡片。 */
+html[data-theme="aurora"] .auth-backdrop::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+        radial-gradient(56% 46% at 14% 8%, rgba(52, 211, 153, 0.24) 0%, transparent 72%),
+        radial-gradient(48% 42% at 86% 6%, rgba(56, 189, 248, 0.22) 0%, transparent 70%),
+        radial-gradient(50% 38% at 50% 16%, rgba(163, 230, 53, 0.14) 0%, transparent 74%);
+    opacity: var(--aurora-mist-intensity, 1);
+    mix-blend-mode: screen;
+}
+
+html[data-theme="aurora"] .auth-backdrop::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(5, 7, 6, 0) 0%, rgba(5, 7, 6, 0.56) 58%, #050706 94%);
+}
+
+html[data-theme="aurora"] .auth-ray {
+    filter: blur(36px);
+    mix-blend-mode: screen;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--ray-color) 36%, transparent), transparent 76%);
+}
+
+html[data-theme="aurora"] .auth-ray-1 {
+    --ray-color: #34d399;
+}
+
+html[data-theme="aurora"] .auth-ray-2,
+html[data-theme="aurora"] .auth-ray-4 {
+    display: none;
+}
+
+html[data-theme="aurora"] .auth-ray-3 {
+    --ray-color: #a3e635;
+}
+
+html[data-theme="aurora"] .auth-ray-5 {
+    --ray-color: #38bdf8;
+}
+
+html[data-theme="aurora"] .auth-card {
+    background: var(--studio-glass-auth);
+    border-color: rgba(220, 255, 225, 0.12);
+    box-shadow: var(--studio-shadow);
+    backdrop-filter: blur(var(--studio-glass-blur, 32px)) saturate(var(--studio-glass-sat, 1.32));
+    -webkit-backdrop-filter: blur(var(--studio-glass-blur, 32px)) saturate(var(--studio-glass-sat, 1.32));
+}
+
+html[data-theme="aurora"] .auth-showcase {
+    background:
+        radial-gradient(110% 90% at 10% 0%, rgba(52, 211, 153, 0.18) 0%, transparent 66%),
+        radial-gradient(90% 80% at 96% 100%, rgba(56, 189, 248, 0.16) 0%, transparent 64%),
+        rgba(10, 14, 12, 0.88);
+    border-right-color: rgba(220, 255, 225, 0.10);
+}
+
+html[data-theme="aurora"] .auth-showcase-card {
+    background: rgba(14, 19, 16, 0.62);
+    border-color: rgba(220, 255, 225, 0.11);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(220, 255, 225, 0.08);
+    backdrop-filter: blur(20px) saturate(1.25);
+    -webkit-backdrop-filter: blur(20px) saturate(1.25);
 }

@@ -28,7 +28,7 @@ Novanova Studio 是面向视觉创作者的 AI Agent 创作工作台。整体设
 1. **内容优先**：真实作品、生成结果和画布节点是主视觉，装饰不能与内容竞争。
 2. **一个操作强调色**：黄绿色只用于主要操作、当前选中、焦点和 Agent 就绪状态。
 3. **品牌色与操作色分工**：紫粉属于 Logo 和品牌时刻，不能作为通用按钮、选中态或背景光晕。
-4. **层级依靠明度和留白**：优先使用背景层级、细分隔线和间距，少用阴影；`light` / `dark` / `purple` 主题保持实体表面，仅显式选择的「浅色-森系（`forest`）」主题启用受控晨雾柔光背景与分级磨砂玻璃（见第 4.5 节）。
+4. **层级依靠明度和留白**：优先使用背景层级、细分隔线和间距，少用阴影；`light` / `dark` / `purple` 主题保持实体表面，仅显式选择的「浅色-森系（`forest`）」与「暗色-极光（`aurora`）」主题启用受控柔光背景与分级磨砂玻璃（见第 4.5 节）。
 5. **工具界面保持熟悉**：保留 Ant Design、标准表单、表格、抽屉和弹窗的可预期行为，不为造型重新发明交互。
 6. **双主题等价**：深色与浅色主题必须同时可用，不允许浅色只是颜色反转或出现残留深色区域。
 7. **完整状态**：所有组件必须覆盖默认、悬停、焦点、按下、禁用、加载、错误和空状态。
@@ -58,7 +58,7 @@ Novanova Studio 是面向视觉创作者的 AI Agent 创作工作台。整体设
 
 ### 3.1 单一主题源
 
-重构后只有一个主题状态源：`useThemeStore`。主题偏好支持 `system | light | forest | dark | purple`（`system` 仅在 `light` 与 `dark` 间解析），由 `AppProviders` 同步到根节点 `data-theme`。
+重构后只有一个主题状态源：`useThemeStore`。主题偏好支持 `system | light | forest | dark | aurora | purple`（`system` 仅在 `light` 与 `dark` 间解析），由 `AppProviders` 同步到根节点 `data-theme`。
 
 颜色定义采用三层 Token：
 
@@ -200,9 +200,9 @@ CSS / Tailwind / Ant Design / Canvas
 - 状态色按业务需要出现，不用于装饰。
 - 禁止紫蓝渐变背景、渐变按钮、渐变文字和发光球体。
 
-### 4.5 浅色-森系主题（`forest`）晨雾与材质层级
+### 4.5 磨砂柔光主题（`forest` / `aurora`）背景与材质层级
 
-「浅色-森系（`forest`）」是独立的浅色系主题，沿用 `--studio-action`（`#526f1e`）与 `--studio-bg`（`#f4f5f2`），并叠加由 CSS 门控激活的低对比晨雾柔光背景（`ForestBackdrop`）：
+「浅色-森系（`forest`）」为浅色系主题，沿用 `--studio-action`（`#526f1e`）与 `--studio-bg`（`#f4f5f2`），并叠加由 CSS 门控激活的低对比晨雾柔光背景（`ForestBackdrop`）：
 
 - **背景光层**：鼠尾草绿（`#86b97a`）、暖麦（`#e7dcc6`）、雾蓝（`#8bb8d8`）三组径向雾晕与斜向柔光束（`forest-ray-1/2/3`），底部平滑消隐至 `#f4f5f2`；画布详情页（`hideSidebar === true`）不挂载动态光柱。
 - **L1 通透磨砂（侧栏、工具栏、首页胶囊、输入托盘、登录卡片）**：`rgba(255,255,255,0.48~0.64)` + `blur(28px) saturate(1.2)`（移动端 `<= 640px` 降为 `blur(18px)`，隐藏第 2 条光束）。
@@ -210,7 +210,15 @@ CSS / Tailwind / Ant Design / Canvas
 - **L2 高可读表面（表格、表单、长滚动区，不加 blur）**：`rgba(255,255,255,0.80~0.82)` 与浅绿灰抬升层 `rgba(236,240,233,0.76)`。
 - **L3 浮层防串字（Dropdown / Popover / Select / Modal / Drawer）**：`rgba(255,255,255,0.94~0.96)` + `blur(20px)`。
 - **WCAG AA 文字**：`--studio-ink: #171a17`、`--studio-text: #353d33`、`--studio-muted: #4f584d`、`--studio-faint: #5c665a`。
-- **顺序约束**：`globals.css` 中 `html[data-theme="forest"]` 必须置于 `purple` 之后且不重复声明 `--studio-bg` / `--studio-action`，以兼容 `web/scripts/generate-pwa.mjs`。
+
+「暗色-极光（`aurora`）」为暗色系主题，底色 `#050706`，沿用暗色青柠绿主操作色 `#c7f36b`（前景 `#11170a`），叠加 CSS 门控的苔原极光背景（`AuroraBackdrop`）：
+
+- **背景光层**：极光翡翠（`#34d399`）、深海幽蓝（`#38bdf8`）、林间青柠（`#a3e635`）三组 `screen` 混合径向雾晕与斜向极光束（`aurora-ray-1/2/3`，`--aurora-mist-intensity: 1`），底部消隐至 `#050706`；画布详情页不挂载动态光柱。
+- **L1 通透磨砂（45%）**：`rgba(14,19,16,0.45)` + `blur(32px) saturate(1.32)` + 冷绿白内高光（移动端 `<= 640px` 降为 `blur(20px)`，隐藏第 2 条光束）。
+- **L1.5 卡片磨砂（`.studio-panel-solid`）**：`rgba(14,19,16,0.60)` + `blur(20px) saturate(1.25)`；`--studio-panel-solid` 变量保持 `rgba(14,19,16,0.94)` 供实底浮层与图表 Tooltip 读取。
+- **L2 高可读表面（不加 blur）**：`rgba(14,19,16,0.76~0.78)` 与抬升层 `rgba(20,27,23,0.74)`。
+- **L3 浮层防串字（`antd@6.5.0` 类名）**：`rgba(14,19,16,0.94)` / `rgba(13,18,15,0.95)` + `blur(22px)`。
+- **顺序约束**：`globals.css` 中 `html[data-theme="forest"]` 与 `html[data-theme="aurora"]` 必须置于 `light` / `dark` 之后，避免改变 `web/scripts/generate-pwa.mjs` 按出现顺序提取的第 1/2 个 `--studio-bg` 与 `--studio-action`。
 
 ## 5. 排版系统
 
@@ -415,7 +423,7 @@ CSS / Tailwind / Ant Design / Canvas
 ### 10.3 无限画布
 
 - 画布是沉浸式工作区，隐藏全局侧栏，保留顶部栏、主工具栏、节点操作和 Agent 面板。
-- 背景改为纯色冷中性表面，可选点阵或线网格；禁止紫粉背景渐变；`forest` 主题下不挂载动态光柱，仅在底部浮动工具栏启用轻磨砂，`canvasThemes.forest` 的背景与节点面板色保持 6 位 hex。
+- 背景改为纯色冷中性表面，可选点阵或线网格；禁止紫粉背景渐变；`forest` 与 `aurora` 主题下不挂载动态光柱，仅在底部浮动工具栏启用轻磨砂，`canvasThemes.forest` 与 `canvasThemes.aurora` 的背景与节点面板色保持 6 位 hex。
 - 工具栏和状态栏使用无边框、无阴影、无胶囊背景的极简扁平风格。
 - 节点使用 `8px` 圆角和清晰边界；选中态使用黄绿色描边，不使用紫色发光。
 - 图片和视频节点尊重原始比例，加载、失败、选中、批量子节点状态必须可区分。
@@ -450,9 +458,9 @@ CSS / Tailwind / Ant Design / Canvas
 
 ## 11. 主题切换规范
 
-- 默认偏好为 `dark`，服务器端根据 Cookie 输出初始 `data-theme`；用户仍可在侧栏切换浅色、浅色-森系、紫色或跟随系统。
+- 默认偏好为 `dark`，服务器端根据 Cookie 输出初始 `data-theme`；用户仍可在侧栏切换浅色、浅色-森系、暗色、暗色-极光、紫色或跟随系统。
 - 桌面主题入口位于左侧菜单下方操作区；移动端位于导航 Drawer 底部。
-- 菜单提供：跟随系统、浅色模式、浅色-森系、暗色模式、紫色模式，并标明跟随系统时的当前解析结果（`system` 仅解析为 `light` 或 `dark`）。
+- 菜单提供：跟随系统、浅色模式、浅色-森系、暗色模式、暗色-极光、紫色模式，并标明跟随系统时的当前解析结果（`system` 仅解析为 `light` 或 `dark`）。
 - 主题切换只过渡颜色、边框和轻量阴影，持续 `150ms` 至 `220ms`。
 - 不在主题切换时播放页面级过场动画。
 - 同步浏览器 `theme-color`、Ant Design、Pro Components、XYFlow 与画布主题。
@@ -477,7 +485,7 @@ CSS / Tailwind / Ant Design / Canvas
 - 媒体卡片轻微缩放，最大 `1.03`。
 - 画布节点拖拽、连接、缩放和状态变化。
 - 上传、生成和保存状态进度。
-- 「浅色-森系（`forest`）」主题背景晨雾光束慢速摆动（`forest-ray-sway`，周期 `19s~25s`，仅 `transform`，严格遵守 `prefers-reduced-motion: reduce`）。
+- 「浅色-森系（`forest`）」与「暗色-极光（`aurora`）」主题背景柔光束慢速摆动（`forest-ray-sway` / `aurora-ray-sway`，周期 `19s~25s`，仅 `transform`，严格遵守 `prefers-reduced-motion: reduce`）。
 
 ### 12.3 禁止的动效
 

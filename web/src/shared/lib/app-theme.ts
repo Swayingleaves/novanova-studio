@@ -6,6 +6,7 @@ import { isDarkResolvedTheme, type ResolvedTheme } from "@/shared/lib/theme-pref
 const CSS_VAR_KEY_LIGHT = "novanova-studio-light";
 const CSS_VAR_KEY_FOREST = "novanova-studio-forest";
 const CSS_VAR_KEY_DARK = "novanova-studio-dark";
+const CSS_VAR_KEY_AURORA = "novanova-studio-aurora";
 const CSS_VAR_KEY_PURPLE = "novanova-studio-purple";
 
 /** Logo 品牌色 */
@@ -13,6 +14,7 @@ const BRAND = {
     light: { primary: "#526f1e", hover: "#648625", active: "#405718", foreground: "#ffffff", soft: "rgba(82,111,30,0.10)", border: "rgba(82,111,30,0.22)" },
     forest: { primary: "#526f1e", hover: "#648625", active: "#405718", foreground: "#ffffff", soft: "rgba(82,111,30,0.10)", border: "rgba(82,111,30,0.22)" },
     dark: { primary: "#c7f36b", hover: "#d6ff82", active: "#afda54", foreground: "#11170a", soft: "rgba(199,243,107,0.14)", border: "rgba(199,243,107,0.28)" },
+    aurora: { primary: "#c7f36b", hover: "#d6ff82", active: "#afda54", foreground: "#11170a", soft: "rgba(199,243,107,0.14)", border: "rgba(199,243,107,0.28)" },
     purple: { primary: "#b85cf6", hover: "#a78bfa", active: "#6d28d9", foreground: "#ffffff", soft: "rgba(184,92,246,0.16)", border: "rgba(184,92,246,0.30)" },
 };
 
@@ -122,10 +124,33 @@ const forestPalette: Palette = {
     shadow: "0 12px 32px rgba(23,26,23,0.08)",
 };
 
+/** 暗色-极光主题为暗色系磨砂主题，色值与 globals.css 的 `html[data-theme="aurora"]` 变量保持一致。 */
+const auroraPalette: Palette = {
+    bg: "rgba(14,19,16,0.78)",
+    bgElevated: "rgba(14,19,16,0.94)",
+    border: "rgba(220,255,225,0.16)",
+    borderLight: "rgba(220,255,225,0.09)",
+    text: "#f3f6f0",
+    textSecondary: "#c9d3c6",
+    textMuted: "#95a393",
+    fill: "rgba(199,243,107,0.14)",
+    fillSecondary: "rgba(20,27,23,0.86)",
+    tableSelected: "rgba(199,243,107,0.14)",
+    tableSelectedHover: "rgba(199,243,107,0.20)",
+    tagDefaultBg: "rgba(20,27,23,0.84)",
+    tagDefaultBorder: "rgba(220,255,225,0.14)",
+    tagDefaultText: "#c9d3c6",
+    layout: "#050706",
+    modal: "rgba(13,18,15,0.95)",
+    hoverBg: "rgba(26,35,30,0.92)",
+    shadow: "0 18px 40px rgba(0,0,0,0.46)",
+};
+
 const PALETTES: Record<ResolvedTheme, Palette> = {
     light: lightPalette,
     forest: forestPalette,
     dark: darkPalette,
+    aurora: auroraPalette,
     purple: purplePalette,
 };
 
@@ -133,6 +158,7 @@ const CSS_VAR_KEYS: Record<ResolvedTheme, string> = {
     light: CSS_VAR_KEY_LIGHT,
     forest: CSS_VAR_KEY_FOREST,
     dark: CSS_VAR_KEY_DARK,
+    aurora: CSS_VAR_KEY_AURORA,
     purple: CSS_VAR_KEY_PURPLE,
 };
 
@@ -149,7 +175,7 @@ export function getAntThemeConfig(resolvedTheme: ResolvedTheme): ThemeConfig {
     // 暗色主题的主色是浅绿，colorTextLightSolid 被设为深色前景（#11170a），而 Tooltip 的文字色正是
     // colorTextLightSolid、底色是 colorBgSpotlight：沿用 antd 默认灰底会变成深字配灰底。这里只给暗色主题
     // 换浅色浮层底（colorBgSpotlight 在 antd 中仅 Tooltip 使用）；浅色与紫色主题文字为白色，保持默认反色底。
-    const spotlightBg = resolvedTheme === "dark" ? "#dfe4d8" : undefined;
+    const spotlightBg = resolvedTheme === "dark" || resolvedTheme === "aurora" ? "#dfe4d8" : undefined;
 
     return {
         algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
@@ -221,7 +247,7 @@ export function getAntThemeConfig(resolvedTheme: ResolvedTheme): ThemeConfig {
             Table: {
                 rowSelectedBg: p.tableSelected,
                 rowSelectedHoverBg: p.tableSelectedHover,
-                ...(resolvedTheme === "forest" ? { rowHoverBg: "rgba(82,111,30,0.05)" } : {}),
+                ...(resolvedTheme === "forest" ? { rowHoverBg: "rgba(82,111,30,0.05)" } : resolvedTheme === "aurora" ? { rowHoverBg: "rgba(199,243,107,0.06)" } : {}),
                 headerBg: p.fillSecondary,
                 headerColor: p.textMuted,
                 borderColor: p.borderLight,

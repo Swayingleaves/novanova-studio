@@ -36,3 +36,19 @@ test("canvasThemes 提供浅色-森系画布色板并保留 6 位 hex 供透明�
     assert.match(canvasThemes.forest.node.panel, hex6);
     assert.match(canvasThemes.forest.node.activeStroke, hex6);
 });
+
+test("canvasThemes 提供暗色-极光画布色板并保留 6 位 hex 供透明度拼接", () => {
+    const hex6 = /^#[0-9a-fA-F]{6}$/;
+
+    assert.equal(canvasThemes.aurora.canvas.background, "#050706");
+    assert.equal(canvasThemes.aurora.canvas.backgroundGradient, "#050706");
+    assert.equal(canvasThemes.aurora.node.fill, "#0c110e");
+    assert.equal(canvasThemes.aurora.node.panel, "#0c110e");
+    assert.equal(canvasThemes.aurora.node.activeStroke, "#c7f36b");
+    assert.equal(canvasThemes.aurora.toolbar.panel, "rgba(14, 19, 16, 0.72)");
+    assert.match(canvasThemes.aurora.canvas.background, hex6);
+    assert.match(canvasThemes.aurora.canvas.backgroundGradient, hex6);
+    assert.match(canvasThemes.aurora.node.fill, hex6);
+    assert.match(canvasThemes.aurora.node.panel, hex6);
+    assert.match(canvasThemes.aurora.node.activeStroke, hex6);
+});

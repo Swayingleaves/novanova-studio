@@ -22,6 +22,7 @@ const createThemeLabels = (translator: typeof translate = translate): Record<The
     get light() { return translator("theme.lightMode"); },
     get forest() { return translator("theme.forestMode"); },
     get dark() { return translator("theme.darkMode"); },
+    get aurora() { return translator("theme.auroraMode"); },
     get purple() { return translator("theme.purpleMode"); },
 });
 
@@ -29,6 +30,7 @@ const createResolvedThemeLabels = (translator: typeof translate = translate): Re
     get light() { return translator("theme.light"); },
     get forest() { return translator("theme.forest"); },
     get dark() { return translator("theme.dark"); },
+    get aurora() { return translator("theme.aurora"); },
     get purple() { return translator("theme.purple"); },
 });
 
