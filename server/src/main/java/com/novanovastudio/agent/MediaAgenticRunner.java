@@ -388,8 +388,9 @@ public class MediaAgenticRunner {
                 if (args.get("watermark") == null && settings.watermark() != null) {
                     args.put("watermark", settings.watermark());
                 }
-                // 开关是按页面模型判断的，确认时换了模型就按新模型的默认
-                if (settings.generateAudio() != null && candidateModel.equals(defaultModel)) {
+                // 开关是按页面模型判断的，确认时换了模型就按新模型的默认；同一个模型可能写成裸模型名或展示名，归一化后再比
+                if (settings.generateAudio() != null
+                        && str(args.get("model")).equals(normalizeModelId(defaultModel, modelType, catalog))) {
                     args.put(VideoAudioSupport.PARAMETER, settings.generateAudio());
                 }
                 if (!StringUtils.hasText(str(args.get("videoGenerationMode")))) {
@@ -405,6 +406,13 @@ public class MediaAgenticRunner {
         }
         args.put("entrySource", request.entrySource());
         return args;
+    }
+
+    /** 在已启用的模型里唯一匹配时返回完整模型 ID，否则原样返回。 */
+    private static String normalizeModelId(String model, String modelType, ConfiguredModelCatalog catalog) {
+        if (catalog == null || !catalog.loaded()) return model;
+        List<ConfiguredModelOption> matches = CanvasAgenticTools.matchConfiguredModels(model, modelType, catalog.models());
+        return matches.size() == 1 ? matches.getFirst().modelId() : model;
     }
 
     private Map<String, Object> buildCompactAgentPayload(String message, Map<String, Object> data) {

@@ -187,7 +187,7 @@ type RoundConfig = Pick<AiConfig, "model" | "videoModel" | "size" | "vquality" |
     videoAudio?: boolean | string;
     generateAudio?: boolean | string;
     resolution?: string;
-    seconds?: string;
+    seconds?: string | number;
     watermark?: boolean | string;
     imageSize?: string;
     imageResolution?: string;
@@ -2034,7 +2034,7 @@ export default function VideoPage() {
         const size = requiresSeedanceFrameRatio(effectiveConfig, videoModel, mode) ? "adaptive" : round.config.size;
         // 服务端保存的轮次用的是任务参数名（resolution、seconds、watermark），两种名字都要认
         const resolution = round.config.vquality || round.config.resolution;
-        const seconds = round.config.videoSeconds || round.config.seconds;
+        const seconds = String(round.config.videoSeconds || round.config.seconds || "").trim();
         const watermark = round.config.videoWatermark ?? round.config.watermark;
         const attachments = [
             ...imageReferenceAttachments(round.references),
@@ -2073,8 +2073,8 @@ export default function VideoPage() {
                 ...(seconds ? { seconds } : {}),
                 videoGenerationMode: mode,
                 ...(watermark !== undefined && watermark !== null ? { watermark: String(watermark).toLowerCase() === "true" } : {}),
-                // 历史轮次的模型可能和当前不同：生成音频按轮次的模型重新判断，只有能开关声音的才带
-                ...videoAudioParameter({ ...effectiveConfig, videoAudio: String(round.config.videoAudio ?? round.config.generateAudio ?? effectiveConfig.videoAudio) }, videoModel),
+                // 历史轮次的模型和模式可能和当前不同：生成音频按轮次的模型和模式重新判断，只有能开关声音的才带
+                ...videoAudioParameter({ ...effectiveConfig, videoAudio: String(round.config.videoAudio ?? round.config.generateAudio ?? effectiveConfig.videoAudio) }, videoModel, mode),
                 ...(round.generationStyleSnapshots?.length ? { generationStyleSnapshots: round.generationStyleSnapshots } : {}),
             },
             round.skill ? String(round.skill.id) : undefined,
