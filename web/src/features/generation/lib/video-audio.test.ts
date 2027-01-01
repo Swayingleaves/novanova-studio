@@ -45,6 +45,8 @@ test("可开关时按页面设置给出本次开关与请求参数", () => {
     const muted = { ...base, videoAudio: "false" };
     assert.equal(videoAudioOn(muted, "custom"), false);
     assert.deepEqual(videoAudioParameter(muted, "custom"), { generateAudio: false });
+    const perMode = customConfig({ "image-to-video": "none", "text-to-video": "switchable" });
+    assert.deepEqual(videoAudioParameter(perMode, "custom", "text-to-video"), { generateAudio: true }, "历史轮次按它自己的模式，不看页面当前模式");
 });
 
 test("固定有声与不能出声不给请求字段，内置渠道仍按模型名判断", () => {

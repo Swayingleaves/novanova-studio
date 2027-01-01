@@ -10,7 +10,7 @@ type ImageRoundRegenerateInput = {
     config: ImageGenerationSettings;
 };
 
-type ImageGenerationSettings = Partial<Pick<AiConfig, "model" | "imageModel" | "quality" | "imageResolution" | "size" | "count">>;
+type ImageGenerationSettings = Partial<Pick<AiConfig, "model" | "imageModel" | "quality" | "imageResolution" | "size" | "count">> & { resolution?: string };
 
 type ImageRoundAttachment = {
     url: string;
@@ -40,13 +40,15 @@ type RegenerateImageRoundOptions = {
 
 export function buildImageRoundRegeneratePayload(round: ImageRoundRegenerateInput, fallbackModel: string): ImageRoundRegeneratePayload {
     const attachments = imageReferenceAttachments(round.references);
+    // 服务端保存的轮次用的是任务参数名 resolution
+    const resolution = round.config.imageResolution || round.config.resolution;
     return {
         prompt: round.prompt,
         attachments: attachments.length ? attachments : undefined,
         creationSettings: {
             model: round.config.imageModel || round.config.model || fallbackModel,
             ...(round.config.size ? { size: round.config.size } : {}),
-            ...(round.config.imageResolution ? { resolution: round.config.imageResolution } : {}),
+            ...(resolution ? { resolution } : {}),
             ...(round.config.quality ? { quality: round.config.quality } : {}),
             count: 1,
             ...(round.generationStyleSnapshots?.length ? { generationStyleSnapshots: round.generationStyleSnapshots } : {}),

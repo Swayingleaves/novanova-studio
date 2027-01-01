@@ -10,12 +10,14 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.alibaba.fastjson2.JSON;
 import com.novanovastudio.agent.dto.AgentChatRequest;
 import com.novanovastudio.agent.dto.AgentToolResult.ToolResult;
 import com.novanovastudio.agent.dto.CreationPlan;
 import com.novanovastudio.agent.dto.CreationSettings;
 import com.novanovastudio.agent.dto.CreationTask;
 import com.novanovastudio.agent.dto.RecoveryTaskDecision;
+import com.novanovastudio.agent.workflow.VideoWorkflowDefinition;
 import com.novanovastudio.ai.AiErrorDetails;
 import com.novanovastudio.dto.GenerationStyleDtos;
 import com.novanovastudio.repository.AgentPlanRepository;
@@ -224,6 +226,46 @@ class CreationPlanExecutorTest {
         Assertions.assertEquals("6", arguments.get("seconds"));
         Assertions.assertEquals("1080p", arguments.get("vquality"));
         Assertions.assertEquals("image-to-video", arguments.get("videoGenerationMode"));
+    }
+
+    /**
+     * 视频页 Chat 模式提交的「生成音频」开关必须进入生成工具参数。
+     *
+     * @throws Exception 反射调用失败时抛出
+     */
+    @Test
+    void shouldPassAudioSwitchInVideoPageChatMode() throws Exception {
+        Method method = CreationPlanExecutor.class.getDeclaredMethod("directGenerationArguments",
+                CreationSettings.class, String.class, boolean.class);
+        method.setAccessible(true);
+        CreationSettings settings = JSON.parseObject("{\"model\":\"video-model\",\"generateAudio\":false}", CreationSettings.class);
+
+        Map<?, ?> arguments = (Map<?, ?>) method.invoke(executor, settings, CreationEntrySource.VIDEO_PAGE, true);
+
+        Assertions.assertEquals(false, arguments.get("generateAudio"));
+    }
+
+    /**
+     * 视频工作流的视频任务必须带上页面的「生成音频」开关，图片任务不带。
+     *
+     * @throws Exception 反射调用失败时抛出
+     */
+    @Test
+    void shouldPassAudioSwitchToWorkflowVideoTaskOnly() throws Exception {
+        Method method = CreationPlanExecutor.class.getDeclaredMethod("applyGenerationSettings",
+                Map.class, CreationSettings.class, CreationTask.class, VideoWorkflowDefinition.class, String.class);
+        method.setAccessible(true);
+        CreationSettings settings = JSON.parseObject("{\"model\":\"video-model\",\"generateAudio\":false}", CreationSettings.class);
+        Map<String, Object> video = new LinkedHashMap<>();
+        Map<String, Object> image = new LinkedHashMap<>();
+
+        method.invoke(executor, video, settings, new CreationTask("video", "video", "generate", "视频提示词",
+                List.of(), "", Map.of()), null, "first-last-frame-to-video");
+        method.invoke(executor, image, settings, new CreationTask("image", "image", "generate", "图片提示词",
+                List.of(), "", Map.of()), null, "first-last-frame-to-video");
+
+        Assertions.assertEquals(false, video.get("generateAudio"));
+        Assertions.assertFalse(image.containsKey("generateAudio"));
     }
 
     /**

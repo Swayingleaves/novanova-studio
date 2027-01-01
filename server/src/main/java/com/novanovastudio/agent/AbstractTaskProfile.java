@@ -28,6 +28,7 @@ import com.novanovastudio.ai.AiErrorDetails;
 import com.novanovastudio.ai.AiErrorSupport;
 import com.novanovastudio.ai.AiTaskPollingSupport;
 import com.novanovastudio.ai.AudioInputSupport;
+import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
@@ -177,6 +178,7 @@ public abstract class AbstractTaskProfile implements AgentLoopProfile {
         if ("video".equals(name())) {
             if (args.containsKey("seconds")) params.put("seconds", args.get("seconds"));
             if (args.containsKey("watermark")) params.put("watermark", args.get("watermark"));
+            if (args.containsKey(VideoAudioSupport.PARAMETER)) params.put(VideoAudioSupport.PARAMETER, args.get(VideoAudioSupport.PARAMETER));
             params.put("videoGenerationMode", videoGenerationMode);
         }
         List<GenerationStyleDtos.GenerationStyleSnapshot> styleSnapshots = readStyleSnapshots(args.get(INTERNAL_STYLE_SNAPSHOTS));

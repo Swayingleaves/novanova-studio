@@ -24,6 +24,7 @@ import java.util.Map;
  * @param imageResolution String 工作流图片阶段清晰度
  * @param imageQuality String 工作流图片阶段画质
  * @param textModel String 画布对话与Agent使用的文本模型编码（channelId::modelName）
+ * @param generateAudio Boolean 视频是否生成声音，页面只在能开关声音的模型上提交
  * @author   zhenglin.cn.cq@gmail.com
  * @date     2026-07-23 00:00
  */
@@ -44,8 +45,23 @@ public record CreationSettings(
         String imageSize,
         String imageResolution,
         String imageQuality,
-        String textModel
+        String textModel,
+        Boolean generateAudio
 ) {
+
+    /**
+     * 保留生成音频扩展前的17参数构造方式。
+     */
+    public CreationSettings(String model, String size, String resolution, String quality, Integer count,
+                            String seconds, Boolean watermark, List<Long> generationStyleIds,
+                            List<GenerationStyleDtos.GenerationStyleSnapshot> generationStyleSnapshots,
+                            Map<String, List<Long>> generationStyleIdsByType, String videoGenerationMode,
+                            String videoModel, String imageModel, String imageSize, String imageResolution,
+                            String imageQuality, String textModel) {
+        this(model, size, resolution, quality, count, seconds, watermark, generationStyleIds,
+                generationStyleSnapshots, generationStyleIdsByType, videoGenerationMode, videoModel,
+                imageModel, imageSize, imageResolution, imageQuality, textModel, null);
+    }
 
     /**
      * 保留文本模型扩展前的16参数构造方式。

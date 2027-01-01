@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.dto.AgentMessage;
 import com.novanovastudio.agent.dto.AgentChatRequest;
 import com.novanovastudio.agent.dto.AgentSession;
@@ -340,6 +341,25 @@ class CreationAgentOrchestratorTest {
         Assertions.assertEquals("new-image-model", result.model());
         Assertions.assertEquals("9:16", result.size());
         Assertions.assertEquals(List.of(7L), result.generationStyleIds());
+    }
+
+    /**
+     * 重试恢复历史风格时，本次的「生成音频」开关和工作流图片设置不能丢。
+     */
+    @Test
+    void shouldKeepAudioSwitchAndWorkflowImageSettingsWhenRestoringStyles() {
+        CreationAgentOrchestrator orchestrator = orchestrator(
+                mock(AgentSessionService.class), mock(AgentScopeModelFactory.class), mock(AgentPlanRepository.class));
+        CreationSettings current = JSON.parseObject(
+                "{\"model\":\"video-model\",\"imageModel\":\"image-model\",\"imageSize\":\"9:16\",\"generateAudio\":false}", CreationSettings.class);
+        CreationSettings historical = new CreationSettings("old-model", "1:1", "1K", "high", 1, null, null,
+                List.of(7L), null);
+
+        JSONObject result = JSONObject.from(orchestrator.mergeRetrySettings(current, historical));
+
+        Assertions.assertEquals(List.of(7L), result.getList("generationStyleIds", Long.class));
+        Assertions.assertEquals("9:16", result.getString("imageSize"));
+        Assertions.assertEquals(false, result.get("generateAudio"));
     }
 
     /**
