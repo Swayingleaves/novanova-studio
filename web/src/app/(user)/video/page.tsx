@@ -195,7 +195,8 @@ type RoundConfig = Pick<AiConfig, "model" | "videoModel" | "size" | "vquality" |
     videoAudio?: boolean | string;
     generateAudio?: boolean | string;
     resolution?: string;
-    seconds?: string;
+    seconds?: string | number;
+    watermark?: boolean | string;
     imageSize?: string;
     imageResolution?: string;
     imageQuality?: string;
@@ -1695,6 +1696,7 @@ export default function VideoPage() {
             quality: workflowImageConfirmNext ? (workflowVideoResolution.includes("1080") ? "high" : workflowVideoResolution.includes("480") ? "low" : "medium") : quality.includes("1080") ? "high" : quality.includes("480") ? "low" : "medium",
             seconds: workflowImageConfirmNext ? workflowVideoSeconds : seconds,
             watermark: String(watermark).toLowerCase() === "true",
+            ...videoAudioParameter(effectiveConfig, videoModel),
             videoGenerationMode: config.videoGenerationMode,
             ...(effectiveSelectedStyles.length ? { generationStyleIds: effectiveSelectedStyles.map((style) => style.id) } : {}),
         });
@@ -1793,6 +1795,7 @@ export default function VideoPage() {
                       quality: workflowVideoResolution.includes("1080") ? "high" : workflowVideoResolution.includes("480") ? "low" : "medium",
                       seconds: workflowVideoSeconds,
                       watermark: String(config.videoWatermark).toLowerCase() === "true",
+                      ...videoAudioParameter(effectiveConfig, model),
                       videoGenerationMode: config.videoGenerationMode,
                   }
                 : undefined;
@@ -1960,6 +1963,7 @@ export default function VideoPage() {
             quality: quality.includes("1080") ? "high" : quality.includes("480") ? "low" : "medium",
             seconds,
             watermark: String(watermark).toLowerCase() === "true",
+            ...videoAudioParameter(effectiveConfig, videoModel, "reference-to-video"),
             videoGenerationMode: "reference-to-video",
             ...(effectiveSelectedStyles.length ? { generationStyleIds: effectiveSelectedStyles.map((style) => style.id) } : {}),
         });
@@ -2025,6 +2029,7 @@ export default function VideoPage() {
             quality: quality.includes("1080") ? "high" : quality.includes("480") ? "low" : "medium",
             seconds,
             watermark: String(watermark).toLowerCase() === "true",
+            ...videoAudioParameter(effectiveConfig, videoModel, mode),
             videoGenerationMode: mode,
             ...(effectiveSelectedStyles.length ? { generationStyleIds: effectiveSelectedStyles.map((style) => style.id) } : {}),
         });
@@ -2036,7 +2041,10 @@ export default function VideoPage() {
         if (!ensureModelConfiguration("video", videoModel) || !ensureModelConfiguration("text")) return;
         const mode = round.config.videoGenerationMode || "text-to-video";
         const size = requiresSeedanceFrameRatio(effectiveConfig, videoModel, mode) ? "adaptive" : round.config.size;
-        const resolution = round.config.vquality;
+        // 服务端保存的轮次用的是任务参数名（resolution、seconds、watermark），两种名字都要认
+        const resolution = round.config.vquality || round.config.resolution;
+        const seconds = String(round.config.videoSeconds || round.config.seconds || "").trim();
+        const watermark = round.config.videoWatermark ?? round.config.watermark;
         const attachments = [
             ...imageReferenceAttachments(round.references),
             ...videoReferenceAttachments(round.videoReferences),
@@ -2071,11 +2079,11 @@ export default function VideoPage() {
                           quality: resolution.includes("1080") ? "high" : resolution.includes("480") ? "low" : "medium",
                       }
                     : {}),
-                ...(round.config.videoSeconds ? { seconds: round.config.videoSeconds } : {}),
+                ...(seconds ? { seconds } : {}),
                 videoGenerationMode: mode,
-                ...(round.config.videoWatermark !== undefined && round.config.videoWatermark !== null ? { watermark: String(round.config.videoWatermark).toLowerCase() === "true" } : {}),
-                // 历史轮次的模型可能和当前不同：生成音频按轮次的模型重新判断，只有能开关声音的才带
-                ...videoAudioParameter({ ...effectiveConfig, videoAudio: String(round.config.videoAudio ?? round.config.generateAudio ?? effectiveConfig.videoAudio) }, videoModel),
+                ...(watermark !== undefined && watermark !== null ? { watermark: String(watermark).toLowerCase() === "true" } : {}),
+                // 历史轮次的模型和模式可能和当前不同：生成音频按轮次的模型和模式重新判断，只有能开关声音的才带
+                ...videoAudioParameter({ ...effectiveConfig, videoAudio: String(round.config.videoAudio ?? round.config.generateAudio ?? effectiveConfig.videoAudio) }, videoModel, mode),
                 ...(round.generationStyleSnapshots?.length ? { generationStyleSnapshots: round.generationStyleSnapshots } : {}),
             },
             round.skill ? String(round.skill.id) : undefined,

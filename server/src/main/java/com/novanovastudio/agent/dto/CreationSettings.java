@@ -25,6 +25,7 @@ import java.util.Map;
  * @param imageQuality String 工作流图片阶段画质
  * @param textModel String 画布对话与Agent使用的文本模型编码（channelId::modelName）
  * @param midjourney Map<String, Object> Evolink Midjourney 图片系列结构化参数
+ * @param generateAudio Boolean 视频是否生成声音，页面只在能开关声音的模型上提交
  * @author   zhenglin.cn.cq@gmail.com
  * @date     2026-07-23 00:00
  */
@@ -46,11 +47,26 @@ public record CreationSettings(
         String imageResolution,
         String imageQuality,
         String textModel,
-        Map<String, Object> midjourney
+        Map<String, Object> midjourney,
+        Boolean generateAudio
 ) {
 
     /**
-     * 保留 Midjourney 参数扩展前的17参数构造方式。
+     * 保留生成音频扩展前的18参数构造方式。
+     */
+    public CreationSettings(String model, String size, String resolution, String quality, Integer count,
+                            String seconds, Boolean watermark, List<Long> generationStyleIds,
+                            List<GenerationStyleDtos.GenerationStyleSnapshot> generationStyleSnapshots,
+                            Map<String, List<Long>> generationStyleIdsByType, String videoGenerationMode,
+                            String videoModel, String imageModel, String imageSize, String imageResolution,
+                            String imageQuality, String textModel, Map<String, Object> midjourney) {
+        this(model, size, resolution, quality, count, seconds, watermark, generationStyleIds,
+                generationStyleSnapshots, generationStyleIdsByType, videoGenerationMode, videoModel,
+                imageModel, imageSize, imageResolution, imageQuality, textModel, midjourney, null);
+    }
+
+    /**
+     * 保留 Midjourney 与生成音频扩展前的17参数构造方式。
      */
     public CreationSettings(String model, String size, String resolution, String quality, Integer count,
                             String seconds, Boolean watermark, List<Long> generationStyleIds,

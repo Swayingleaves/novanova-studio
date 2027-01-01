@@ -1915,7 +1915,8 @@ public class CreationAgentOrchestrator {
         return new CreationSettings(current.model(), current.size(), current.resolution(), current.quality(),
                 current.count(), current.seconds(), current.watermark(), styleIds, historical.generationStyleSnapshots(),
                 styleIdsByType, current.videoGenerationMode(), current.videoModel(), current.imageModel(),
-                current.imageSize(), current.imageResolution(), current.imageQuality(), current.textModel(), current.midjourney());
+                current.imageSize(), current.imageResolution(), current.imageQuality(), current.textModel(),
+                current.midjourney(), current.generateAudio());
     }
 
     /**

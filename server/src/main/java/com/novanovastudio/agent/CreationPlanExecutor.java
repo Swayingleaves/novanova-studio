@@ -10,6 +10,7 @@ import com.novanovastudio.ai.AiErrorDetails;
 import com.novanovastudio.ai.AiErrorSupport;
 import com.novanovastudio.ai.AiProviderException;
 import com.novanovastudio.ai.AudioInputSupport;
+import com.novanovastudio.ai.VideoAudioSupport;
 import com.novanovastudio.ai.VideoGenerationMode;
 import com.novanovastudio.ai.VideoGenerationConstraintSupport;
 import com.novanovastudio.agent.dto.AgentChatRequest;
@@ -246,6 +247,7 @@ public class CreationPlanExecutor {
             if (StringUtils.hasText(settings.quality())) arguments.put("quality", settings.quality());
             if (StringUtils.hasText(settings.seconds())) arguments.put("seconds", settings.seconds());
             if (settings.watermark() != null) arguments.put("watermark", settings.watermark());
+            if (settings.generateAudio() != null) arguments.put(VideoAudioSupport.PARAMETER, settings.generateAudio());
             if (StringUtils.hasText(settings.videoGenerationMode())) arguments.put("videoGenerationMode", settings.videoGenerationMode());
             arguments.put("count", 1);
         } else {
@@ -1356,6 +1358,7 @@ public class CreationPlanExecutor {
             if (StringUtils.hasText(settings.quality())) arguments.put("quality", settings.quality());
             if (StringUtils.hasText(settings.seconds())) arguments.put("seconds", settings.seconds());
             if (settings.watermark() != null) arguments.put("watermark", settings.watermark());
+            if (settings.generateAudio() != null) arguments.put(VideoAudioSupport.PARAMETER, settings.generateAudio());
             arguments.put("count", 1);
             arguments.put("videoGenerationMode", workflowVideoMode);
             return;

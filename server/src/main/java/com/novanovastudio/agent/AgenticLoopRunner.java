@@ -1038,7 +1038,7 @@ public class AgenticLoopRunner {
                     settings.generationStyleSnapshots(), settings.generationStyleIdsByType(),
                     settings.videoGenerationMode(), settings.videoModel(), settings.imageModel(),
                     settings.imageSize(), settings.imageResolution(), settings.imageQuality(),
-                    suspended.creationSettings().textModel(), settings.midjourney());
+                    suspended.creationSettings().textModel(), settings.midjourney(), settings.generateAudio());
         }
         Map<String, Object> snapshot = request.canvasSnapshot() != null && !request.canvasSnapshot().isEmpty()
                 ? request.canvasSnapshot() : suspended.canvasSnapshot();

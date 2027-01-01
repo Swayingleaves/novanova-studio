@@ -387,6 +387,37 @@ class AbstractTaskProfileTest {
     }
 
     /**
+     * 「生成音频」开关必须写进视频任务参数，生成记录也要留下，供历史重生成使用。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldForwardAudioSwitchToVideoTask() {
+        AtomicReference<AiTaskDtos.CreateAiTaskRequest> taskRequestRef = new AtomicReference<>();
+        when(projectAssetService.saveOrUpdateGenerationRound(anyLong(), anyString(), anyString(), anyString(), any(JSONObject.class)))
+                .thenAnswer(invocation -> {
+                    savedRounds.add(invocation.getArgument(4));
+                    return Mono.empty();
+                });
+        AiTaskDtos.AiGenerationTaskResponse created = response("success", 100, successfulResultData());
+        when(aiTaskService.createTaskForUser(anyLong(), any(AiTaskDtos.CreateAiTaskRequest.class), any(Function.class)))
+                .thenAnswer(invocation -> {
+                    taskRequestRef.set(invocation.getArgument(1));
+                    Function<AiTaskDtos.AiGenerationTaskResponse, Mono<Void>> beforeEnqueue = invocation.getArgument(2);
+                    return beforeEnqueue.apply(created).thenReturn(created);
+                });
+        when(aiTaskService.getTaskForUser(7L, "task-1"))
+                .thenReturn(Mono.just(response("success", 100, successfulResultData())));
+
+        new TestVideoProfile(aiTaskService, persistenceService, projectAssetService, executionRegistry, properties)
+                .executeTool(7L, "generate_video", Map.of("prompt", "海边日出", "model", "video-model", "generateAudio", false),
+                        "海边日出", List.of(), eventEmitter, "session-1", "call-1")
+                .block(Duration.ofSeconds(10));
+
+        Assertions.assertEquals(false, taskRequestRef.get().parameters().get("generateAudio"));
+        Assertions.assertEquals(false, savedRounds.getLast().getJSONObject("config").get("generateAudio"));
+    }
+
+    /**
      * Agent 无法确认历史参考 URL 的媒体类型时必须停止创建任务。
      */
     @Test
