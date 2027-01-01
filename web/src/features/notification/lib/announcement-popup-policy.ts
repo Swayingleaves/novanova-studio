@@ -3,6 +3,65 @@ import type { SystemNotification } from "@/services/api/server-content";
 const SESSION_DISMISSED_KEY_PREFIX = "novanova:announcement:session-dismissed:";
 const DAILY_SUPPRESSED_KEY_PREFIX = "novanova:announcement:daily-suppressed:";
 
+/** 普通公告引导跳转按钮默认文案。 */
+export const DEFAULT_ANNOUNCEMENT_ACTION_LABEL = "立即体验";
+
+export type AnnouncementDisplayMode = "image-only" | "image-text" | "text-only";
+
+export type AnnouncementModeResult = {
+    mode: AnnouncementDisplayMode;
+    hasTitle: boolean;
+    hasContent: boolean;
+    hasDisplayImage: boolean;
+};
+
+/** 解析普通公告主按钮文案，未配置时回退默认文案。 */
+export function resolveAnnouncementActionLabel(notification: Pick<SystemNotification, "actionLabel">): string {
+    return notification.actionLabel?.trim() || DEFAULT_ANNOUNCEMENT_ACTION_LABEL;
+}
+
+/** 根据标题、正文、图片与图片失败状态归类公告展示形态。 */
+export function classifyAnnouncementMode(
+    notification: Pick<SystemNotification, "title" | "content" | "imageUrl">,
+    imageFailed = false,
+): AnnouncementModeResult {
+    const hasTitle = Boolean(notification.title?.trim());
+    const hasContent = Boolean(notification.content?.trim());
+    const hasRawImage = Boolean(notification.imageUrl?.trim());
+    const hasDisplayImage = hasRawImage && !imageFailed;
+
+    if (hasRawImage && !hasTitle && !hasContent) {
+        return { mode: "image-only", hasTitle, hasContent, hasDisplayImage };
+    }
+    if (hasDisplayImage) {
+        return { mode: "image-text", hasTitle, hasContent, hasDisplayImage };
+    }
+    return { mode: "text-only", hasTitle, hasContent, hasDisplayImage: false };
+}
+
+/** 生成多公告切换胶囊标签文案，无标题时使用序号兜底。 */
+export function resolveAnnouncementTabLabel(notification: Pick<SystemNotification, "title">, index: number): string {
+    return notification.title?.trim() || `公告 ${index + 1}`;
+}
+
+/** 将公告索引收敛到合法区间 [0, total - 1]。 */
+export function clampAnnouncementIndex(index: number, total: number): number {
+    if (total <= 0 || !Number.isFinite(index)) return 0;
+    return Math.min(total - 1, Math.max(0, Math.trunc(index)));
+}
+
+/** 按偏移量步进公告索引并限制在合法范围内。 */
+export function stepAnnouncementIndex(index: number, total: number, delta: number): number {
+    return clampAnnouncementIndex(clampAnnouncementIndex(index, total) + delta, total);
+}
+
+/** 判断公告海报图是否适合使用 object-cover 铺满；非横图或超宽图改用模糊底 + contain。 */
+export function shouldCoverPosterImage(width: number, height: number): boolean {
+    if (!(width > 0 && height > 0)) return true;
+    const ratio = width / height;
+    return ratio >= 1.45 && ratio <= 2.15;
+}
+
 /** 格式化本地自然日键（YYYY-MM-DD）。 */
 export function formatLocalDayKey(date: Date = new Date()): string {
     const year = date.getFullYear();

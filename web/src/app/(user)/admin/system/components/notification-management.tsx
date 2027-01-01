@@ -13,6 +13,7 @@ import { AssetPickerModal, type InsertAssetPayload } from "@/features/assets/com
 import { useAssetStore } from "@/features/assets/stores/use-asset-store";
 import { ANNOUNCEMENT_TARGET_PAGE_OPTIONS, announcementTargetCapability, BANNER_RECHARGE_PATH, resolveBannerActionLabel } from "@/features/notification/lib/announcement-action";
 import { AnnouncementPopupPreviewModal } from "@/features/notification/components/announcement-popup-modal";
+import { DEFAULT_ANNOUNCEMENT_ACTION_LABEL } from "@/features/notification/lib/announcement-popup-policy";
 import { NotificationBannerBar } from "@/features/notification/components/top-notification-banner";
 import { useNotificationStore } from "@/features/notification/stores/use-notification-store";
 import { ModelPicker } from "@/features/settings/components/model-picker";
@@ -378,7 +379,7 @@ export function NotificationManagement() {
                 return path ? (
                     <div className="space-y-0.5 text-xs">
                         <div className="font-medium text-[var(--studio-ink)]">
-                            {record.actionLabel?.trim() || "去试一试"} → {path}
+                            {record.actionLabel?.trim() || DEFAULT_ANNOUNCEMENT_ACTION_LABEL} → {path}
                         </div>
                         {record.targetModel ? (
                             <div className="truncate text-[var(--studio-muted)]" title={modelOptionLabel(effectiveConfig, record.targetModel)}>
@@ -530,7 +531,7 @@ export function NotificationManagement() {
                             value={actionLabel}
                             maxLength={32}
                             disabled={!targetPath}
-                            placeholder="默认：去试一试"
+                            placeholder={`默认：${DEFAULT_ANNOUNCEMENT_ACTION_LABEL}`}
                             onChange={(e) => setActionLabel(e.target.value)}
                         />
                     </div>

@@ -6,5 +6,15 @@
     "markAllRead": "全部已读",
     "noContent": "暂无内容",
     "published": "发布时间：{value0}",
-    "created": "创建时间：{value0}"
+    "created": "创建时间：{value0}",
+    "gotIt": "我知道了",
+    "imageLoadFailed": "公告图片加载失败",
+    "retry": "重试",
+    "systemAnnouncement": "系统公告",
+    "closeAnnouncement": "关闭公告",
+    "previousAnnouncement": "上一条公告",
+    "nextAnnouncement": "下一条公告",
+    "suppressToday": "今日不再提示",
+    "dismissForever": "不再提示",
+    "dismissAllForever": "全部不再提示"
 }

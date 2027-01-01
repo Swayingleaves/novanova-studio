@@ -1,22 +1,25 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { App, Button, Image, Modal } from "antd";
-import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
+import { App } from "antd";
 
 import { useUserStore } from "@/features/auth/stores/use-user-store";
-import { currentLanguageTag } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
+import {
+    AnnouncementStageModal,
+    type AnnouncementSecondaryAction,
+} from "@/features/notification/components/announcement-stage-modal";
 import { applyAnnouncementTargetModel } from "@/features/notification/lib/announcement-action";
 import {
+    clampAnnouncementIndex,
     formatLocalDayKey,
     markAnnouncementSessionDismissed,
     markAnnouncementSuppressedToday,
     readDailySuppressedMap,
     readSessionDismissedIds,
+    resolveAnnouncementActionLabel,
     selectPopupAnnouncements,
 } from "@/features/notification/lib/announcement-popup-policy";
-import { useCachedNotificationImage } from "@/features/notification/lib/notification-image-cache";
 import { useNotificationStore } from "@/features/notification/stores/use-notification-store";
 import type { SystemNotification } from "@/services/api/server-content";
 import { usePathname, useRouter } from "@/shared/lib/team-navigation";
@@ -28,103 +31,60 @@ export type AnnouncementPopupPreviewModalProps = {
 };
 
 /**
- * 后台消息管理专用：以与用户端完全一致的居中弹窗样式预览单条公告效果。
+ * 后台消息管理专用：以与用户端完全一致的居中舞台式弹窗预览单条公告效果。
  */
-export function AnnouncementPopupPreviewModal({ notification, onClose, onTryAction }: AnnouncementPopupPreviewModalProps) {
+export function AnnouncementPopupPreviewModal({
+    notification,
+    onClose,
+    onTryAction,
+}: AnnouncementPopupPreviewModalProps) {
     const translate = useTranslation();
-    const cachedImageUrl = useCachedNotificationImage(notification?.imageUrl);
     if (!notification) return null;
 
-    const hasTitle = Boolean(notification.title?.trim());
-    const hasContent = Boolean(notification.content?.trim());
-    const hasImage = Boolean(notification.imageUrl?.trim());
     const targetPath = notification.targetPath?.trim() || "";
-    const actionLabel = notification.actionLabel?.trim() || "去试一试";
-    const isImageOnly = hasImage && !hasTitle && !hasContent;
+    const hasTarget = Boolean(targetPath);
+    const actionLabel = resolveAnnouncementActionLabel(notification);
 
-    const handleTry = () => {
+    const handleTry = (item: SystemNotification) => {
         if (!targetPath) return;
-        onTryAction?.(notification);
+        onTryAction?.(item);
     };
 
+    const secondaryActions: AnnouncementSecondaryAction[] = [
+        {
+            key: "today",
+            label: translate("notification.suppressToday"),
+            onClick: onClose,
+        },
+        ...(hasTarget
+            ? [
+                  {
+                      key: "dismiss",
+                      label: translate("notification.dismissForever"),
+                      onClick: onClose,
+                  },
+              ]
+            : []),
+    ];
+
     return (
-        <Modal
-            open
-            centered
-            width={isImageOnly ? 520 : 580}
-            destroyOnHidden
-            mask={{ closable: true }}
-            title={hasTitle ? notification.title : isImageOnly ? null : translate("notification.announcementDetails")}
-            onCancel={onClose}
-            footer={
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Button onClick={onClose}>今日不再提示</Button>
-                    <div className="flex items-center gap-2">
-                        <Button type={targetPath ? "default" : "primary"} onClick={onClose}>
-                            不再提示
-                        </Button>
-                        {targetPath ? (
-                            <Button
-                                type="primary"
-                                icon={<ArrowRight className="size-3.5" />}
-                                iconPlacement="end"
-                                onClick={handleTry}
-                            >
-                                {actionLabel}
-                            </Button>
-                        ) : null}
-                    </div>
-                </div>
-            }
-            styles={{ body: { maxHeight: "70vh", overflowY: "auto" } }}
-        >
-            <div className="space-y-4">
-                {hasImage ? (
-                    targetPath ? (
-                        <button
-                            type="button"
-                            onClick={handleTry}
-                            title={`点击${actionLabel}`}
-                            className="group relative flex w-full cursor-pointer justify-center overflow-hidden rounded-lg bg-[var(--studio-surface-soft)] transition hover:opacity-95"
-                        >
-                            <img
-                                src={cachedImageUrl || notification.imageUrl!}
-                                alt={notification.title || "系统公告图片"}
-                                className="max-h-[52vh] w-auto object-contain"
-                            />
-                        </button>
-                    ) : (
-                        <div className="flex justify-center overflow-hidden rounded-lg bg-[var(--studio-surface-soft)]">
-                            <Image
-                                src={cachedImageUrl || notification.imageUrl!}
-                                alt={notification.title || "系统公告图片"}
-                                className="max-h-[52vh] w-auto object-contain"
-                            />
-                        </div>
-                    )
-                ) : null}
-                {hasContent ? (
-                    <div className="whitespace-pre-wrap text-sm leading-7 text-[var(--studio-text)]">
-                        {notification.content}
-                    </div>
-                ) : null}
-                {!isImageOnly ? (
-                    <div className="border-t border-[var(--studio-line)] pt-2.5 text-xs text-[var(--studio-faint)]">
-                        {notification.publishedAt
-                            ? translate("notification.published", { value0: new Date(notification.publishedAt).toLocaleString(currentLanguageTag()) })
-                            : translate("notification.created", { value0: new Date(notification.createdAt).toLocaleString(currentLanguageTag()) })}
-                    </div>
-                ) : null}
-            </div>
-        </Modal>
+        <AnnouncementStageModal
+            items={[notification]}
+            maskClosable
+            onClose={onClose}
+            primaryLabel={hasTarget ? actionLabel : translate("notification.gotIt")}
+            onPrimaryAction={hasTarget ? handleTry : onClose}
+            onPosterClick={hasTarget ? handleTry : undefined}
+            secondaryActions={secondaryActions}
+        />
     );
 }
 
 /**
  * 全局居中系统公告弹窗：
  * - 用户登录后拉取未读公告，按发布时间倒序合并在一个居中弹窗内翻页展示；
- * - 点击「不再提示」调后端标记永久已读；
- * - 点击「今日不再提示」记录当天本地静默（当天刷新/重登不再弹，次日重登仍可提醒）；
+ * - 有跳转路径时主按钮为引导跳转，无跳转路径时主按钮为「我知道了」（标记永久已读）；
+ * - 外部静默栏提供「今日不再提示」「不再提示」「全部不再提示」（按条件展示）；
  * - 点击右上角关闭仅当前会话静默，退出重新登录或管理员发布新公告时会再次提醒。
  */
 export function AnnouncementPopupModal() {
@@ -158,7 +118,14 @@ export function AnnouncementPopupModal() {
 
     const userIdKey = user?.id != null ? String(user.id) : "";
     const isAdminRoute = pathname.startsWith("/admin/") || pathname === "/admin";
-    const shouldBlockPopup = !userIdKey || !loaded || showAuthModal || isAdminRoute || user?.welcomeRead === false || Boolean(user?.emailBindingRequired) || Boolean(user?.passwordChangeRequired);
+    const shouldBlockPopup =
+        !userIdKey ||
+        !loaded ||
+        showAuthModal ||
+        isAdminRoute ||
+        user?.welcomeRead === false ||
+        Boolean(user?.emailBindingRequired) ||
+        Boolean(user?.passwordChangeRequired);
 
     const popupItems = useMemo(() => {
         if (shouldBlockPopup || !userIdKey) return [];
@@ -170,33 +137,35 @@ export function AnnouncementPopupModal() {
         });
     }, [notifications, revision, shouldBlockPopup, userIdKey]);
 
+    const safeIndex = clampAnnouncementIndex(activeIndex, popupItems.length);
     useEffect(() => {
-        setActiveIndex((current) => (popupItems.length ? Math.min(current, popupItems.length - 1) : 0));
+        setActiveIndex((current) => clampAnnouncementIndex(current, popupItems.length));
     }, [popupItems.length]);
 
-    const currentItem = popupItems[activeIndex] ?? null;
-    const cachedImageUrl = useCachedNotificationImage(currentItem?.imageUrl);
+    const currentItem = popupItems[safeIndex] ?? null;
     if (!currentItem || !userIdKey) return null;
 
-    const hasTitle = Boolean(currentItem.title?.trim());
-    const hasContent = Boolean(currentItem.content?.trim());
-    const hasImage = Boolean(currentItem.imageUrl?.trim());
     const targetPath = currentItem.targetPath?.trim() || "";
-    const actionLabel = currentItem.actionLabel?.trim() || "去试一试";
-    const isImageOnly = hasImage && !hasTitle && !hasContent;
+    const hasTarget = Boolean(targetPath);
+    const actionLabel = resolveAnnouncementActionLabel(currentItem);
+    const isBusy = pendingAction !== null;
 
     const handleCloseOnce = () => {
-        markAnnouncementSessionDismissed(userIdKey, popupItems.map((item) => item.id));
+        markAnnouncementSessionDismissed(
+            userIdKey,
+            popupItems.map((item) => item.id),
+        );
         setRevision((value) => value + 1);
     };
 
-    const handleTryAction = () => {
-        if (!targetPath) return;
-        applyAnnouncementTargetModel(currentItem.targetModel, targetPath);
-        markAnnouncementSessionDismissed(userIdKey, [currentItem.id]);
-        void markRead(currentItem.id);
+    const handleTryAction = (item: SystemNotification) => {
+        const path = item.targetPath?.trim() || "";
+        if (!path) return;
+        applyAnnouncementTargetModel(item.targetModel, path);
+        markAnnouncementSessionDismissed(userIdKey, [item.id]);
+        void markRead(item.id);
         setRevision((value) => value + 1);
-        router.push(targetPath);
+        router.push(path);
     };
 
     const handleSuppressToday = () => {
@@ -206,9 +175,9 @@ export function AnnouncementPopupModal() {
         setPendingAction(null);
     };
 
-    const handleDismissForever = async () => {
+    const handleDismissForever = async (item: SystemNotification = currentItem) => {
         setPendingAction("dismiss");
-        const succeeded = await markRead(currentItem.id);
+        const succeeded = await markRead(item.id);
         setPendingAction(null);
         if (!succeeded) {
             message.error(translate("notification.failedToMarkAnnouncementReadTryLater"));
@@ -228,121 +197,53 @@ export function AnnouncementPopupModal() {
         setRevision((value) => value + 1);
     };
 
+    const secondaryActions: AnnouncementSecondaryAction[] = [
+        {
+            key: "today",
+            label: translate("notification.suppressToday"),
+            disabled: isBusy,
+            loading: pendingAction === "today",
+            onClick: handleSuppressToday,
+        },
+        ...(hasTarget
+            ? [
+                  {
+                      key: "dismiss",
+                      label: translate("notification.dismissForever"),
+                      disabled: isBusy,
+                      loading: pendingAction === "dismiss",
+                      onClick: () => void handleDismissForever(currentItem),
+                  },
+              ]
+            : []),
+        ...(popupItems.length > 1
+            ? [
+                  {
+                      key: "all",
+                      label: translate("notification.dismissAllForever"),
+                      disabled: isBusy,
+                      loading: pendingAction === "all",
+                      onClick: () => void handleDismissAllForever(),
+                  },
+              ]
+            : []),
+    ];
+
     return (
-        <Modal
-            open
-            centered
-            width={isImageOnly ? 520 : 580}
-            destroyOnHidden
-            mask={{ closable: false }}
-            title={hasTitle ? currentItem.title : isImageOnly ? null : translate("notification.announcementDetails")}
-            onCancel={handleCloseOnce}
-            footer={
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                        <Button
-                            disabled={pendingAction !== null}
-                            loading={pendingAction === "today"}
-                            onClick={handleSuppressToday}
-                        >
-                            今日不再提示
-                        </Button>
-                        {popupItems.length > 1 ? (
-                            <div className="flex items-center gap-1 text-xs text-[var(--studio-muted)]">
-                                <Button
-                                    size="small"
-                                    type="text"
-                                    icon={<ChevronLeft className="size-3.5" />}
-                                    disabled={activeIndex <= 0}
-                                    aria-label="上一条公告"
-                                    onClick={() => setActiveIndex((index) => Math.max(0, index - 1))}
-                                />
-                                <span className="tabular-nums">
-                                    {activeIndex + 1} / {popupItems.length}
-                                </span>
-                                <Button
-                                    size="small"
-                                    type="text"
-                                    icon={<ChevronRight className="size-3.5" />}
-                                    disabled={activeIndex >= popupItems.length - 1}
-                                    aria-label="下一条公告"
-                                    onClick={() => setActiveIndex((index) => Math.min(popupItems.length - 1, index + 1))}
-                                />
-                            </div>
-                        ) : null}
-                    </div>
-                    <div className="flex items-center gap-2">
-                        {popupItems.length > 1 ? (
-                            <Button
-                                disabled={pendingAction !== null}
-                                loading={pendingAction === "all"}
-                                onClick={() => void handleDismissAllForever()}
-                            >
-                                全部不再提示
-                            </Button>
-                        ) : null}
-                        <Button
-                            type={targetPath ? "default" : "primary"}
-                            disabled={pendingAction !== null}
-                            loading={pendingAction === "dismiss"}
-                            onClick={() => void handleDismissForever()}
-                        >
-                            不再提示
-                        </Button>
-                        {targetPath ? (
-                            <Button
-                                type="primary"
-                                icon={<ArrowRight className="size-3.5" />}
-                                iconPlacement="end"
-                                disabled={pendingAction !== null}
-                                onClick={handleTryAction}
-                            >
-                                {actionLabel}
-                            </Button>
-                        ) : null}
-                    </div>
-                </div>
-            }
-            styles={{ body: { maxHeight: "70vh", overflowY: "auto" } }}
-        >
-            <div className="space-y-4">
-                {hasImage ? (
-                    targetPath ? (
-                        <button
-                            type="button"
-                            onClick={handleTryAction}
-                            title={`点击${actionLabel}`}
-                            className="group relative flex w-full cursor-pointer justify-center overflow-hidden rounded-lg bg-[var(--studio-surface-soft)] transition hover:opacity-95"
-                        >
-                            <img
-                                src={cachedImageUrl || currentItem.imageUrl!}
-                                alt={currentItem.title || "系统公告图片"}
-                                className="max-h-[52vh] w-auto object-contain"
-                            />
-                        </button>
-                    ) : (
-                        <div className="flex justify-center overflow-hidden rounded-lg bg-[var(--studio-surface-soft)]">
-                            <Image
-                                src={cachedImageUrl || currentItem.imageUrl!}
-                                alt={currentItem.title || "系统公告图片"}
-                                className="max-h-[52vh] w-auto object-contain"
-                            />
-                        </div>
-                    )
-                ) : null}
-                {hasContent ? (
-                    <div className="whitespace-pre-wrap text-sm leading-7 text-[var(--studio-text)]">
-                        {currentItem.content}
-                    </div>
-                ) : null}
-                {!isImageOnly ? (
-                    <div className="border-t border-[var(--studio-line)] pt-2.5 text-xs text-[var(--studio-faint)]">
-                        {currentItem.publishedAt
-                            ? translate("notification.published", { value0: new Date(currentItem.publishedAt).toLocaleString(currentLanguageTag()) })
-                            : translate("notification.created", { value0: new Date(currentItem.createdAt).toLocaleString(currentLanguageTag()) })}
-                    </div>
-                ) : null}
-            </div>
-        </Modal>
+        <AnnouncementStageModal
+            items={popupItems}
+            activeIndex={safeIndex}
+            onActiveIndexChange={setActiveIndex}
+            maskClosable={false}
+            disableClose={isBusy}
+            showUnreadBadge
+            onClose={handleCloseOnce}
+            primaryLabel={hasTarget ? actionLabel : translate("notification.gotIt")}
+            primaryDisabled={hasTarget ? isBusy : pendingAction === "today" || pendingAction === "all"}
+            primaryLoading={!hasTarget && pendingAction === "dismiss"}
+            onPrimaryAction={hasTarget ? handleTryAction : (item) => void handleDismissForever(item)}
+            onPosterClick={hasTarget ? handleTryAction : undefined}
+            secondaryActions={secondaryActions}
+        />
     );
 }

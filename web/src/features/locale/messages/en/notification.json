@@ -6,5 +6,15 @@
     "markAllRead": "Mark all read",
     "noContent": "No content",
     "published": "Published: {value0}",
-    "created": "Created: {value0}"
+    "created": "Created: {value0}",
+    "gotIt": "Got it",
+    "imageLoadFailed": "Announcement image failed to load",
+    "retry": "Retry",
+    "systemAnnouncement": "Announcement",
+    "closeAnnouncement": "Close announcement",
+    "previousAnnouncement": "Previous announcement",
+    "nextAnnouncement": "Next announcement",
+    "suppressToday": "Don't show today",
+    "dismissForever": "Don't show again",
+    "dismissAllForever": "Dismiss all"
 }
