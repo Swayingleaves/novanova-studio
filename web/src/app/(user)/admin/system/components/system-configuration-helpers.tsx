@@ -165,13 +165,24 @@ export function cloneObjectStorages(storages: ObjectStorageConfig[]) {
     return storages.map((storage) => ({ ...storage }));
 }
 
+const SEED_AUDIO_DEFAULT_CAPABILITIES: Record<string, string[]> = {
+    "seed-audio-1.5": ["audio-generation"],
+    "seed-audio-1.5-video-to-audio": ["video-to-audio"],
+    "seed-audio-1.5-video-dubbing": ["video-dubbing"],
+    "seed-audio-1.5-audio-separation": ["audio-separation"],
+};
+
 export function createDraftModelConfig(channelId: string, modelName: string, modelType: ModelCapability, apiFormat?: ApiCallFormat): ServerModelConfig {
+    const seedAudioCapability =
+        modelType === "audio" && apiFormat === "evolink"
+            ? SEED_AUDIO_DEFAULT_CAPABILITIES[modelName.trim().toLowerCase()]
+            : undefined;
     return {
         id: `draft-${nanoid()}`,
         channelId,
         modelName,
         modelType,
-        capabilities: apiFormat === "nana" ? nanaDefaultCapabilities(modelName, modelType) : [],
+        capabilities: seedAudioCapability ? [...seedAudioCapability] : apiFormat === "nana" ? nanaDefaultCapabilities(modelName, modelType) : [],
         defaultModel: false,
         enabled: true,
         sortOrder: 0,

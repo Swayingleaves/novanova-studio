@@ -1728,7 +1728,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                                     <div>
                                                                         <div className="text-sm font-semibold">按实扣费用（usage.cost.cny）多退少补</div>
                                                                         <p className="mt-0.5 text-xs text-[var(--studio-muted)]">
-                                                                            默认关闭。开启后，图片与视频任务完成时若响应包含有效的 usage.cost.cny，将按下方换算规则计算实际积分，并与预扣积分执行多退少补（优先于 Token 结算；缺失 cost.cny 或 &lt;= 0 时保留预扣不变；补扣允许扣成负数）。
+                                                                            默认关闭。开启后，图片、视频与音频任务完成时若响应包含有效的 usage.cost.cny，将按下方换算规则计算实际积分，并与预扣积分执行多退少补（优先于 Token 结算；缺失 cost.cny 或 &lt;= 0 时保留预扣不变；补扣允许扣成负数）。
                                                                         </p>
                                                                     </div>
                                                                     <Switch
@@ -3259,12 +3259,14 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                 <InputNumber<string> min="0" stringMode precision={6} value={String(editingModelConfig.creditCost)} className="w-full!" onChange={(value) => updateEditingModelConfig({ creditCost: creditText(value || "0") })} />
                                             </div>
                                         )}
-                                        {isImage ? (
+                                        {isImage || isAudio ? (
                                             <div>
-                                                <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
-                                                    {translate("appShell.concurrency")}
-                                                    <Info className="size-3.5 text-[var(--studio-muted)]" />
-                                                </div>
+                                                <label className="mb-1.5 block text-sm font-semibold">
+                                                    <span className="inline-flex items-center gap-1.5">
+                                                        {translate("appShell.concurrency")}
+                                                        <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                                    </span>
+                                                </label>
                                                 <InputNumber
                                                     min={1}
                                                     precision={0}

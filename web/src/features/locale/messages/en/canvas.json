@@ -1051,5 +1051,15 @@
     "defaultImageFileName": "image",
     "defaultVideoFileName": "video",
     "defaultAudioFileName": "audio",
-    "defaultScriptFileName": "script"
+    "defaultScriptFileName": "script",
+    "seedAudioSubtitles": "Subtitles",
+    "seedAudioViewSubtitles": "View and extract subtitles",
+    "seedAudioTargetSubtitles": "Target subtitles",
+    "seedAudioSourceSubtitles": "Source subtitles",
+    "seedAudioExtractToTextNode": "Extract as text node",
+    "seedAudioVoiceLibrary": "Voices",
+    "seedAudioTargetLanguage": "Target language",
+    "seedAudioTrackType": "Track type",
+    "seedAudioDerivedVideo": "Derived video",
+    "seedAudioPcmDownloadOnly": "Browser cannot play raw PCM audio directly"
 }

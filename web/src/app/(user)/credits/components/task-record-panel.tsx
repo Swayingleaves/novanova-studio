@@ -5,8 +5,10 @@ import dayjs, { type Dayjs } from "dayjs";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "@/features/locale/use-translation";
 import { Button, Empty, Input, Modal, Pagination, Segmented, Skeleton, Table, Tag, DatePicker, type TableProps } from "antd";
-import { AudioLines, Copy, Image as ImageIcon, Play, Search, Video } from "lucide-react";
+import { AudioLines, Captions, Copy, Download, Image as ImageIcon, Play, Search, Video } from "lucide-react";
 
+import { getAiTaskInfo } from "@/services/api/server-ai-task";
+import { formatTrackTypeLabel } from "@/features/generation/lib/evolink-seed-audio";
 import { listAdminTaskRecords, listTaskRecords, type ServerAdminTaskRecord, type ServerTaskRecord } from "@/services/api/server-credits";
 import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-button";
 import { ImageListThumbnail } from "@/features/generation/components/image-list-thumbnail";
@@ -512,13 +514,7 @@ function TaskRecordResult({ record, onPreview, onExpired }: { record: ServerTask
         return <video key={record.resultUrls[0]} src={record.resultUrls[0]} controls playsInline className="mx-auto max-h-[420px] w-full rounded-lg bg-black" onError={() => onExpired(record.taskId)} />;
     }
     if (record.taskType === "audio") {
-        return (
-            <div className="space-y-2 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] p-4">
-                {record.resultUrls.map((url) => (
-                    <audio key={url} src={url} controls preload="metadata" className="w-full" onError={() => onExpired(record.taskId)} />
-                ))}
-            </div>
-        );
+        return <AudioTaskResultView record={record} onExpired={onExpired} />;
     }
     return (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -532,6 +528,125 @@ function TaskRecordResult({ record, onPreview, onExpired }: { record: ServerTask
                     <img src={url} alt="" loading="lazy" className="aspect-square w-full object-cover" onError={() => onExpired(record.taskId)} />
                 </button>
             ))}
+        </div>
+    );
+}
+
+type AudioDetailSubtitle = { format?: string; url?: string };
+type AudioDetailItem = {
+    url?: string;
+    mimeType?: string;
+    trackType?: string;
+    description?: string;
+    video?: { url?: string };
+    subtitles?: AudioDetailSubtitle[];
+    sourceSubtitles?: AudioDetailSubtitle[];
+};
+
+function isPcmAudioUrl(url: string, mimeType?: string): boolean {
+    return Boolean(mimeType?.toLowerCase().includes("pcm")) || /\.pcm(?:[?#]|$)/i.test(url);
+}
+
+/** 音频任务详情结果视图：支持多轨标签、PCM 降级下载、伴生视频播放及 SRT/JSONL 字幕下载。 */
+function AudioTaskResultView({ record, onExpired }: { record: TaskRecordView; onExpired: (taskId: string) => void }) {
+    const [detailItems, setDetailItems] = useState<AudioDetailItem[] | null>(null);
+
+    useEffect(() => {
+        let cancelled = false;
+        setDetailItems(null);
+        void getAiTaskInfo(record.taskId)
+            .then((task) => {
+                if (cancelled) return;
+                const data = task.resultData && typeof task.resultData === "object" ? (task.resultData as Record<string, unknown>) : null;
+                if (!data) return;
+                const rawItems = Array.isArray(data.items) ? (data.items as AudioDetailItem[]) : data.item && typeof data.item === "object" ? [data.item as AudioDetailItem] : [];
+                const valid = rawItems.filter((entry) => entry && typeof entry.url === "string" && entry.url);
+                if (valid.length > 0) setDetailItems(valid);
+            })
+            .catch(() => {
+                // 静默回退至列表提供的 resultUrls
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [record.taskId]);
+
+    const items: AudioDetailItem[] =
+        detailItems && detailItems.length > 0
+            ? detailItems
+            : record.resultUrls.map((url) => ({ url }));
+
+    return (
+        <div className="space-y-3 rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] p-4">
+            {items.map((item, idx) => {
+                const url = item.url || "";
+                const isPcm = isPcmAudioUrl(url, item.mimeType);
+                const label = item.trackType ? formatTrackTypeLabel(item.trackType, idx) : items.length > 1 ? `音轨 ${idx + 1}` : "";
+                const targetSubs = (item.subtitles || []).filter((s) => s.url);
+                const sourceSubs = (item.sourceSubtitles || []).filter((s) => s.url);
+                return (
+                    <div key={`${url}-${idx}`} className="space-y-2 rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface)] p-3">
+                        {label || item.description ? (
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                                {label ? <span className="rounded bg-[var(--studio-surface-raised)] px-2 py-0.5 font-medium text-[var(--studio-ink)]">{label}</span> : null}
+                                {item.description ? <span className="text-[var(--studio-muted)]">{item.description}</span> : null}
+                            </div>
+                        ) : null}
+                        {isPcm ? (
+                            <div className="flex items-center justify-between gap-2 text-xs text-[var(--studio-muted)]">
+                                <span>原始 PCM 格式不支持浏览器直接播放</span>
+                                <a
+                                    href={url}
+                                    download={`audio-track-${idx + 1}.pcm`}
+                                    className="inline-flex items-center gap-1 rounded-md border border-[var(--studio-line-strong)] bg-[var(--studio-surface-raised)] px-2.5 py-1 text-xs! text-[var(--studio-ink)]! hover:bg-[var(--studio-surface-hover)]"
+                                >
+                                    <Download className="size-3.5" />
+                                    下载 PCM
+                                </a>
+                            </div>
+                        ) : (
+                            <audio src={url} controls preload="metadata" className="w-full" onError={() => onExpired(record.taskId)} />
+                        )}
+                        {targetSubs.length > 0 || sourceSubs.length > 0 ? (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                <Captions className="size-3.5 text-[var(--studio-muted)]" />
+                                {targetSubs.map((sub, sIdx) => (
+                                    <a
+                                        key={`t-${sIdx}`}
+                                        href={sub.url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        download
+                                        className="inline-flex items-center gap-1 rounded border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] px-2 py-0.5 text-[11px] text-[var(--studio-text)] hover:bg-[var(--studio-surface-hover)]"
+                                    >
+                                        <Download className="size-3" />
+                                        字幕 .{(sub.format || "srt").toLowerCase()}
+                                    </a>
+                                ))}
+                                {sourceSubs.map((sub, sIdx) => (
+                                    <a
+                                        key={`s-${sIdx}`}
+                                        href={sub.url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        download
+                                        className="inline-flex items-center gap-1 rounded border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] px-2 py-0.5 text-[11px] text-[var(--studio-muted)] hover:bg-[var(--studio-surface-hover)]"
+                                    >
+                                        <Download className="size-3" />
+                                        原语言 .{(sub.format || "srt").toLowerCase()}
+                                    </a>
+                                ))}
+                            </div>
+                        ) : null}
+                        {item.video?.url ? (
+                            <div className="space-y-1.5 border-t border-[var(--studio-line)] pt-2">
+                                <div className="text-xs font-medium text-[var(--studio-muted)]">伴生合成视频</div>
+                                <video src={item.video.url} controls playsInline preload="metadata" className="max-h-[320px] w-full rounded-md bg-black" />
+                            </div>
+                        ) : null}
+                    </div>
+                );
+            })}
         </div>
     );
 }

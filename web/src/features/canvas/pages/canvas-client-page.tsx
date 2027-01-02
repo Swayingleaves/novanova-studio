@@ -31,6 +31,7 @@ import { cancelCompositionTask, waitVideoCompositionTask, type VideoCompositionT
 import { usePromptOptimization } from "@/features/generation/hooks/use-prompt-optimization";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
 import { resolveEvolinkMidjourneyVersion, validateMidjourneyParams } from "@/features/generation/lib/evolink-midjourney";
+import { buildSeedAudioTaskParameters, reconcileSeedAudioSlots, resolveEvolinkSeedAudioMode, SEED_AUDIO_MODE_SPECS, validateSeedAudioGeneration } from "@/features/generation/lib/evolink-seed-audio";
 import { resolveSupportedImageResolution } from "@/features/generation/lib/image-billing";
 import { normalizeVideoGenerationCount } from "@/features/generation/components/video-settings-panel";
 import { availableVideoModelsForMode, availableVideoResolutions, readVideoModelBillingConfiguration, quoteVideoGeneration, reconcileVideoSettingsForModel, resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
@@ -43,7 +44,8 @@ import { downloadMedia, resolveMediaBlob } from "@/features/storage/services/med
 import { createMediaDownloadFileName } from "@/features/storage/services/media-download-name";
 import { isAudioFile, readAudioMetadata, uploadAudioFile } from "@/features/storage/services/audio-storage";
 import { getMediaBlob, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/features/storage/services/file-storage";
-import { findMissingReferenceObjectStorageAudios, findMissingReferenceObjectStorageImages, uploadMissingReferenceAudiosToObjectStorage, uploadMissingReferenceImagesToObjectStorage } from "@/features/storage/services/reference-object-storage";
+import { mergeAudioReferences } from "../utils/audio-references";
+import { findMissingReferenceObjectStorageAudios, findMissingReferenceObjectStorageImages, findMissingReferenceObjectStorageVideos, uploadMissingReferenceAudiosToObjectStorage, uploadMissingReferenceImagesToObjectStorage, uploadMissingReferenceVideosToObjectStorage } from "@/features/storage/services/reference-object-storage";
 import { nanoid } from "nanoid";
 import { getDataUrlByteSize } from "@/features/generation/lib/image-utils";
 import { canvasThemes, type CanvasBackgroundMode } from "@/shared/lib/canvas-theme";
@@ -126,7 +128,7 @@ import { createStoryboardAssetGenerationState, readStoryboardAssetGenerationProg
 import { type CanvasAssistantImage, type CanvasBackgroundLabel, type CanvasBackgroundLabelSelection, type CanvasBackgroundNode, type CanvasDirectorDeskNode, type CanvasDirectorDeskExportSource, type CanvasDirectorDeskProject, type CanvasAssistantAction, type CanvasAssistantMessage, type CanvasAssistantSession, type CanvasAssetCardData, type CanvasAssetCardNode, type CanvasConnection, type CanvasImageNode, type CanvasSettingGraphSkillSnapshot, type CanvasNode as CanvasDomainNode, type CanvasNodeKind, type CanvasStoryboardNode, type CanvasStoryboardAssetGenerationSettings, type CanvasStoryboardAssetGenerationState, type CanvasVideoCompositionNode, type CanvasVideoNode, type ConnectionHandle, type ContextMenuState, type CanvasPoint, type SelectionBox, type CanvasViewTransform } from "../types";
 import type { ReferenceImage } from "@/features/generation/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/features/generation/types/media";
-import { NODE_STATUS_SUCCESS, VIDEO_NODE_MAX_HEIGHT, VIDEO_NODE_MAX_WIDTH, applyStoryboardCreditCharge, applyVideoCompositionTaskToNodes, audioAttributes, bindAbortSignal, buildAssetCardDataFromPayload, buildGenerationConfig, buildImageGenerationAttributes, canceledCanvasGenerationResult, canvasActualGenerationArguments, canvasError, canvasGenerationResult, collectStoryboardCompositionAssets, connectionHandlesForCreatedNode, createRightToLeftConnection, extractPlanTaskIdFromCallId, failedCanvasGenerationResult, findStoryboardScriptSource, generationTaskName, generationVideoReferenceAttributes, hydrateAssistantImages, hydrateCanvasImages, imageAttributes, imageExtension, isGenerationCanceled, isVideoCompositionPollingCanceled, markTaskNodeFailed, markVideoCompositionTaskFailed, mergeCanvasGenerationResults, mergeHydratedMedia, mergeUniqueReferences, readCanvasGenerationMode, readStoryboardVideoReferences, replaceCanvasNodeWithText, replaceStoryboardGenerationResult, resolveAssetForCardNode, resolveGenerationReferences, resolveVideoGenerationReferences, resumeStoryboardAssetGeneration, sameNodeIdSet, sameNodeIds, settlePlan, sliceWaveformPeaks, sourceNodeReferenceImages, type CanvasNodeGenerationFailure, uniqueReferenceImages, updateNodeWithTaskResult, uploadCanvasMediaNode, uploadNodeMediaToObjectStorage, validateStoryboardComposition, videoAttributes, withCanvasArgumentSources, withNodeImageObjectUrl } from "@/features/canvas/utils/canvas-page-helpers";
+import { NODE_STATUS_SUCCESS, VIDEO_NODE_MAX_HEIGHT, VIDEO_NODE_MAX_WIDTH, applyCompletedAudioTaskToCanvas, applyStoryboardCreditCharge, applyVideoCompositionTaskToNodes, audioAttributes, bindAbortSignal, buildAssetCardDataFromPayload, buildGenerationConfig, buildImageGenerationAttributes, canceledCanvasGenerationResult, canvasActualGenerationArguments, canvasError, canvasGenerationResult, collectStoryboardCompositionAssets, connectionHandlesForCreatedNode, createRightToLeftConnection, extractPlanTaskIdFromCallId, failedCanvasGenerationResult, findStoryboardScriptSource, generationTaskName, generationVideoReferenceAttributes, hydrateAssistantImages, hydrateCanvasImages, imageAttributes, imageExtension, isGenerationCanceled, isVideoCompositionPollingCanceled, markTaskNodeFailed, markVideoCompositionTaskFailed, mergeCanvasGenerationResults, mergeHydratedMedia, mergeUniqueReferences, readCanvasGenerationMode, readStoryboardVideoReferences, replaceCanvasNodeWithText, replaceStoryboardGenerationResult, resolveAssetForCardNode, resolveGenerationReferences, resolveVideoGenerationReferences, resumeStoryboardAssetGeneration, sameNodeIdSet, sameNodeIds, settlePlan, sliceWaveformPeaks, sourceNodeReferenceImages, type CanvasNodeGenerationFailure, uniqueReferenceImages, updateNodeWithTaskResult, uploadCanvasMediaNode, uploadNodeMediaToObjectStorage, validateStoryboardComposition, videoAttributes, withCanvasArgumentSources, withNodeImageObjectUrl } from "@/features/canvas/utils/canvas-page-helpers";
 
 // 三维编辑器只在打开导演台时加载，避免普通画布提前加载模型运行库。
 const DirectorDeskWorkspace = dynamic(() => import("@/app/(user)/canvas/director-desk/director-desk-workspace").then((module) => module.DirectorDeskWorkspace), { ssr: false });
@@ -493,12 +495,35 @@ function CanvasWorkspacePage() {
     );
     const videoNodeSupportsAudio = useCallback(
         (node: CanvasDomainNode) => {
+            if (isAudioNode(node)) {
+                const audioModel = node.content.model || canvasEffectiveConfig.audioModel;
+                const seedAudioMode = resolveEvolinkSeedAudioMode(canvasEffectiveConfig, audioModel);
+                return Boolean(seedAudioMode && SEED_AUDIO_MODE_SPECS[seedAudioMode].maxAudios > 0);
+            }
             if (!isVideoNode(node)) return false;
             const cfg = buildGenerationConfig(canvasEffectiveConfig, node, "video");
             return Boolean(cfg.modelCapabilities.find((item) => item.model === cfg.model)?.capabilities.includes("audio-input"));
         },
         [canvasEffectiveConfig],
     );
+    const applyAudioTaskResultAtomic = useCallback(
+        (nodeId: string, completed: import("@/services/api/server-ai-task").ServerAiTask) => {
+            const existingConnectionIds = new Set(connectionsRef.current.map((conn) => conn.id));
+            const snapshot = applyCompletedAudioTaskToCanvas(nodesRef.current, connectionsRef.current, nodeId, completed);
+            const derivedConnections = snapshot.connections.filter((conn) => !existingConnectionIds.has(conn.id));
+            setNodes((prev) => applyCompletedAudioTaskToCanvas(prev, connectionsRef.current, nodeId, completed).nodes);
+            if (derivedConnections.length > 0) {
+                setConnections((prev) => {
+                    const seen = new Set(prev.map((conn) => conn.id));
+                    const additions = derivedConnections.filter((conn) => !seen.has(conn.id));
+                    return additions.length > 0 ? [...prev, ...additions] : prev;
+                });
+            }
+            return snapshot;
+        },
+        [],
+    );
+    const [subtitleNodeId, setSubtitleNodeId] = useState<string | null>(null);
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [assetPickerDefaultTab, setAssetPickerDefaultTab] = useState<string | undefined>(undefined);
@@ -993,7 +1018,11 @@ function CanvasWorkspacePage() {
                     continue;
                 }
                 if (task.status === "success") {
-                    setNodes((prev) => updateNodeWithTaskResult(prev, node.id, task));
+                    if (isAudioNode(node)) {
+                        applyAudioTaskResultAtomic(node.id, task);
+                    } else {
+                        setNodes((prev) => updateNodeWithTaskResult(prev, node.id, task));
+                    }
                     continue;
                 }
                 if (task.status !== "pending" && task.status !== "running") {
@@ -1006,7 +1035,11 @@ function CanvasWorkspacePage() {
                     onProgress: (current) => setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { progress: current.progress || 0 }) : item))),
                 })
                     .then((completed) => {
-                        setNodes((prev) => updateNodeWithTaskResult(prev, node.id, completed));
+                        if (isAudioNode(node)) {
+                            applyAudioTaskResultAtomic(node.id, completed);
+                        } else {
+                            setNodes((prev) => updateNodeWithTaskResult(prev, node.id, completed));
+                        }
                     })
                     .catch((error) => {
                         setNodes((prev) => markTaskNodeFailed(prev, node.id, error instanceof Error ? error.message : translate("canvas.failedToRecoverGeneration")));
@@ -1392,6 +1425,9 @@ function CanvasWorkspacePage() {
                     || canvasEffectiveConfig.videoModels.find((candidate) => supportsAudioAndMode(candidate, false))
                     || ""
                 : "";
+            const defaultVideoToAudioModel = type === "audio" && sourceNodes.some(isVideoNode)
+                ? effectiveConfig.audioModels.find((candidate) => resolveEvolinkSeedAudioMode(effectiveConfig, candidate) === "video-to-audio") || ""
+                : "";
             const settingGraph = settingGraphSkill
                 ? ({
                       id: settingGraphSkill.id,
@@ -1405,6 +1441,7 @@ function CanvasWorkspacePage() {
                 ...createCanvasNode(type, pending.position, {
                     ...(defaultStoryboardModel ? { model: defaultStoryboardModel } : {}),
                     ...(defaultAudioVideoModel ? { model: defaultAudioVideoModel } : {}),
+                    ...(defaultVideoToAudioModel ? { model: defaultVideoToAudioModel } : {}),
                     ...(initialVideoMode ? { videoGenerationMode: initialVideoMode } : {}),
                     ...(settingGraph ? { settingGraph, size: settingGraph.aspectRatio, count: 1 } : {}),
                 }, effectiveConfig.size),
@@ -1535,9 +1572,13 @@ function CanvasWorkspacePage() {
     const promptPanelNode = dialogNode && dialogNode.id !== angleImageNode?.id && selectedNodeIds.size <= 1 && !selectionBox && !isStoryboardNode(dialogNode) && !isVideoCompositionNode(dialogNode) && !isDirectorDeskNode(dialogNode) ? dialogNode : null;
     const promptPanelCanGenerateWithoutPrompt = useMemo(() => {
         if (!promptPanelNode) return false;
+        if (isAudioNode(promptPanelNode)) {
+            const audioModel = promptPanelNode.content.model || effectiveConfig.audioModel;
+            return resolveEvolinkSeedAudioMode(effectiveConfig, audioModel) === "video-dubbing";
+        }
         if (!isImageNode(promptPanelNode) || !promptPanelNode.generation.settingGraph) return false;
         return hasNodeGenerationInputs(promptPanelNode.id, nodes, connections, { assets });
-    }, [assets, connections, nodes, promptPanelNode, translate.locale]);
+    }, [assets, connections, effectiveConfig, nodes, promptPanelNode, translate.locale]);
     const promptEditorHeight = useCanvasUiStore((state) => state.promptEditorHeight);
     const angleCreditCost = useMemo(() => {
         if (!angleImageNode) return null;
@@ -3826,7 +3867,7 @@ function CanvasWorkspacePage() {
     const downloadNodeImage = useCallback(
         (node: CanvasDomainNode) => {
             if (isAudioNode(node) && node.content.source) {
-                const baseName = (node.title || translate("canvas.audio")).replace(/\.(mp3|wav)$/i, "");
+                const baseName = (node.title || translate("canvas.audio")).replace(/\.(mp3|wav|ogg|opus|pcm)$/i, "");
                 if (isAudioNodeTrimmed(node.content)) {
                     const range = audioNodeTrimRange(node.content);
                     void (async () => {
@@ -3836,7 +3877,15 @@ function CanvasWorkspacePage() {
                     })().catch((error) => message.error(error instanceof Error ? error.message : translate("canvas.failedToDownloadAudio")));
                     return;
                 }
-                void downloadMedia({ storageKey: node.content.storageKey, url: node.content.source }, `${baseName}.${node.content.mimeType?.includes("wav") ? "wav" : "mp3"}`).catch((error) =>
+                const mime = (node.content.mimeType || "").toLowerCase();
+                const ext = mime.includes("wav")
+                    ? "wav"
+                    : mime.includes("ogg") || mime.includes("opus")
+                        ? "ogg"
+                        : mime.includes("pcm")
+                            ? "pcm"
+                            : "mp3";
+                void downloadMedia({ storageKey: node.content.storageKey, url: node.content.source }, `${baseName}.${ext}`).catch((error) =>
                     message.error(error instanceof Error ? error.message : translate("canvas.failedToDownloadAudio")),
                 );
                 return;
@@ -6530,6 +6579,9 @@ function CanvasWorkspacePage() {
 
     const handleRetryNode = useCallback(
         async (node: CanvasDomainNode, externalSignal?: AbortSignal): Promise<CanvasAgentToolResult> => {
+            if (isAudioNode(node)) {
+                return handleGenerateAudio(node, node.content.prompt || "");
+            }
             if (isStoryboardNode(node)) {
                 return failedCanvasGenerationResult(node.id, canvasError("configuration", translate("canvas.regenerateInTheStoryboardNode")));
             }
@@ -7396,14 +7448,16 @@ function CanvasWorkspacePage() {
             },
         ): Promise<CanvasAgentToolResult> => {
             const text = prompt.trim();
-            if (!text) {
-                if (!options?.silentValidationToast) message.warning(translate("canvas.speechPromptPlaceholder"));
-                return failedCanvasGenerationResult(node.id, canvasError("invalid_parameter", translate("canvas.speechPromptPlaceholder"), "prompt"));
-            }
             const model = node.content.model || effectiveConfig.audioModel;
             if (!model || !isAiConfigReady(effectiveConfig, model)) {
                 if (!options?.silentValidationToast) message.warning(translate("canvas.selectAudioModel"));
                 return failedCanvasGenerationResult(node.id, canvasError("configuration", translate("canvas.selectAudioModel")));
+            }
+            const seedAudioMode = resolveEvolinkSeedAudioMode(effectiveConfig, model);
+            const seedAudioSpec = seedAudioMode ? SEED_AUDIO_MODE_SPECS[seedAudioMode] : null;
+            if (!text && !(seedAudioSpec && !seedAudioSpec.promptRequired)) {
+                if (!options?.silentValidationToast) message.warning(translate("canvas.speechPromptPlaceholder"));
+                return failedCanvasGenerationResult(node.id, canvasError("invalid_parameter", translate("canvas.speechPromptPlaceholder"), "prompt"));
             }
             if (isGenerationRunning(node.id)) {
                 return failedCanvasGenerationResult(node.id, canvasError("configuration", translate("canvas.nodeIsGeneratingWaitForCompletion")));
@@ -7412,36 +7466,139 @@ function CanvasWorkspacePage() {
             const pitch = clampSpeechPitch(node.content.pitch);
             const volume = clampSpeechVolume(node.content.volume);
             const language = clampSpeechLanguage(node.content.language);
-            const speechContext = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, text, { assets: useAssetStore.getState().assets });
+            const speechContext = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, text, {
+                assets: useAssetStore.getState().assets,
+                supportsAudioInput: Boolean(seedAudioSpec && seedAudioSpec.maxAudios > 0),
+            });
+            const mergedAudioContext = mergeAudioNodePersistedReferences(node, speechContext);
+
+            if (seedAudioMode && seedAudioSpec) {
+                const validation = validateSeedAudioGeneration({
+                    mode: seedAudioMode,
+                    prompt: mergedAudioContext.prompt.trim() || text,
+                    imageCount: mergedAudioContext.referenceImages.length,
+                    videoCount: mergedAudioContext.referenceVideos.length,
+                    videoDurationsSeconds: mergedAudioContext.referenceVideos.map((v) =>
+                        typeof v.durationMs === "number" && v.durationMs > 0 ? v.durationMs / 1000 : undefined,
+                    ),
+                    audioCount: mergedAudioContext.referenceAudios.length,
+                    audioDurationsSeconds: mergedAudioContext.referenceAudios.map((a) =>
+                        typeof a.durationMs === "number" && a.durationMs > 0 ? a.durationMs / 1000 : undefined,
+                    ),
+                    audioSizesBytes: mergedAudioContext.referenceAudios.map((a) => a.bytes),
+                    settings: node.content.seedAudio,
+                });
+                if (!validation.valid) {
+                    const errorMessage = validation.errors[0] || "参数校验未通过";
+                    if (!options?.silentValidationToast) message.warning(errorMessage);
+                    return failedCanvasGenerationResult(node.id, canvasError("invalid_parameter", errorMessage));
+                }
+            }
+
             let referenceImages: ReferenceImage[] | null;
             let referenceAudios: ReferenceAudio[] | null;
+            let referenceVideos: ReferenceVideo[] = mergedAudioContext.referenceVideos;
             if (options?.preparedReferences) {
                 referenceImages = options.preparedReferences.referenceImages;
                 referenceAudios = options.preparedReferences.referenceAudios;
             } else if (options?.skipReferenceUploadPrompt) {
-                const hasMissingImages = findMissingReferenceObjectStorageImages(speechContext.referenceImages).length > 0;
-                const hasMissingAudios = findMissingReferenceObjectStorageAudios(speechContext.referenceAudios).length > 0;
-                if (hasMissingImages || hasMissingAudios) {
+                const hasMissingImages = findMissingReferenceObjectStorageImages(mergedAudioContext.referenceImages).length > 0;
+                const hasMissingAudios = findMissingReferenceObjectStorageAudios(mergedAudioContext.referenceAudios).length > 0;
+                const hasMissingVideos = seedAudioMode
+                    ? findMissingReferenceObjectStorageVideos(
+                          referenceVideos.map((v) => ({
+                              sourceUrl: v.url,
+                              storageKey: v.storageKey,
+                              mimeType: v.type,
+                              objectStorage: v.objectStorage,
+                          })),
+                      ).length > 0
+                    : false;
+                if (hasMissingImages || hasMissingAudios || hasMissingVideos) {
                     return failedCanvasGenerationResult(node.id, canvasError("configuration", translate("canvas.batchExecuteSkippedReferenceNotReady")));
                 }
-                referenceImages = speechContext.referenceImages;
-                referenceAudios = speechContext.referenceAudios;
+                referenceImages = mergedAudioContext.referenceImages;
+                referenceAudios = mergedAudioContext.referenceAudios;
             } else {
-                referenceImages = await ensureVideoReferenceImagesObjectStorage(speechContext.referenceImages);
+                referenceImages = await ensureVideoReferenceImagesObjectStorage(mergedAudioContext.referenceImages);
                 if (!referenceImages) return canceledCanvasGenerationResult();
-                referenceAudios = await ensureVideoReferenceAudiosObjectStorage(speechContext.referenceAudios);
+                referenceAudios = await ensureVideoReferenceAudiosObjectStorage(mergedAudioContext.referenceAudios);
                 if (!referenceAudios) return canceledCanvasGenerationResult();
+                if (seedAudioMode && referenceVideos.length > 0) {
+                    const missingVideoInputs = findMissingReferenceObjectStorageVideos(
+                        referenceVideos.map((v) => ({
+                            sourceUrl: v.url,
+                            storageKey: v.storageKey,
+                            mimeType: v.type,
+                            objectStorage: v.objectStorage,
+                        })),
+                    );
+                    if (missingVideoInputs.length > 0) {
+                        const uploadKey = "canvas-seed-audio-video-upload";
+                        message.open({ key: uploadKey, type: "loading", content: "正在上传参考视频至对象存储...", duration: 0 });
+                        try {
+                            const uploadedVideos = await uploadMissingReferenceVideosToObjectStorage(
+                                referenceVideos.map((v) => ({
+                                    sourceUrl: v.url,
+                                    storageKey: v.storageKey,
+                                    mimeType: v.type,
+                                    objectStorage: v.objectStorage,
+                                })),
+                            );
+                            referenceVideos = referenceVideos.map((v, idx) => ({
+                                ...v,
+                                objectStorage: uploadedVideos[idx]?.objectStorage ?? v.objectStorage,
+                            }));
+                            message.success({ key: uploadKey, content: "参考视频上传完成", duration: 2 });
+                        } catch (uploadError) {
+                            message.error({ key: uploadKey, content: uploadError instanceof Error ? uploadError.message : "参考视频上传失败", duration: 4 });
+                            return failedCanvasGenerationResult(node.id, readAiTaskError(uploadError));
+                        }
+                    }
+                }
             }
+
             const controller = startGenerationRequest(node.id, node.id, node.id);
             setRunningNodeId(node.id);
-            setNodes((prev) => prev.map((item) => (item.id === node.id ? applyCanvasNodeAttributes(item, { status: NODE_STATUS_LOADING, errorDetails: "", prompt: text, model, speed, pitch, volume, language }) : item)));
+            const reconciledSlots = seedAudioMode && seedAudioSpec
+                ? reconcileSeedAudioSlots(node.content.seedAudio?.audioSlots, referenceAudios.length, { allowSpeakers: seedAudioSpec.allowSpeakers })
+                : undefined;
+            const nextSeedAudioSettings = seedAudioMode
+                ? { ...(node.content.seedAudio || {}), audioSlots: reconciledSlots }
+                : undefined;
+
+            setNodes((prev) =>
+                prev.map((item) =>
+                    item.id === node.id
+                        ? applyCanvasNodeAttributes(item, {
+                              status: NODE_STATUS_LOADING,
+                              errorDetails: "",
+                              prompt: text,
+                              model,
+                              speed,
+                              pitch,
+                              volume,
+                              language,
+                              ...(nextSeedAudioSettings ? { seedAudio: nextSeedAudioSettings } : {}),
+                          })
+                        : item,
+                ),
+            );
             try {
+                const taskParameters: Record<string, unknown> = seedAudioMode
+                    ? {
+                          seedAudio: buildSeedAudioTaskParameters(seedAudioMode, {
+                              audioReferenceCount: referenceAudios.length,
+                              settings: nextSeedAudioSettings,
+                          }),
+                      }
+                    : { speed, pitch, volume, language };
                 const task = await createAiTask({
                     taskType: "audio",
-                    prompt: speechContext.prompt.trim() || text,
+                    prompt: mergedAudioContext.prompt.trim() || text,
                     model,
                     generationSource: "canvas",
-                    parameters: { speed, pitch, volume, language },
+                    parameters: taskParameters,
                     references: referenceImages.map((image) => ({
                         id: image.id,
                         name: image.name,
@@ -7449,6 +7606,17 @@ function CanvasWorkspacePage() {
                         storageKey: image.storageKey,
                         url: image.objectStorage?.url || image.url || (/^https?:\/\//i.test(image.dataUrl || "") ? image.dataUrl : undefined),
                     })),
+                    ...(seedAudioMode && referenceVideos.length > 0
+                        ? {
+                              videoReferences: referenceVideos.map((video) => ({
+                                  id: video.id,
+                                  name: video.name,
+                                  mimeType: video.type,
+                                  storageKey: video.storageKey,
+                                  url: video.objectStorage?.url || video.url,
+                              })),
+                          }
+                        : {}),
                     audioReferences: referenceAudios.map((audio) => ({
                         id: audio.id,
                         name: audio.name,
@@ -7465,6 +7633,14 @@ function CanvasWorkspacePage() {
                 }
                 setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { taskId: task.id }) : item)));
                 const completed = await waitAiTask(task.id, { signal: controller.signal });
+                if (seedAudioMode) {
+                    const appliedSnapshot = applyAudioTaskResultAtomic(node.id, completed);
+                    const createdIds = [
+                        ...appliedSnapshot.derivedAudioNodeIds,
+                        ...(appliedSnapshot.derivedVideoNodeId ? [appliedSnapshot.derivedVideoNodeId] : []),
+                    ];
+                    return canvasGenerationResult([node.id, ...createdIds], [], { mode: "audio", model, prompt: text });
+                }
                 const media = (completed.resultData as { item?: { url?: string; storageKey?: string; mimeType?: string; bytes?: number; durationMs?: number; objectStorage?: CanvasAudioNode["content"]["objectStorage"] } } | null)?.item;
                 if (!media?.url && !media?.storageKey) throw new Error(translate("common.generationFailed"));
                 setNodes((prev) => prev.map((current) => {
@@ -7489,7 +7665,7 @@ function CanvasWorkspacePage() {
                 setRunningNodeId((current) => (current === node.id ? null : current));
             }
         },
-        [effectiveConfig, ensureVideoReferenceAudiosObjectStorage, ensureVideoReferenceImagesObjectStorage, finishGenerationRequest, isAiConfigReady, isGenerationRunning, message, startGenerationRequest, translate],
+        [applyAudioTaskResultAtomic, effectiveConfig, ensureVideoReferenceAudiosObjectStorage, ensureVideoReferenceImagesObjectStorage, finishGenerationRequest, isAiConfigReady, isGenerationRunning, message, startGenerationRequest, translate],
     );
 
     const handleBatchExecuteSelection = useCallback(
@@ -7531,16 +7707,38 @@ function CanvasWorkspacePage() {
                     const nodeLabel = node.title || node.id;
                     if (isAudioNode(node)) {
                         const prompt = (node.content.prompt || "").trim();
-                        if (!prompt) {
-                            skipped.push({ title: nodeLabel, reason: translate("canvas.batchExecuteSkippedMissingPrompt") });
-                            continue;
-                        }
                         const model = node.content.model || effectiveConfig.audioModel;
                         if (!model || !isAiConfigReady(effectiveConfig, model)) {
                             skipped.push({ title: nodeLabel, reason: translate("canvas.batchExecuteSkippedMissingModel") });
                             continue;
                         }
-                        const ctx = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, prompt, { assets: liveAssets });
+                        const seedAudioMode = resolveEvolinkSeedAudioMode(effectiveConfig, model);
+                        const seedAudioSpec = seedAudioMode ? SEED_AUDIO_MODE_SPECS[seedAudioMode] : null;
+                        if (!prompt && !(seedAudioSpec && !seedAudioSpec.promptRequired)) {
+                            skipped.push({ title: nodeLabel, reason: translate("canvas.batchExecuteSkippedMissingPrompt") });
+                            continue;
+                        }
+                        const ctx = mergeAudioNodePersistedReferences(
+                            node,
+                            buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, prompt, {
+                                assets: liveAssets,
+                                supportsAudioInput: Boolean(seedAudioSpec && seedAudioSpec.maxAudios > 0),
+                            }),
+                        );
+                        if (seedAudioMode) {
+                            const hasMissingVideos = findMissingReferenceObjectStorageVideos(
+                                ctx.referenceVideos.map((v) => ({
+                                    sourceUrl: v.url,
+                                    storageKey: v.storageKey,
+                                    mimeType: v.type,
+                                    objectStorage: v.objectStorage,
+                                })),
+                            ).length > 0;
+                            if (hasMissingVideos) {
+                                skipped.push({ title: nodeLabel, reason: translate("canvas.batchExecuteSkippedReferenceNotReady") });
+                                continue;
+                            }
+                        }
                         const credits = requestCreditCost({ modelCosts: effectiveConfig.modelCosts, model, taskType: "audio", count: 1 });
                         charges.push({ model, credits });
                         plans.push({
@@ -8024,7 +8222,11 @@ function CanvasWorkspacePage() {
             void waitAiTask(taskId, {
                 onProgress: (current) => setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { progress: current.progress || 0 }) : item))),
             }).then((completed) => {
-                setNodes((prev) => updateNodeWithTaskResult(prev, node.id, completed));
+                if (isAudioNode(node)) {
+                    applyAudioTaskResultAtomic(node.id, completed);
+                } else {
+                    setNodes((prev) => updateNodeWithTaskResult(prev, node.id, completed));
+                }
             }).catch((error) => {
                 setNodes((prev) => markTaskNodeFailed(prev, node.id, error instanceof Error ? error.message : translate("canvas.failedToRecoverGeneration")));
             });
@@ -8658,6 +8860,7 @@ function CanvasWorkspacePage() {
                         if (isVideoNode(node)) setVideoTrimNodeId(node.id);
                         else setAudioTrimNodeId(node.id);
                     }}
+                    onOpenSubtitles={(node) => setSubtitleNodeId(node.id)}
                     onSplit={(node) => setSplitNodeId(node.id)}
                     onSplitPreset={(node, rows, columns) => void splitImageNode(node, { rows, columns })}
                     onViewImage={(node) => setPreviewNodeId(node.id)}
@@ -8771,6 +8974,21 @@ function CanvasWorkspacePage() {
                     audioTrimLoading={Boolean(audioTrimNodeId && audioTrimmingNodeId === audioTrimNodeId)}
                     videoTrimNode={videoTrimNodeId ? nodes.find((node) => node.id === videoTrimNodeId) || null : null}
                     videoTrimLoading={Boolean(videoTrimNodeId && videoTrimmingNodeId === videoTrimNodeId)}
+                    subtitleNode={subtitleNodeId ? nodes.find((node) => node.id === subtitleNodeId) || null : null}
+                    onCloseSubtitles={() => setSubtitleNodeId(null)}
+                    onExtractSubtitleToTextNode={(sourceNode, text, label) => {
+                        const pos = {
+                            x: sourceNode.frame.position.x + sourceNode.frame.width + 64,
+                            y: sourceNode.frame.position.y,
+                        };
+                        const textNode = createCanvasNode("text", pos, { content: text }, effectiveConfig.size);
+                        const titled = { ...textNode, title: label };
+                        const conn = createRightToLeftConnection(sourceNode.id, titled.id);
+                        setNodes((prev) => [...prev, titled]);
+                        setConnections((prev) => [...prev, conn]);
+                        setSelectedNodeIds(new Set([titled.id]));
+                        message.success("已提取字幕为文本节点");
+                    }}
                     splitNode={splitNode}
                     splitLoading={Boolean(splitNodeId && splittingNodeId === splitNodeId)}
                     previewNode={previewNode}
@@ -9029,11 +9247,89 @@ function CanvasWorkspacePage() {
     );
 }
 
+function mergeAudioNodePersistedReferences<
+    T extends { prompt: string; referenceImages: ReferenceImage[]; referenceVideos: ReferenceVideo[]; referenceAudios: ReferenceAudio[] },
+>(node: CanvasAudioNode, context: T): T {
+    const imgStorages = node.content.referenceObjectStorages || [];
+    const vidStorages = node.content.videoReferenceObjectStorages || [];
+
+    const imageKeys = new Set(
+        context.referenceImages.flatMap((img) => [img.storageKey, img.objectStorage?.url, img.url, img.dataUrl].filter(Boolean) as string[]),
+    );
+    const persistedImages: ReferenceImage[] = [];
+    (node.content.references || []).forEach((ref, idx) => {
+        const trimmed = (ref || "").trim();
+        if (!trimmed) return;
+        const matchedStorage = imgStorages.find((s) => s.url === trimmed || s.key === trimmed) || imgStorages[idx];
+        const key = matchedStorage?.key || trimmed;
+        const url = matchedStorage?.url || trimmed;
+        if (imageKeys.has(key) || imageKeys.has(url)) return;
+        imageKeys.add(key);
+        imageKeys.add(url);
+        persistedImages.push({
+            id: `${node.id}-persisted-image-${idx}`,
+            name: `参考图片${context.referenceImages.length + persistedImages.length + 1}`,
+            type: matchedStorage?.mimeType || "image/png",
+            dataUrl: url,
+            url,
+            storageKey: matchedStorage?.key,
+            objectStorage: matchedStorage,
+        });
+    });
+
+    const videoKeys = new Set(
+        context.referenceVideos.flatMap((vid) => [vid.storageKey, vid.objectStorage?.url, vid.url].filter(Boolean) as string[]),
+    );
+    const persistedVideos: ReferenceVideo[] = [];
+    (node.content.videoReferences || []).forEach((ref, idx) => {
+        const trimmed = (ref || "").trim();
+        if (!trimmed) return;
+        const matchedStorage = vidStorages.find((s) => s.url === trimmed || s.key === trimmed) || vidStorages[idx];
+        const key = matchedStorage?.key || trimmed;
+        const url = matchedStorage?.url || trimmed;
+        if (videoKeys.has(key) || videoKeys.has(url)) return;
+        videoKeys.add(key);
+        videoKeys.add(url);
+        persistedVideos.push({
+            id: `${node.id}-persisted-video-${idx}`,
+            name: `参考视频${context.referenceVideos.length + persistedVideos.length + 1}`,
+            type: matchedStorage?.mimeType || "video/mp4",
+            url,
+            storageKey: matchedStorage?.key,
+            objectStorage: matchedStorage,
+        });
+    });
+
+    // 与 prompt panel 对齐：有直接连线音频时优先连线音频，无连线音频时使用节点自身直传/保存的 audioReferences。
+    const referenceAudios =
+        context.referenceAudios.length > 0
+            ? context.referenceAudios
+            : mergeAudioReferences([], node.content.audioReferences || []);
+
+    return {
+        ...context,
+        referenceImages: [...context.referenceImages, ...persistedImages],
+        referenceVideos: [...context.referenceVideos, ...persistedVideos],
+        referenceAudios,
+    };
+}
+
 function collectNodeStorageKeys(nodes: CanvasDomainNode[]): Set<string> {
     const keys = new Set<string>();
     for (const node of nodes) {
         if (isImageNode(node) || isVideoNode(node) || isAudioNode(node)) {
             if (node.content.storageKey) keys.add(node.content.storageKey);
+        }
+        if (isAudioNode(node) || isVideoNode(node)) {
+            for (const sub of node.content.subtitles || []) {
+                if (sub.storageKey) keys.add(sub.storageKey);
+            }
+            for (const sub of node.content.sourceSubtitles || []) {
+                if (sub.storageKey) keys.add(sub.storageKey);
+            }
+        }
+        if (isAudioNode(node) && node.content.seedAudio?.customSubtitleStorageKey) {
+            keys.add(node.content.seedAudio.customSubtitleStorageKey);
         }
         if (isVideoNode(node)) {
             for (const audio of node.generation.audioReferences || []) {

@@ -1898,6 +1898,94 @@ class PersistenceServiceTest {
     }
 
     /**
+     * 验证音频上传通过临时文件流式落盘探测并上传，且字幕上传强制校验 .srt 扩展名与 UTF-8 编码。
+     */
+    @Test
+    void shouldStreamAudioUploadAndValidateSubtitleUpload() {
+        StorageBillingService billing = org.mockito.Mockito.mock(StorageBillingService.class);
+        ObjectStorageConfigService storageConfigs = org.mockito.Mockito.mock(ObjectStorageConfigService.class);
+        PersistenceDtos.ObjectStorageConfig storageConfig = new PersistenceDtos.ObjectStorageConfig(
+                "tencentCos", "ak", "sk", "bucket-1", "ap-chongqing", "", "", "", "storage-1", "COS", null, true);
+        when(currentUserProvider.currentUserId()).thenReturn(Mono.just(9L));
+        when(storageConfigs.getPlatformObjectStorageConfig()).thenReturn(Mono.just(storageConfig));
+        when(billing.storeObject(org.mockito.ArgumentMatchers.eq(storageConfig), org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(inv -> {
+                    java.util.concurrent.Callable<String> supplier = inv.getArgument(4);
+                    return Mono.fromCallable(supplier);
+                });
+        when(objectStorageService.putObject(org.mockito.ArgumentMatchers.eq(storageConfig),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(java.io.InputStream.class),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn("https://cos.example/uploaded");
+        when(repository.saveMedia(org.mockito.ArgumentMatchers.any())).thenReturn(Mono.empty());
+
+        com.novanovastudio.storage.MediaAccessService mockMediaAccess = org.mockito.Mockito.mock(com.novanovastudio.storage.MediaAccessService.class);
+        when(mockMediaAccess.sign(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(inv -> {
+                    PersistenceRecords.MediaFileRecord rec = inv.getArgument(0);
+                    return Mono.just(new com.novanovastudio.storage.MediaAccessService.Access(rec.getObjectStorageUrl(), null));
+                });
+        PersistenceService uploadService = new PersistenceService(
+                repository, sharedMediaAccess(), billing, aiHttpClient, mockMediaAccess,
+                currentUserProvider, properties, objectStorageService, storageConfigs);
+
+        // 1. 构造 1 秒 16kHz 单声道 16bit PCM WAV，验证音频流式 transferTo 上传。
+        int dataBytes = 32000;
+        java.nio.ByteBuffer wav = java.nio.ByteBuffer.allocate(44 + dataBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        wav.put("RIFF".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(36 + dataBytes)
+                .put("WAVE".getBytes(java.nio.charset.StandardCharsets.US_ASCII))
+                .put("fmt ".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(16)
+                .putShort((short) 1).putShort((short) 1).putInt(16000).putInt(32000)
+                .putShort((short) 2).putShort((short) 16)
+                .put("data".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(dataBytes);
+        byte[] wavBytes = wav.array();
+
+        org.springframework.http.codec.multipart.FilePart audioPart = org.mockito.Mockito.mock(org.springframework.http.codec.multipart.FilePart.class);
+        when(audioPart.filename()).thenReturn("voice.wav");
+        when(audioPart.transferTo(org.mockito.ArgumentMatchers.any(java.nio.file.Path.class))).thenAnswer(inv -> {
+            java.nio.file.Path target = inv.getArgument(0);
+            java.nio.file.Files.write(target, wavBytes);
+            return Mono.empty();
+        });
+        PersistenceDtos.UploadedMediaResponse audioResp = uploadService.uploadMedia(
+                audioPart, new PersistenceDtos.RegisterRemoteMediaRequest("audio", null, null, "audio/wav", null, null, null, null, null), false).block();
+        Assertions.assertNotNull(audioResp);
+        Assertions.assertEquals("audio/wav", audioResp.mimeType());
+        Assertions.assertEquals(1000, audioResp.durationMs());
+        Assertions.assertEquals(wavBytes.length, audioResp.bytes());
+
+        // 2. 合法 UTF-8 .srt 字幕上传成功并归一化 MIME 为 application/x-subrip。
+        byte[] srtBytes = "1\n00:00:00,000 --> 00:00:02,000\n你好世界\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        org.springframework.http.codec.multipart.FilePart srtPart = mockContentFilePart("sub.srt", srtBytes, "text/plain");
+        PersistenceDtos.UploadedMediaResponse srtResp = uploadService.uploadMedia(
+                srtPart, new PersistenceDtos.RegisterRemoteMediaRequest("subtitle", null, null, null, null, null, null, null, null), false).block();
+        Assertions.assertNotNull(srtResp);
+        Assertions.assertEquals("application/x-subrip", srtResp.mimeType());
+
+        // 3. 非法 UTF-8 与非 .srt 扩展名字幕必须拒绝。
+        org.springframework.http.codec.multipart.FilePart badUtf8 = mockContentFilePart("bad.srt", new byte[]{(byte) 0xFF, (byte) 0xFE, (byte) 0xFD}, "text/plain");
+        Assertions.assertThrows(BusinessException.class, () -> uploadService.uploadMedia(
+                badUtf8, new PersistenceDtos.RegisterRemoteMediaRequest("subtitle", null, null, null, null, null, null, null, null), false).block());
+
+        org.springframework.http.codec.multipart.FilePart badExt = mockContentFilePart("sub.txt", srtBytes, "text/plain");
+        Assertions.assertThrows(BusinessException.class, () -> uploadService.uploadMedia(
+                badExt, new PersistenceDtos.RegisterRemoteMediaRequest("subtitle", null, null, null, null, null, null, null, null), false).block());
+    }
+
+    /** 构造返回固定字节流的模拟 FilePart。 */
+    private org.springframework.http.codec.multipart.FilePart mockContentFilePart(String filename, byte[] bytes, String contentType) {
+        org.springframework.http.codec.multipart.FilePart part = org.mockito.Mockito.mock(org.springframework.http.codec.multipart.FilePart.class);
+        when(part.filename()).thenReturn(filename);
+        org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+        headers.setContentType(org.springframework.http.MediaType.parseMediaType(contentType));
+        org.mockito.Mockito.lenient().when(part.headers()).thenReturn(headers);
+        org.springframework.core.io.buffer.DataBuffer buffer = new org.springframework.core.io.buffer.DefaultDataBufferFactory().wrap(bytes);
+        when(part.content()).thenReturn(Flux.just(buffer));
+        return part;
+    }
+
+    /**
      * 构建包含单结果对象的视频生成轮次。
      *
      * @param id String 轮次稳定ID

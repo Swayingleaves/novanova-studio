@@ -3,6 +3,7 @@ package com.novanovastudio.ai.provider;
 import com.novanovastudio.common.TextUtils;
 import com.novanovastudio.common.SystemMessage;
 
+import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.ai.AiErrorSupport;
@@ -39,7 +40,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /**
- * Evolink视频与图片生成渠道适配器。
+ * Evolink视频、图片与音频生成渠道适配器。
  *
  * @author   zhenglin.cn.cq@gmail.com
  * @date     2026-08-12 10:30
@@ -53,6 +54,8 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
     private static final String VIDEO_GENERATION_PATH = "/videos/generations";
     /** Evolink图片创建接口。 */
     private static final String IMAGE_GENERATION_PATH = "/images/generations";
+    /** Evolink音频创建接口。 */
+    private static final String AUDIO_GENERATION_PATH = "/audios/generations";
     /** Evolink任务查询接口前缀。 */
     private static final String TASK_PATH_PREFIX = "/tasks/";
     /** 单张图片转存超时，慢速CDN下载超过该时长就退化为登记远程地址。 */
@@ -88,11 +91,13 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
      */
     @Override
     public boolean supports(String taskType) {
-        return AiTaskTypes.VIDEO.equals(taskType) || AiTaskTypes.IMAGE.equals(taskType);
+        return AiTaskTypes.VIDEO.equals(taskType)
+                || AiTaskTypes.IMAGE.equals(taskType)
+                || AiTaskTypes.AUDIO.equals(taskType);
     }
 
     /**
-     * 创建并等待Evolink图片或视频任务。
+     * 创建并等待Evolink图片、视频或音频任务。
      *
      * @param context AiTaskExecutionContext 当前AI任务上下文
      * @return Mono<JSONObject> 已保存的媒体结果
@@ -100,13 +105,14 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
     @Override
     public Mono<JSONObject> execute(AiTaskExecutionContext context) {
         if (AiTaskTypes.IMAGE.equals(context.task().getTaskType())) return executeImageTask(context);
+        if (AiTaskTypes.AUDIO.equals(context.task().getTaskType())) return executeAudioTask(context);
         if (!AiTaskTypes.VIDEO.equals(context.task().getTaskType())) {
-            return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.evolinkSupportsImageAndVideoTasksOnly")));
+            return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.evolinkSupportsImageVideoAndAudioTasksOnly")));
         }
         String existingProviderTaskId = context.existingProviderTaskId();
         if (StringUtils.hasText(existingProviderTaskId)) {
             log.info("Evolink视频任务恢复轮询: taskId={}, providerTaskId={}", context.task().getId(), existingProviderTaskId);
-            return pollTask(context, existingProviderTaskId)
+            return pollTask(context, existingProviderTaskId, AiTaskTypes.VIDEO)
                     .flatMap(finished -> storeResult(context, existingProviderTaskId, finished));
         }
         // 参考素材数量上限在创建任务时按模型配置校验，这里不再写死
@@ -174,7 +180,7 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
                     }
                     return context.recordProviderTaskId(providerTaskId)
                             .then(context.updateRunningProgress(10))
-                            .then(pollTask(context, providerTaskId))
+                            .then(pollTask(context, providerTaskId, AiTaskTypes.VIDEO))
                             .flatMap(finished -> storeResult(context, providerTaskId, finished));
                 });
     }
@@ -184,11 +190,12 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
      *
      * @param context AiTaskExecutionContext 当前AI任务上下文
      * @param providerTaskId String Evolink任务ID
+     * @param taskType String 任务类型（决定平台轮询超时阈值，音频与视频共用 900s）
      * @return Mono<JSONObject> 已完成的Evolink任务响应
      */
-    private Mono<JSONObject> pollTask(AiTaskExecutionContext context, String providerTaskId) {
+    private Mono<JSONObject> pollTask(AiTaskExecutionContext context, String providerTaskId, String taskType) {
         Duration pollingInterval = AiTaskPollingSupport.pollingInterval(properties);
-        int maxAttempts = AiTaskPollingSupport.maxPollingAttempts(properties, AiTaskTypes.VIDEO);
+        int maxAttempts = AiTaskPollingSupport.maxPollingAttempts(properties, taskType);
         return Flux.range(0, maxAttempts)
                 .concatMap(attempt -> Mono.delay(pollingInterval).then(context.isCancelRequested()).flatMap(cancelled -> {
                     if (Boolean.TRUE.equals(cancelled)) return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, SystemMessage.of("business.taskCanceled")));
@@ -228,6 +235,224 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
     }
 
     /**
+     * 创建并等待 Evolink Seed Audio 1.5 音频任务（支持重启后按 providerTaskId 直接恢复轮询）。
+     *
+     * @param context AiTaskExecutionContext 当前 AI 任务上下文
+     * @return Mono<JSONObject> 已转存的音频结果（含多轨、伴生视频、字幕与用量）
+     */
+    private Mono<JSONObject> executeAudioTask(AiTaskExecutionContext context) {
+        EvolinkSeedAudioSupport.Mode mode = EvolinkSeedAudioSupport.resolveMode(context.model())
+                .orElseThrow(() -> new BusinessException(ErrorCode.PARAM_INVALID,
+                        SystemMessage.of("business.evolinkUnsupportedAudioModel", context.model())));
+        String requestedFormat = EvolinkSeedAudioSupport.requestedFormat(context.request().parameters());
+        String existingProviderTaskId = context.existingProviderTaskId();
+        if (StringUtils.hasText(existingProviderTaskId)) {
+            log.info("Evolink音频任务恢复轮询: taskId={}, model={}, providerTaskId={}",
+                    context.task().getId(), context.model(), existingProviderTaskId);
+            return pollTask(context, existingProviderTaskId, AiTaskTypes.AUDIO)
+                    .flatMap(finished -> storeAudioResult(context, existingProviderTaskId, mode, requestedFormat, finished));
+        }
+
+        EvolinkSeedAudioSupport.validateRequest(mode, context.request());
+        Map<String, Object> seedAudio = EvolinkSeedAudioSupport.readSeedAudioParameters(context.request().parameters());
+        List<AiTaskDtos.AiTaskMediaReference> imageReferences = AiTaskParameterReader.safeReferences(context.request().references());
+        List<AiTaskDtos.AiTaskMediaReference> videoReferences = AiTaskParameterReader.safeReferences(context.request().videoReferences());
+        List<AiTaskDtos.AiTaskMediaReference> audioReferences = AiTaskParameterReader.safeReferences(context.request().audioReferences());
+
+        Mono<String> customSubtitleUrlMono = resolveCustomSubtitleUrl(context, seedAudio);
+        return Mono.zip(
+                resolveUrls(context, imageReferences),
+                resolveUrls(context, videoReferences),
+                resolveAudioReferenceUrls(context, audioReferences),
+                customSubtitleUrlMono
+        ).flatMap(tuple -> {
+            List<String> audioUrls = EvolinkSeedAudioSupport.assembleAudioUrls(mode, seedAudio, tuple.getT3());
+            String customSubtitleUrl = StringUtils.hasText(tuple.getT4()) ? tuple.getT4() : null;
+            Map<String, Object> payload = EvolinkSeedAudioSupport.buildPayload(
+                    mode, context.model(), context.request().prompt(), context.request().parameters(),
+                    tuple.getT1(), tuple.getT2(), audioUrls, customSubtitleUrl);
+            log.info("创建Evolink音频任务: taskId={}, model={}, mode={}, imageCount={}, videoCount={}, audioCount={}",
+                    context.task().getId(), context.model(), mode.wireKey(),
+                    tuple.getT1().size(), tuple.getT2().size(), audioUrls.size());
+            return aiHttpClient.sendJsonRequest(context.channel(), "POST", AUDIO_GENERATION_PATH,
+                            AiRequestBodySupport.mergeCustomBodyParameters(payload, context.customBodyParameters()))
+                    .map(AiJsonUtils::responsePayload)
+                    .flatMap(created -> {
+                        String providerTaskId = created.getString("id");
+                        if (!StringUtils.hasText(providerTaskId)) {
+                            return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
+                                    SystemMessage.of("business.evolinkReturnedNoTaskID")));
+                        }
+                        return context.recordProviderTaskId(providerTaskId)
+                                .then(context.updateRunningProgress(10))
+                                .then(pollTask(context, providerTaskId, AiTaskTypes.AUDIO))
+                                .flatMap(finished -> storeAudioResult(context, providerTaskId, mode, requestedFormat, finished));
+                    });
+        });
+    }
+
+    /**
+     * 解析参考音频 URL，直传 {@code speaker://} 音色编号时原样透传。
+     *
+     * @param context AiTaskExecutionContext 当前 AI 任务上下文
+     * @param references List<AiTaskMediaReference> 参考音频列表
+     * @return Mono<List<String>> 解析后的地址列表
+     */
+    private Mono<List<String>> resolveAudioReferenceUrls(
+            AiTaskExecutionContext context,
+            List<AiTaskDtos.AiTaskMediaReference> references) {
+        return Flux.fromIterable(references)
+                .concatMap(reference -> EvolinkSeedAudioSupport.isSpeakerReference(reference)
+                        ? Mono.just(reference.url().trim())
+                        : mediaSupport.resolveReferenceUrl(context.task().getUserId(), reference))
+                .collectList();
+    }
+
+    /**
+     * 解析视频翻配的自定义字幕公网 URL（优先按 {@code customSubtitleStorageKey} 签发第三方读地址）。
+     *
+     * @param context AiTaskExecutionContext 当前 AI 任务上下文
+     * @param seedAudio Map<String, Object> seedAudio 参数映射
+     * @return Mono<String> 已解析 URL，未提供时返回空字符串
+     */
+    private Mono<String> resolveCustomSubtitleUrl(AiTaskExecutionContext context, Map<String, Object> seedAudio) {
+        String storageKey = seedAudio.get("customSubtitleStorageKey") == null
+                ? null : String.valueOf(seedAudio.get("customSubtitleStorageKey")).trim();
+        if (StringUtils.hasText(storageKey)) {
+            return mediaSupport.resolveStorageKeyUrl(context.task().getUserId(), storageKey)
+                    .defaultIfEmpty("");
+        }
+        String subtitleUrl = seedAudio.get("customSubtitleUrl") == null
+                ? null : String.valueOf(seedAudio.get("customSubtitleUrl")).trim();
+        return Mono.just(StringUtils.hasText(subtitleUrl) ? subtitleUrl : "");
+    }
+
+    /**
+     * 并发保序转存 Evolink 音频任务输出的全部音轨、伴生视频与字幕文件。
+     *
+     * @param context AiTaskExecutionContext 当前 AI 任务上下文
+     * @param providerTaskId String Evolink 任务ID
+     * @param mode EvolinkSeedAudioSupport.Mode Seed Audio 工作模式
+     * @param requestedFormat String 请求的输出格式
+     * @param response JSONObject Evolink 完成响应
+     * @return Mono<JSONObject> 统一音频任务结果 JSON
+     */
+    private Mono<JSONObject> storeAudioResult(
+            AiTaskExecutionContext context,
+            String providerTaskId,
+            EvolinkSeedAudioSupport.Mode mode,
+            String requestedFormat,
+            JSONObject response) {
+        List<EvolinkSeedAudioSupport.ParsedTrack> tracks = EvolinkSeedAudioSupport.parseCompletedTracks(response);
+        if (tracks.isEmpty()) {
+            return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR,
+                    SystemMessage.of("business.evolinkTaskCompletedWithoutAudioURL")));
+        }
+        String defaultAudioMime = EvolinkSeedAudioSupport.mimeTypeForFormat(requestedFormat);
+        return Flux.fromIterable(tracks)
+                .flatMapSequential(track -> storeAudioTrack(context, track, defaultAudioMime), 4)
+                .collectList()
+                .map(items -> {
+                    JSONObject result = new JSONObject();
+                    result.put("providerTaskId", providerTaskId);
+                    result.put("model", context.model());
+                    result.put("seedAudioMode", mode.wireKey());
+                    result.put("item", items.get(0));
+                    result.put("items", items);
+                    MediaTokenBillingSupport.attachUsage(result, response);
+                    return result;
+                });
+    }
+
+    /**
+     * 转存单条生成音轨及其可选的伴生视频、目标字幕与原语言字幕。
+     *
+     * @param context AiTaskExecutionContext 当前 AI 任务上下文
+     * @param track EvolinkSeedAudioSupport.ParsedTrack 已解析音轨信息
+     * @param defaultAudioMime String 默认音频 MIME 类型
+     * @return Mono<JSONObject> 序列化后的音轨结果对象
+     */
+    private Mono<JSONObject> storeAudioTrack(
+            AiTaskExecutionContext context,
+            EvolinkSeedAudioSupport.ParsedTrack track,
+            String defaultAudioMime) {
+        Long userId = context.task().getUserId();
+        Integer durationMs = track.durationSeconds() == null
+                ? null : (int) Math.max(1L, Math.round(track.durationSeconds() * 1000.0));
+        Mono<PersistenceDtos.UploadedMediaResponse> audioMono = mediaSupport.storeGeneratedMediaUrl(
+                userId, AiTaskTypes.AUDIO, track.audioUrl(), defaultAudioMime, null, null, durationMs);
+        Mono<JSONObject> videoMono = StringUtils.hasText(track.videoUrl())
+                ? mediaSupport.storeGeneratedMediaUrl(
+                        userId, AiTaskTypes.VIDEO, track.videoUrl(), "video/mp4", null, null, durationMs)
+                        .map(this::toJsonObject)
+                : Mono.just(new JSONObject());
+        Mono<List<JSONObject>> subtitlesMono = storeSubtitles(userId, track.subtitles());
+        Mono<List<JSONObject>> sourceSubtitlesMono = storeSubtitles(userId, track.sourceSubtitles());
+
+        return Mono.zip(audioMono, videoMono, subtitlesMono, sourceSubtitlesMono)
+                .map(tuple -> {
+                    JSONObject item = toJsonObject(tuple.getT1());
+                    if (StringUtils.hasText(track.trackType())) {
+                        item.put("trackType", track.trackType());
+                    }
+                    if (StringUtils.hasText(track.description())) {
+                        item.put("description", track.description());
+                    }
+                    if (!tuple.getT2().isEmpty()) {
+                        item.put("video", tuple.getT2());
+                    }
+                    if (!tuple.getT3().isEmpty()) {
+                        item.put("subtitles", tuple.getT3());
+                    }
+                    if (!tuple.getT4().isEmpty()) {
+                        item.put("sourceSubtitles", tuple.getT4());
+                    }
+                    return item;
+                });
+    }
+
+    /**
+     * 并发保序转存字幕列表；单个字幕转存失败仅降级保留原 URL，不拖垮整单音频任务。
+     *
+     * @param userId Long 用户ID
+     * @param subtitles List<SubtitleRef> 字幕引用列表
+     * @return Mono<List<JSONObject>> 已转存或已降级的字幕结果列表
+     */
+    private Mono<List<JSONObject>> storeSubtitles(Long userId, List<EvolinkSeedAudioSupport.SubtitleRef> subtitles) {
+        if (subtitles == null || subtitles.isEmpty()) {
+            return Mono.just(List.of());
+        }
+        return Flux.fromIterable(subtitles)
+                .flatMapSequential(sub -> mediaSupport.storeGeneratedSubtitleUrl(userId, sub.url(), sub.format())
+                        .map(stored -> {
+                            JSONObject node = toJsonObject(stored);
+                            node.put("format", sub.format());
+                            return node;
+                        })
+                        .onErrorResume(error -> {
+                            log.warn("Evolink字幕转存异常，保留原URL降级返回: format={}, url={}, error={}",
+                                    sub.format(), sub.url(), error.getMessage());
+                            JSONObject fallback = new JSONObject();
+                            fallback.put("format", sub.format());
+                            fallback.put("url", sub.url());
+                            fallback.put("sourceUrl", sub.url());
+                            fallback.put("temporaryStorage", true);
+                            return Mono.just(fallback);
+                        }), 2)
+                .collectList();
+    }
+
+    /**
+     * 使用 Fastjson2 将媒体响应记录转换为可追加扩展字段的 JSONObject。
+     *
+     * @param media UploadedMediaResponse 媒体响应记录
+     * @return JSONObject 转换后的 JSON 对象
+     */
+    private JSONObject toJsonObject(PersistenceDtos.UploadedMediaResponse media) {
+        return JSON.parseObject(JSON.toJSONString(media));
+    }
+
+    /**
      * 创建并等待Evolink图片任务。
      *
      * @param context AiTaskExecutionContext 当前AI任务上下文
@@ -237,7 +462,7 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
         String existingProviderTaskId = context.existingProviderTaskId();
         if (StringUtils.hasText(existingProviderTaskId)) {
             log.info("Evolink图片任务恢复轮询: taskId={}, providerTaskId={}", context.task().getId(), existingProviderTaskId);
-            return pollTask(context, existingProviderTaskId)
+            return pollTask(context, existingProviderTaskId, AiTaskTypes.IMAGE)
                     .flatMap(finished -> storeImageResult(context, existingProviderTaskId, finished));
         }
         List<AiTaskDtos.AiTaskMediaReference> imageReferences = AiTaskParameterReader.safeReferences(context.request().references());
@@ -351,7 +576,7 @@ public class EvolinkProviderAdapter implements AiProviderAdapter {
                     }
                     return context.recordProviderTaskId(providerTaskId)
                             .then(context.updateRunningProgress(10))
-                            .then(pollTask(context, providerTaskId))
+                            .then(pollTask(context, providerTaskId, AiTaskTypes.IMAGE))
                             .flatMap(finished -> storeImageResult(context, providerTaskId, finished));
                 });
     }

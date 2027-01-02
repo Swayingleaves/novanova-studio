@@ -440,7 +440,7 @@ test("常用模型按用户隔离存储键，支持置顶收藏、取消、可�
     assert.deepEqual(toggleFavoriteModel(reordered, "ch-a::img-1"), ["ch-a::vid-1", "ch-a::vid-2"]);
 });
 
-test("configFromModelConfigs 仅对开启实扣结算且定价有效的非自定义 Evolink 图片与视频模型标记 actualCostSettlement", () => {
+test("configFromModelConfigs 仅对开启实扣结算且定价有效的非自定义 Evolink 图片、视频与音频模型标记 actualCostSettlement", () => {
     const channels = [
         createModelChannel({ id: "ch-evo-on", name: "海外", apiFormat: "evolink", evolinkCostSettlementEnabled: true, creditsPerYuan: 10, priceMultiplier: 1.2, models: ["img-1", "vid-1", "txt-1", "aud-1", "img-custom"] }),
         createModelChannel({ id: "ch-evo-off", name: "海外关", apiFormat: "evolink", evolinkCostSettlementEnabled: false, models: ["img-2"] }),
@@ -486,7 +486,7 @@ test("configFromModelConfigs 仅对开启实扣结算且定价有效的非自定
     assert.equal(flagOf("ch-evo-on::img-1"), true);
     assert.equal(flagOf("ch-evo-on::vid-1"), true);
     assert.equal(flagOf("ch-evo-on::txt-1"), false);
-    assert.equal(flagOf("ch-evo-on::aud-1"), false);
+    assert.equal(flagOf("ch-evo-on::aud-1"), true);
     assert.equal(flagOf("ch-evo-on::img-custom"), false);
     assert.equal(flagOf("ch-evo-off::img-2"), false);
     assert.equal(flagOf("ch-evo-zero-rate::img-zr"), false);

@@ -54,6 +54,7 @@ export function SettingsPopoverShell({ summary, icon, buttonClassName, placement
             const target = event.target;
             if (!(target instanceof Node)) return;
             if (anchorRef.current?.contains(target) || layerRef.current?.contains(target)) return;
+            if (target instanceof Element && target.closest(".ant-select-dropdown")) return;
             if (document.activeElement instanceof HTMLElement && layerRef.current?.contains(document.activeElement)) document.activeElement.blur();
             setActive(false);
             onOpenChange?.(false);

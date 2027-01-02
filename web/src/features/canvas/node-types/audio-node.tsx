@@ -4,15 +4,16 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { NodeResizer, type Node, type NodeProps } from "@xyflow/react";
-import { AudioLines, Pause, Play } from "lucide-react";
+import { AudioLines, Captions, Download, Pause, Play } from "lucide-react";
 import { App, theme as antDesignTheme } from "antd";
 import type { CanvasAudioNode } from "../types";
 import { useCanvasTheme } from "../components/canvas-theme-provider";
 import { useNodeActions } from "./node-action-context";
 import { CanvasConnectionHandles, CanvasNodeTitle, NodeError, NodeHoverSurface, NodeMediaLoading } from "./shared";
-import { readAudioMetadata } from "@/features/storage/services/audio-storage";
+import { MAX_WAVEFORM_DECODE_BYTES, readAudioMetadata } from "@/features/storage/services/audio-storage";
 import { getMediaBlob } from "@/features/storage/services/file-storage";
 import { formatAudioTime } from "@/features/storage/utils/audio-waveform";
+import { formatTrackTypeLabel } from "@/features/generation/lib/evolink-seed-audio";
 import { audioNodeTrimRange } from "../utils/audio-trim";
 import { useMediaUrl } from "@/shared/hooks/use-media-url";
 
@@ -51,6 +52,10 @@ export const AudioNode = memo(function AudioNode({ data, selected }: NodeProps<N
     // 有存储键时通过接口换取当前临时地址，地址过期后由加载错误触发续签。
     const media = useMediaUrl({ storageKey: data.content.storageKey, url: data.content.source, objectStorage: data.content.objectStorage, kind: "media" });
     const audioSource = media.url || data.content.source;
+    const isPcmAudio = Boolean(data.content.mimeType?.toLowerCase().includes("pcm")) || /\.pcm(?:[?#]|$)/i.test(data.content.storageKey || data.content.source || "");
+    const hasSubtitles = Boolean((data.content.subtitles?.length ?? 0) > 0 || (data.content.sourceSubtitles?.length ?? 0) > 0);
+    const trackLabel = data.content.trackType ? formatTrackTypeLabel(data.content.trackType) : "";
+    const isOversizedForWaveform = Boolean(data.content.bytes && data.content.bytes > MAX_WAVEFORM_DECODE_BYTES);
     const storedDurationMs = data.content.durationMilliseconds && data.content.durationMilliseconds > 0 ? data.content.durationMilliseconds : 0;
     const trim = audioNodeTrimRange({ ...data.content, durationMilliseconds: storedDurationMs || mediaDurationMs || undefined });
     const trimStart = trim.startMs / 1000;
@@ -127,7 +132,7 @@ export const AudioNode = memo(function AudioNode({ data, selected }: NodeProps<N
     useEffect(() => {
         const storageKey = data.content.storageKey || "";
         const peaks = data.content.waveformPeaks;
-        if (!audioSource || peaks.length > 0) return;
+        if (!audioSource || peaks.length > 0 || isPcmAudio || isOversizedForWaveform) return;
         const requestKey = storageKey || audioSource;
         if (waveformRequestRef.current === requestKey) return;
         waveformRequestRef.current = requestKey;
@@ -138,7 +143,7 @@ export const AudioNode = memo(function AudioNode({ data, selected }: NodeProps<N
                 const blob = storageKey
                     ? await getMediaBlob(storageKey)
                     : await fetch(audioSource).then((response) => (response.ok ? response.blob() : null));
-                if (!blob || cancelled) return;
+                if (!blob || cancelled || blob.size > MAX_WAVEFORM_DECODE_BYTES) return;
                 const metadata = await readAudioMetadata(blob);
                 if (cancelled) return;
                 setMediaDurationMs(metadata.durationMs);
@@ -151,7 +156,7 @@ export const AudioNode = memo(function AudioNode({ data, selected }: NodeProps<N
             cancelled = true;
             if (waveformRequestRef.current === requestKey) waveformRequestRef.current = "";
         };
-    }, [audioSource, data.content.storageKey, data.content.waveformPeaks.length, data.id]);
+    }, [audioSource, data.content.storageKey, data.content.waveformPeaks.length, data.id, isOversizedForWaveform, isPcmAudio]);
 
     /** 点击后才允许播放，播放失败保留替换和重试入口。 */
     const togglePlayback = async () => {
@@ -181,9 +186,42 @@ export const AudioNode = memo(function AudioNode({ data, selected }: NodeProps<N
         <NodeResizer minWidth={280} minHeight={150} isVisible={selected} lineStyle={{ borderColor: theme.node.activeStroke }} handleStyle={{ borderColor: theme.node.activeStroke, backgroundColor: theme.node.panel }} onResizeEnd={(_, frame) => actions.onResize?.(data.id, frame.width, frame.height, { x: frame.x, y: frame.y })} />
         <NodeHoverSurface nodeId={data.id} className="relative flex h-full w-full select-none flex-col rounded-lg border p-3" style={{ background: theme.node.fill, borderColor: selected ? theme.node.activeStroke : theme.node.stroke, color: theme.node.text }}>
             <CanvasNodeTitle nodeId={data.id} title={data.title} defaultTitle={translate("canvas.audio")} onTitleChange={actions.onTitleChange} />
-            {data.execution.phase === "running" ? <NodeMediaLoading progress={data.execution.progress} /> : data.execution.phase === "failed" ? <NodeError node={data} /> : data.content.source ? <div className="flex min-h-0 flex-1 flex-col gap-2" data-canvas-no-zoom onDoubleClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (AUDIO_SEEK_KEYS.includes(event.key)) event.stopPropagation(); }}>
+            {data.execution.phase === "running" ? <NodeMediaLoading progress={data.execution.progress} /> : data.execution.phase === "failed" ? <NodeError node={data} /> : data.content.source && isPcmAudio ? <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 rounded-lg p-3" data-canvas-no-zoom style={{ background: theme.node.panel, color: theme.node.muted }}>
+                <div className="flex items-center gap-1.5 self-start">
+                    {trackLabel ? <span title={data.content.trackDescription || trackLabel} className="rounded bg-[var(--studio-surface-raised)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--studio-text)]">{trackLabel}</span> : null}
+                    <span className="rounded bg-[var(--studio-surface-raised)] px-1.5 py-0.5 text-[11px] text-[var(--studio-muted)]">PCM</span>
+                    {hasSubtitles ? <span className="inline-flex items-center gap-1 rounded bg-[var(--studio-surface-raised)] px-1.5 py-0.5 text-[11px] text-[var(--studio-text)]"><Captions className="size-3" />字幕</span> : null}
+                </div>
+                <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
+                    <span className="text-xs text-[var(--studio-muted)]">浏览器不支持直接播放原始 PCM 音频</span>
+                    <a
+                        href={audioSource}
+                        download={`${data.title || "audio"}.pcm`}
+                        className="nodrag nopan inline-flex items-center gap-1.5 rounded-md border border-[var(--studio-line-strong)] bg-[var(--studio-surface)] px-2.5 py-1 text-xs! text-[var(--studio-ink)]! hover:bg-[var(--studio-surface-hover)]"
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        <Download className="size-3.5" />
+                        下载 PCM 文件
+                    </a>
+                </div>
+            </div> : data.content.source ? <div className="flex min-h-0 flex-1 flex-col gap-2" data-canvas-no-zoom onDoubleClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (AUDIO_SEEK_KEYS.includes(event.key)) event.stopPropagation(); }}>
                 <audio ref={audioRef} src={audioSource} preload="metadata" onLoadedMetadata={(event) => { const seconds = event.currentTarget.duration; if (Number.isFinite(seconds) && seconds > 0) { const durationMs = Math.round(seconds * 1000); setMediaDurationMs(durationMs); if (!storedDurationMs) onAudioMetadataRef.current?.(data.id, { durationMs }); } event.currentTarget.currentTime = trimStart; setCurrentTime(trimStart); }} onPlay={(event) => { if (!playbackRequestRef.current) { event.currentTarget.pause(); return; } playbackRequestRef.current = false; activateCanvasAudio(event.currentTarget); setPlaying(true); }} onPause={() => { playbackRequestRef.current = false; setPlaying(false); }} onEnded={() => { playbackRequestRef.current = false; const end = readablePlaybackEnd(audioRef.current, trimEnd); setPlaying(false); setCurrentTime(end || trimEnd); }} onError={() => { setFailed(true); media.onError(); }} onTimeUpdate={(event) => { const time = event.currentTarget.currentTime; const end = readablePlaybackEnd(event.currentTarget, trimEnd); if (end > 0 && time >= end) { event.currentTarget.pause(); event.currentTarget.currentTime = end; } setCurrentTime(end > 0 ? Math.min(end, Math.max(trimStart, time)) : time); }} />
                 <div className="relative min-h-0 flex-1 overflow-hidden rounded-lg focus-within:outline focus-within:outline-2 focus-within:outline-offset-2" style={{ background: theme.node.panel }}>
+                    {trackLabel || hasSubtitles ? (
+                        <div className="pointer-events-none absolute left-2 top-2 z-20 flex items-center gap-1">
+                            {trackLabel ? (
+                                <span title={data.content.trackDescription || trackLabel} className="rounded border border-[var(--studio-line)] bg-[var(--studio-surface)]/90 px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--studio-ink)]">
+                                    {trackLabel}
+                                </span>
+                            ) : null}
+                            {hasSubtitles ? (
+                                <span className="inline-flex items-center gap-1 rounded border border-[var(--studio-line)] bg-[var(--studio-surface)]/90 px-1.5 py-0.5 text-[11px] leading-none text-[var(--studio-text)]" title="已附带字幕">
+                                    <Captions className="size-3" />
+                                    字幕
+                                </span>
+                            ) : null}
+                        </div>
+                    ) : null}
                     <svg className="pointer-events-none absolute inset-0 h-full w-full p-4" viewBox="0 0 512 100" preserveAspectRatio="none" aria-hidden="true">
                         {data.content.waveformPeaks.map((peak, index) => <line key={index} x1={index * 4 + 2} x2={index * 4 + 2} y1={50 - Math.max(1, peak * 44)} y2={50 + Math.max(1, peak * 44)} stroke={index / 128 <= progress ? theme.node.text : theme.node.muted} strokeWidth={2} strokeLinecap="round" />)}
                     </svg>

@@ -103,7 +103,8 @@ public final class MediaTokenBillingSupport {
     }
 
     /**
-     * 若原始响应中包含有效 usage 或 cost，则提取并挂载到任务结果对象的 {@code usage} 字段上。
+     * 若原始响应中包含有效 usage、cost 或音频计费字段（billed_seconds / credits_used / credits_reserved），
+     * 则提取并挂载到任务结果对象的 {@code usage} 字段上。
      *
      * @param result JSONObject 适配器返回给任务服务的结果对象
      * @param rawResponse JSONObject 上游渠道原始响应
@@ -114,14 +115,47 @@ public final class MediaTokenBillingSupport {
         }
         MediaTokenUsage usage = extractUsage(rawResponse);
         MediaCostUsage cost = extractCost(rawResponse);
-        if (usage.hasUsage()) {
-            Map<String, Object> usageMap = usage.toMap();
-            if (cost.hasCost()) {
-                usageMap.put("cost", cost.toMap());
-            }
+        Map<String, Object> usageMap = usage.hasUsage() ? new LinkedHashMap<>(usage.toMap()) : new LinkedHashMap<>();
+        if (cost.hasCost()) {
+            usageMap.put("cost", cost.toMap());
+        }
+        attachAudioBillingFields(usageMap, rawResponse);
+        if (!usageMap.isEmpty()) {
             result.put("usage", usageMap);
-        } else if (cost.hasCost()) {
-            result.put("usage", Map.of("cost", cost.toMap()));
+        }
+    }
+
+    /**
+     * 从上游响应 {@code usage}（或 {@code data.usage}）提取音频计费辅助字段并映射为驼峰键名。
+     *
+     * @param usageMap Map<String, Object> 待写入的 usage 映射
+     * @param rawResponse JSONObject 上游原始响应
+     */
+    private static void attachAudioBillingFields(Map<String, Object> usageMap, JSONObject rawResponse) {
+        JSONObject usageObj = rawResponse.getJSONObject("usage");
+        if (usageObj == null) {
+            JSONObject data = rawResponse.getJSONObject("data");
+            usageObj = data == null ? null : data.getJSONObject("usage");
+        }
+        if (usageObj == null) {
+            return;
+        }
+        putDecimalIfPresent(usageMap, "billedSeconds", usageObj.get("billed_seconds"));
+        putDecimalIfPresent(usageMap, "creditsUsed", usageObj.get("credits_used"));
+        putDecimalIfPresent(usageMap, "creditsReserved", usageObj.get("credits_reserved"));
+    }
+
+    /**
+     * 将合法非负数值字段写入映射。
+     *
+     * @param target Map<String, Object> 目标映射
+     * @param key String 输出键名
+     * @param rawValue Object 原始字段值
+     */
+    private static void putDecimalIfPresent(Map<String, Object> target, String key, Object rawValue) {
+        BigDecimal value = nonNegativeDecimal(rawValue);
+        if (value != null) {
+            target.put(key, value);
         }
     }
 

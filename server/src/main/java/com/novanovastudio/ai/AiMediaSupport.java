@@ -42,6 +42,15 @@ public class AiMediaSupport {
     /** 生成图片转存时限：上游媒体站被限速时不能拖到任务等待超时。 */
     private static final Duration IMAGE_TRANSFER_TIMEOUT = Duration.ofSeconds(150);
 
+    /** 生成字幕转存时限。 */
+    private static final Duration SUBTITLE_TRANSFER_TIMEOUT = Duration.ofSeconds(60);
+
+    /** 生成字幕转存最大字节数（10MB）。 */
+    private static final long MAX_GENERATED_SUBTITLE_BYTES = 10L * 1024 * 1024;
+
+    /** 生成音频转存最大字节数（200MB，6 分钟 48kHz 立体声 WAV 约 69MB）。 */
+    private static final long MAX_GENERATED_AUDIO_BYTES = 200L * 1024 * 1024;
+
     /** 转存失败后登记远程地址的时限。 */
     private static final Duration MEDIA_REGISTER_TIMEOUT = Duration.ofSeconds(30);
 
@@ -135,16 +144,30 @@ public class AiMediaSupport {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, "服务端已移除音频裁剪，请在浏览器端裁剪后重新上传再提交"));
         }
         if (StringUtils.hasText(reference.storageKey())) {
-            return persistenceService.getMediaInfoForUser(userId, reference.storageKey().trim(), MediaAccessService.Purpose.THIRD_PARTY)
-                    .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.referenceMediaNotFoundOrOwnedByAnotherUser"))))
-                    .map(PersistenceDtos.UploadedMediaResponse::url)
-                    .flatMap(this::signOwnedUrl)
-                    .flatMap(this::validateReferenceUrl);
+            return resolveStorageKeyUrl(userId, reference.storageKey());
         }
         if (StringUtils.hasText(reference.url())) {
             return signOwnedUrl(reference.url().trim()).flatMap(this::validateReferenceUrl);
         }
         return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.referenceMediaNeedsStorageKeyOrUrl")));
+    }
+
+    /**
+     * 校验媒体归属并解析指定 {@code storageKey} 对应的第三方可访问 URL（自动按 THIRD_PARTY 用途预签名）。
+     *
+     * @param userId Long 媒体归属用户ID
+     * @param storageKey String 媒体存储键
+     * @return Mono<String> 可供第三方渠道访问的预签名 URL
+     */
+    public Mono<String> resolveStorageKeyUrl(Long userId, String storageKey) {
+        if (!StringUtils.hasText(storageKey)) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.referenceMediaNeedsStorageKeyOrUrl")));
+        }
+        return persistenceService.getMediaInfoForUser(userId, storageKey.trim(), MediaAccessService.Purpose.THIRD_PARTY)
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.referenceMediaNotFoundOrOwnedByAnotherUser"))))
+                .map(PersistenceDtos.UploadedMediaResponse::url)
+                .flatMap(this::signOwnedUrl)
+                .flatMap(this::validateReferenceUrl);
     }
 
     /**
@@ -347,6 +370,53 @@ public class AiMediaSupport {
     }
 
     /**
+     * 下载并转存上游生成的字幕文件（.srt / .jsonl，上限 10MB）。
+     * <p>
+     * 失败或云存储空间不足时自动回退登记原始外链并标记 {@code temporaryStorage}，不阻断整单音频任务成功。
+     *
+     * @param userId Long 用户ID
+     * @param sourceUrl String 上游字幕下载 URL
+     * @param format String 字幕格式（srt 或 jsonl）
+     * @return Mono<UploadedMediaResponse> 已保存或已回退登记的字幕媒体记录
+     */
+    public Mono<PersistenceDtos.UploadedMediaResponse> storeGeneratedSubtitleUrl(Long userId, String sourceUrl, String format) {
+        if (!isHttpUrl(sourceUrl)) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.generatedMediaURLMustUseHTTPOrHTTPS")));
+        }
+        String trimmedUrl = sourceUrl.trim();
+        String normalizedFormat = "jsonl".equalsIgnoreCase(format == null ? "" : format.trim()) ? "jsonl" : "srt";
+        String mimeType = "jsonl".equals(normalizedFormat) ? "application/x-ndjson" : "application/x-subrip";
+        Mono<Boolean> hasAvailable = persistenceService.hasStorageAvailable(userId);
+        Mono<Boolean> storageAvailable = hasAvailable == null ? Mono.just(true) : hasAvailable.onErrorReturn(true);
+        return storageAvailable.flatMap(available -> {
+            if (Boolean.FALSE.equals(available)) {
+                log.info("用户云存储空间已满，字幕文件跳过转存并回退外链: userId={}, format={}, sourceUrl={}",
+                        userId, normalizedFormat, sanitizeMediaUrlForLog(trimmedUrl));
+                return registerRemoteMedia(userId, "subtitle", trimmedUrl, mimeType, null, null, null, null,
+                        temporaryMediaMetadata(true))
+                        .timeout(MEDIA_REGISTER_TIMEOUT);
+            }
+            return aiHttpClient.downloadRemoteBinary(trimmedUrl, mimeType, SUBTITLE_TRANSFER_TIMEOUT)
+                    .flatMap(binary -> {
+                        if (binary.data() == null || binary.data().length == 0 || binary.data().length > MAX_GENERATED_SUBTITLE_BYTES) {
+                            return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR,
+                                    SystemMessage.of("business.remoteMediaExceedsLimit")));
+                        }
+                        return storeGeneratedMedia(userId, "subtitle", "generated." + normalizedFormat,
+                                new GeneratedBinary(binary.data(), mimeType), null, null, null, trimmedUrl);
+                    })
+                    .onErrorResume(error -> {
+                        boolean quotaExceeded = error instanceof StorageQuotaException;
+                        log.warn("AI生成字幕转存失败，回退登记原始链接: userId={}, format={}, sourceUrl={}, error={}",
+                                userId, normalizedFormat, sanitizeMediaUrlForLog(trimmedUrl), error.getMessage());
+                        return registerRemoteMedia(userId, "subtitle", trimmedUrl, mimeType, null, null, null, null,
+                                temporaryMediaMetadata(quotaExceeded))
+                                .timeout(MEDIA_REGISTER_TIMEOUT);
+                    });
+        });
+    }
+
+    /**
      * 下载上游生成媒体并转存对象存储。
      *
      * @param userId Long 用户ID
@@ -359,10 +429,12 @@ public class AiMediaSupport {
      * @return Mono<UploadedMediaResponse> 媒体响应
      */
     private Mono<PersistenceDtos.UploadedMediaResponse> downloadAndStoreGeneratedMedia(Long userId, String kind, String sourceUrl, String mimeType, Integer width, Integer height, Integer durationMs, String bearerToken) {
-        String resolvedMimeType = TextUtils.firstNonEmpty(mimeType,
-                AiTaskTypes.VIDEO.equals(kind) ? "video/mp4" : "image/png");
-        if (AiTaskTypes.VIDEO.equals(kind)) {
-            return storeRemoteVideoFile(userId, sourceUrl, resolvedMimeType, durationMs, bearerToken);
+        String defaultMimeType = AiTaskTypes.VIDEO.equals(kind)
+                ? "video/mp4"
+                : AiTaskTypes.AUDIO.equals(kind) ? "audio/wav" : "image/png";
+        String resolvedMimeType = TextUtils.firstNonEmpty(mimeType, defaultMimeType);
+        if (AiTaskTypes.VIDEO.equals(kind) || AiTaskTypes.AUDIO.equals(kind)) {
+            return storeRemoteStreamedMediaFile(userId, kind, sourceUrl, resolvedMimeType, durationMs, bearerToken);
         }
         // 图片转存必须有时限：上游媒体站被限速时会一直读不完，任务只能等到轮询超时。
         return aiHttpClient.downloadRemoteBinary(sourceUrl, resolvedMimeType, IMAGE_TRANSFER_TIMEOUT)
@@ -378,31 +450,43 @@ public class AiMediaSupport {
     }
 
     /**
-     * 流式下载视频到临时文件后上传对象存储，成功、失败和取消都会清理临时文件。
+     * 流式下载视频或音频到临时文件后上传对象存储，避免大文件进入 JVM 堆内存；成功、失败和取消都会清理临时文件。
      *
      * @param userId Long 用户ID
-     * @param sourceUrl String 第三方视频地址
+     * @param kind String 媒体类型（video 或 audio）
+     * @param sourceUrl String 第三方媒体地址
      * @param mimeType String 默认MIME类型
      * @param durationMs Integer 时长毫秒
      * @param bearerToken String 可选渠道鉴权令牌
      * @return Mono<UploadedMediaResponse> 媒体响应
      */
-    private Mono<PersistenceDtos.UploadedMediaResponse> storeRemoteVideoFile(Long userId, String sourceUrl, String mimeType, Integer durationMs, String bearerToken) {
-        long maximumBytes = maximumGeneratedVideoBytes();
+    private Mono<PersistenceDtos.UploadedMediaResponse> storeRemoteStreamedMediaFile(
+            Long userId, String kind, String sourceUrl, String mimeType, Integer durationMs, String bearerToken) {
+        long maximumBytes = AiTaskTypes.AUDIO.equals(kind)
+                ? Math.max(1L, Math.min(maximumGeneratedVideoBytes(), MAX_GENERATED_AUDIO_BYTES))
+                : maximumGeneratedVideoBytes();
+        String defaultExt = AiTaskTypes.AUDIO.equals(kind) ? "wav" : "mp4";
+        String fileExt = fileExtension(mimeType, defaultExt);
         return Mono.usingWhen(
-                Mono.fromCallable(() -> Files.createTempFile("novanova-generated-video-", ".mp4"))
+                Mono.fromCallable(() -> Files.createTempFile("novanova-generated-" + kind + "-", "." + fileExt))
                         .subscribeOn(Schedulers.boundedElastic()),
                 file -> aiHttpClient.downloadRemoteMediaToFile(sourceUrl, mimeType, file, maximumBytes)
                         .onErrorResume(error -> {
                             if (isAuthRejected(error) && StringUtils.hasText(bearerToken)) {
-                                log.info("上游媒体下载被拒绝，携带渠道鉴权重试转存: kind={}, sourceUrl={}", AiTaskTypes.VIDEO, sanitizeMediaUrlForLog(sourceUrl));
+                                log.info("上游媒体下载被拒绝，携带渠道鉴权重试转存: kind={}, sourceUrl={}", kind, sanitizeMediaUrlForLog(sourceUrl));
                                 return aiHttpClient.downloadRemoteMediaToFileWithBearer(sourceUrl, mimeType, file, maximumBytes, bearerToken);
                             }
                             return Mono.error(error);
                         })
-                        .flatMap(downloaded -> persistenceService.storeGeneratedMediaFileForUser(userId, AiTaskTypes.VIDEO,
-                                "generated." + fileExtension(downloaded.mimeType(), "mp4"), downloaded.mimeType(), file,
-                                null, null, durationMs, sourceUrl)),
+                        .flatMap(downloaded -> {
+                            String effectiveMime = TextUtils.firstNonEmpty(downloaded.mimeType(), mimeType);
+                            // 服务端按 MIME 推断扩展名，避免上游返回泛化的 application/octet-stream 丢失音频格式后缀。
+                            String ext = "application/octet-stream".equalsIgnoreCase(effectiveMime)
+                                    ? defaultExt : fileExtension(effectiveMime, defaultExt);
+                            return persistenceService.storeGeneratedMediaFileForUser(userId, kind,
+                                    "generated." + ext, effectiveMime, file,
+                                    null, null, durationMs, sourceUrl);
+                        }),
                 this::deleteTemporaryFile,
                 (file, error) -> deleteTemporaryFile(file),
                 file -> deleteTemporaryFile(file));
@@ -484,7 +568,17 @@ public class AiMediaSupport {
         if (!StringUtils.hasText(mimeType) || !mimeType.contains("/")) {
             return defaultExtension;
         }
-        return mimeType.substring(mimeType.indexOf('/') + 1).replace("jpeg", "jpg").replace("mpeg", "mp3");
+        String normalized = mimeType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        return switch (normalized) {
+            case "image/jpeg", "image/jpg" -> "jpg";
+            case "audio/mpeg", "audio/mp3" -> "mp3";
+            case "audio/wav", "audio/x-wav", "audio/wave" -> "wav";
+            case "audio/ogg" -> "ogg";
+            case "audio/pcm" -> "pcm";
+            case "application/x-subrip" -> "srt";
+            case "application/x-ndjson" -> "jsonl";
+            default -> normalized.substring(normalized.indexOf('/') + 1).replace("jpeg", "jpg").replace("mpeg", "mp3");
+        };
     }
 
     /**

@@ -1056,4 +1056,156 @@ class AiTaskServiceTest {
         Assertions.assertThrows(BusinessException.class, () -> service.createTask(nonMjEmpty).block());
     }
 
+    /**
+     * Evolink Seed Audio 1.5：dubbing 免 prompt，非 dubbing 空 prompt 拦截；audioReferences 放行；
+     * 80MB 分轨源音频通过；16MB 参考音频拒绝。
+     */
+    @Test
+    void shouldValidateEvolinkSeedAudioPromptAndMediaLimits() {
+        AiTaskDtos.AiChannelConfig evolink = new AiTaskDtos.AiChannelConfig(
+                "ch-evo", "Evolink", "https://api.evolink.ai/v1", "key", "evolink",
+                List.of("seed-audio-1.5", "seed-audio-1.5-video-dubbing", "seed-audio-1.5-audio-separation"));
+        when(channelModelConfigService.getPlatformAiChannels()).thenReturn(Mono.just(List.of(evolink)));
+        when(channelModelConfigService.getPlatformModelConfigs()).thenReturn(Mono.just(List.of(
+                new PersistenceDtos.ModelConfig("mc-gen", "ch-evo", "seed-audio-1.5", AiTaskTypes.AUDIO,
+                        List.of(), true, 0, java.math.BigDecimal.TEN, true, "high"),
+                new PersistenceDtos.ModelConfig("mc-dub", "ch-evo", "seed-audio-1.5-video-dubbing", AiTaskTypes.AUDIO,
+                        List.of(), true, 0, java.math.BigDecimal.TEN, false, "high"),
+                new PersistenceDtos.ModelConfig("mc-sep", "ch-evo", "seed-audio-1.5-audio-separation", AiTaskTypes.AUDIO,
+                        List.of(), true, 0, java.math.BigDecimal.TEN, false, "high")
+        )));
+        when(persistenceService.getMediaInfoForUser(7L, "vid:1")).thenReturn(Mono.just(
+                new PersistenceDtos.UploadedMediaResponse("vid:1", "https://oss/v.mp4", 10_000_000L, "video/mp4", 1280, 720, 15_000, null)));
+        when(persistenceService.getMediaInfoForUser(7L, "aud:80m")).thenReturn(Mono.just(
+                new PersistenceDtos.UploadedMediaResponse("aud:80m", "https://oss/80m.wav", 80L * 1024 * 1024, "audio/wav", null, null, 200_000, null)));
+        when(persistenceService.getMediaInfoForUser(7L, "aud:16m")).thenReturn(Mono.just(
+                new PersistenceDtos.UploadedMediaResponse("aud:16m", "https://oss/16m.wav", 16L * 1024 * 1024, "audio/wav", null, null, 10_000, null)));
+
+        var vidRef = new AiTaskDtos.AiTaskMediaReference("v1", "v.mp4", "video/mp4", "vid:1", "https://oss/v.mp4");
+        var dubReq = new AiTaskDtos.CreateAiTaskRequest(
+                AiTaskTypes.AUDIO, "", "ch-evo::seed-audio-1.5-video-dubbing",
+                Map.of("seedAudio", Map.of("targetLanguage", "ja")),
+                List.of(), List.of(vidRef), AiTaskSources.CANVAS);
+        Assertions.assertTrue(dubReq.isPromptProvidedWhenRequired());
+        Assertions.assertNotNull(service.createTask(dubReq).block());
+
+        var nonDubEmpty = new AiTaskDtos.CreateAiTaskRequest(
+                AiTaskTypes.AUDIO, "", "ch-evo::seed-audio-1.5",
+                Map.of(), List.of(), List.of(vidRef), AiTaskSources.CANVAS);
+        Assertions.assertThrows(BusinessException.class, () -> service.createTask(nonDubEmpty).block());
+
+        var sepRef = new AiTaskDtos.AiTaskMediaReference("a80", "mix.wav", "audio/wav", "aud:80m", "https://oss/80m.wav");
+        var sepReq = new AiTaskDtos.CreateAiTaskRequest(
+                AiTaskTypes.AUDIO, "拆成人声和配乐", "ch-evo::seed-audio-1.5-audio-separation",
+                Map.of("seedAudio", Map.of("format", "mp3")),
+                List.of(), List.of(), AiTaskSources.CANVAS, null, null, null, List.of(sepRef));
+        Assertions.assertNotNull(service.createTask(sepReq).block());
+
+        var bigRef = new AiTaskDtos.AiTaskMediaReference("a16", "ref.wav", "audio/wav", "aud:16m", "https://oss/16m.wav");
+        var genBigRefReq = new AiTaskDtos.CreateAiTaskRequest(
+                AiTaskTypes.AUDIO, "用参考音频1说话：“你好”", "ch-evo::seed-audio-1.5",
+                Map.of(), List.of(), List.of(), AiTaskSources.CANVAS, null, null, null, List.of(bigRef));
+        Assertions.assertThrows(BusinessException.class, () -> service.createTask(genBigRefReq).block());
+    }
+
+    /**
+     * Evolink 开启实扣结算时，音频任务应按 usage.cost.cny 多退少补；缺失 cost.cny 时保留预扣不变。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldSettleEvolinkAudioTaskByCostCnyAndKeepPreChargeWhenMissing() throws Exception {
+        AiTaskDtos.AiChannelConfig evolink = new AiTaskDtos.AiChannelConfig(
+                "evo-ch", "Evolink", "https://api.evolink.ai/v1", "sk-test", "evolink",
+                List.of("seed-audio-1.5"), Map.of(),
+                new java.math.BigDecimal("10"), java.math.BigDecimal.ONE,
+                "round", 2, false, 5, null, null, null, null, null, null, true);
+        Class<?> resolvedModelClass = Class.forName("com.novanovastudio.service.AiTaskService$ResolvedModel");
+        var ctor = resolvedModelClass.getDeclaredConstructor(
+                AiTaskDtos.AiChannelConfig.class, String.class, String.class, java.math.BigDecimal.class,
+                String.class, List.class, VideoBillingConfiguration.class,
+                boolean.class, String.class, JSONObject.class,
+                boolean.class, Map.class,
+                boolean.class, Map.class,
+                com.novanovastudio.dto.ImageBillingConfiguration.class,
+                com.novanovastudio.dto.TextBillingConfiguration.class,
+                boolean.class);
+        ctor.setAccessible(true);
+        Object resolvedModel = ctor.newInstance(
+                evolink, "seed-audio-1.5", "mc-audio", new java.math.BigDecimal("20"),
+                "generation", List.of(), null,
+                false, "default", new JSONObject(),
+                false, Map.of(),
+                false, null,
+                null, null, false);
+
+        AiGenerationTask task = new AiGenerationTask();
+        task.setId("task-evo-audio-cost");
+        task.setUserId(7L);
+        task.setTaskType(AiTaskTypes.AUDIO);
+        task.setRequestData(JSON.toJSONString(Map.of("chargedCredits", "20")));
+        AiTaskDtos.CreateAiTaskRequest request = new AiTaskDtos.CreateAiTaskRequest(
+                AiTaskTypes.AUDIO, "测试：“你好”", "evo-ch::seed-audio-1.5", Map.of(),
+                List.of(), List.of(), AiTaskSources.CANVAS);
+
+        when(creditService.settleMediaTaskCostUsage(
+                eq(7L), eq("task-evo-audio-cost"), eq(AiTaskTypes.AUDIO),
+                eq(AiTaskSources.CANVAS), eq("seed-audio-1.5"),
+                eq(new java.math.BigDecimal("20.000000")), eq(new java.math.BigDecimal("12.500000"))))
+                .thenReturn(Mono.just(new java.math.BigDecimal("12.500000")));
+
+        var method = AiTaskService.class.getDeclaredMethod(
+                "settleMediaTokenBillingIfNeeded",
+                AiGenerationTask.class, AiTaskDtos.CreateAiTaskRequest.class, resolvedModelClass, JSONObject.class);
+        method.setAccessible(true);
+
+        JSONObject resultWithCost = new JSONObject();
+        resultWithCost.put("usage", Map.of("cost", Map.of("cny", "1.25")));
+        JSONObject settled = ((Mono<JSONObject>) method.invoke(service, task, request, resolvedModel, resultWithCost)).block();
+        Assertions.assertNotNull(settled);
+        Assertions.assertEquals("12.5", settled.getJSONObject("costSettlement").getString("actualCredits"));
+        Assertions.assertEquals("-7.5", settled.getJSONObject("costSettlement").getString("deltaCredits"));
+
+        org.mockito.Mockito.clearInvocations(creditService);
+        JSONObject noCost = new JSONObject();
+        JSONObject untouched = ((Mono<JSONObject>) method.invoke(service, task, request, resolvedModel, noCost)).block();
+        Assertions.assertNull(untouched.getJSONObject("costSettlement"));
+        verify(creditService, never()).settleMediaTaskCostUsage(
+                anyLong(), anyString(), anyString(), anyString(), anyString(), any(), any());
+    }
+
+    /**
+     * 音频任务等待超时应与视频一致（900 秒），resultStorageKeys 应提取嵌套伴生视频与字幕存储键。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldUseVideoTimeoutForAudioAndExtractNestedResultStorageKeys() throws Exception {
+        NovanovaProperties realProps = new NovanovaProperties();
+        Assertions.assertEquals(java.time.Duration.ofSeconds(900),
+                com.novanovastudio.ai.AiTaskPollingSupport.taskWaitTimeout(realProps, AiTaskTypes.AUDIO));
+
+        var method = AiTaskService.class.getDeclaredMethod("resultStorageKeys", String.class);
+        method.setAccessible(true);
+        String resultJson = """
+                {
+                  "item": {
+                    "storageKey": "audio:1",
+                    "video": {"storageKey": "video:dub"},
+                    "subtitles": [{"storageKey": "subtitle:target"}],
+                    "sourceSubtitles": [{"storageKey": "subtitle:source"}]
+                  },
+                  "items": [
+                    {
+                      "storageKey": "audio:1",
+                      "video": {"storageKey": "video:dub"},
+                      "subtitles": [{"storageKey": "subtitle:target"}],
+                      "sourceSubtitles": [{"storageKey": "subtitle:source"}]
+                    },
+                    {"storageKey": "audio:2"}
+                  ]
+                }
+                """;
+        List<String> keys = (List<String>) method.invoke(service, resultJson);
+        Assertions.assertEquals(List.of("audio:1", "video:dub", "subtitle:target", "subtitle:source", "audio:2"), keys);
+    }
+
 }

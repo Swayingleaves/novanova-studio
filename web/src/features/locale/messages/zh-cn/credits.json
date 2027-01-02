@@ -208,5 +208,9 @@
     "referenceMaterials": "引用素材",
     "referenceImages": "参考图片",
     "referenceVideos": "参考视频",
-    "referenceAudios": "参考音频"
+    "referenceAudios": "参考音频",
+    "audioTrackLabel": "音轨 {value0}",
+    "audioDerivedVideo": "伴生合成视频",
+    "audioSubtitleDownload": "字幕 .{value0}",
+    "audioSourceSubtitleDownload": "原语言 .{value0}"
 }

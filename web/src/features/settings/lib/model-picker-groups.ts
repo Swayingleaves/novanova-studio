@@ -107,6 +107,13 @@ const MODEL_FAMILY_RULES: readonly ModelFamilyRule[] = [
         matches: (name, apiFormat) => apiFormat === "seedance" || name.includes("seedance"),
     },
     {
+        familyId: "seed-audio",
+        familyName: "Seed Audio",
+        iconPath: "/icons/bytedance.svg",
+        monochrome: false,
+        matches: (name) => name.includes("seed-audio"),
+    },
+    {
         familyId: "minimax",
         familyName: "MiniMax",
         iconPath: "/icons/minimax.svg",
@@ -492,7 +499,7 @@ export function isModelActualCostSettlement(
     if (!trimmed) return false;
     const costEntry = findModelCostEntry(config, trimmed, capability);
     const effectiveType = capability || costEntry?.taskType;
-    if (effectiveType !== "image" && effectiveType !== "video") {
+    if (effectiveType !== "image" && effectiveType !== "video" && effectiveType !== "audio") {
         return false;
     }
     if (typeof costEntry?.actualCostSettlement === "boolean") {

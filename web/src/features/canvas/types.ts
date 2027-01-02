@@ -271,6 +271,32 @@ export interface CanvasImageGrouping {
     expanded: boolean;
 }
 
+/** 字幕文件元数据，持久化在音频节点或伴生视频节点上。 */
+export interface CanvasSubtitleFile {
+    format: string;
+    url: string;
+    storageKey?: string;
+    mimeType?: string;
+    bytes?: number;
+    objectStorage?: ObjectStorageFile;
+    sourceUrl?: string;
+}
+
+/** Seed Audio 1.5 有序混合音频/音色槽位。 */
+export type CanvasSeedAudioSlot = import("@/features/generation/lib/evolink-seed-audio").SeedAudioSlot;
+
+/** Seed Audio 1.5 音频节点生成参数。 */
+export type CanvasSeedAudioSettings = import("@/features/generation/lib/evolink-seed-audio").SeedAudioSettings;
+
+/** 自动派生节点（分轨第 2~N 轨或伴生视频）的来源追溯信息。 */
+export interface CanvasAudioDerivedMeta {
+    sourceNodeId: string;
+    taskId: string;
+    trackIndex?: number;
+    trackType?: string;
+    kind: "track" | "video";
+}
+
 /** 音频节点保存真实波形采样，播放状态只保留在组件中。 */
 export type CanvasAudioNode = CanvasNodeBase<"audio"> & {
     content: CanvasVideoContent & {
@@ -291,6 +317,24 @@ export type CanvasAudioNode = CanvasNodeBase<"audio"> & {
         trimStartMilliseconds?: number;
         /** 裁剪片段在原音频中的结束位置，未设置时使用原始时长。 */
         trimEndMilliseconds?: number;
+        /** Evolink Seed Audio 1.5 专属结构化生成设置。 */
+        seedAudio?: CanvasSeedAudioSettings;
+        /** 分轨音轨类型（如 vocal/bgm/sfx）。 */
+        trackType?: string;
+        /** 分轨音轨描述。 */
+        trackDescription?: string;
+        /** 已应用到本节点（及衍生节点）的最近一次任务 ID，用于三层幂等去重。 */
+        appliedResultTaskId?: string;
+        /** 音频节点持久化的参考图片地址（Seed Audio 1.5 图生音）。 */
+        references?: string[];
+        /** 音频节点持久化的参考图片对象存储信息。 */
+        referenceObjectStorages?: ObjectStorageFile[];
+        /** 音频节点持久化的参考视频地址（Seed Audio 1.5 视频配音/译配）。 */
+        videoReferences?: string[];
+        /** 音频节点持久化的参考视频对象存储信息。 */
+        videoReferenceObjectStorages?: ObjectStorageFile[];
+        /** 音频节点持久化的参考音频列表（Seed Audio 1.5 音色参考/音轨分离）。 */
+        audioReferences?: import("@/features/generation/types/media").ReferenceAudio[];
     };
 }
 
@@ -302,6 +346,12 @@ export interface CanvasVideoContent {
     durationMilliseconds?: number;
     objectStorage?: ObjectStorageFile;
     directorDeskSource?: CanvasDirectorDeskExportSource;
+    /** 目标语言字幕文件列表（SRT/JSONL）。 */
+    subtitles?: CanvasSubtitleFile[];
+    /** 原语言字幕文件列表（视频译配双语字幕）。 */
+    sourceSubtitles?: CanvasSubtitleFile[];
+    /** 若由音频任务自动派生（如分轨或伴生视频），记录来源追溯。 */
+    derivedFrom?: CanvasAudioDerivedMeta;
 }
 
 /** 导演台导出结果的可追溯来源信息。 */

@@ -8,6 +8,14 @@ import { getImageBlob } from "@/features/storage/services/image-storage";
 import { uploadObjectToStorage, uploadRemoteObjectToStorage } from "@/features/storage/services/object-storage";
 import type { ReferenceImage } from "@/features/generation/types/image";
 import type { ReferenceAudio } from "@/features/generation/types/media";
+import type { ObjectStorageFile } from "@/shared/types/object-storage";
+
+export type ReferenceVideoUploadInput = {
+    sourceUrl?: string;
+    storageKey?: string;
+    mimeType?: string;
+    objectStorage?: ObjectStorageFile;
+};
 
 export function findMissingReferenceObjectStorageImages(references: ReferenceImage[]) {
     return references.filter((image) => !image.objectStorage?.url);
@@ -96,6 +104,53 @@ export async function uploadMissingReferenceAudiosToObjectStorage(references: Re
         }),
     );
     return references.map((audio) => uploadedById.get(audio.id) || audio);
+}
+
+/** 查找缺少对象存储公网地址的参考视频。 */
+export function findMissingReferenceObjectStorageVideos(references: ReferenceVideoUploadInput[]) {
+    return references.filter((video) => !/^https?:\/\//i.test(video.objectStorage?.url || ""));
+}
+
+/** 将缺少对象存储公网地址的参考视频转存至对象存储，返回回填后的列表。 */
+export async function uploadMissingReferenceVideosToObjectStorage(references: ReferenceVideoUploadInput[]) {
+    const missingIndexes = references
+        .map((video, index) => (!/^https?:\/\//i.test(video.objectStorage?.url || "") ? index : -1))
+        .filter((index) => index >= 0);
+    if (!missingIndexes.length) return references;
+    const uploadedByIndex = new Map<number, ObjectStorageFile>();
+    await Promise.all(
+        missingIndexes.map(async (index) => {
+            const video = references[index];
+            const remoteSourceUrl = /^https?:\/\//i.test(video.sourceUrl || "") ? video.sourceUrl! : "";
+            if (video.storageKey || remoteSourceUrl) {
+                const objectStorage = await uploadRemoteObjectToStorage({
+                    storageKey: video.storageKey,
+                    sourceUrl: remoteSourceUrl,
+                    kind: "video",
+                    mimeType: video.mimeType || "video/mp4",
+                });
+                uploadedByIndex.set(index, objectStorage);
+                return;
+            }
+            if (!video.sourceUrl) {
+                throw new Error(translate("storage.hasNoUploadedMediaForCloudStorage", { value0: `参考视频${index + 1}` }));
+            }
+            const blob = await (await fetch(video.sourceUrl)).blob();
+            if (!blob.size) {
+                throw new Error(translate("storage.hasNoUploadedMediaForCloudStorage", { value0: `参考视频${index + 1}` }));
+            }
+            const objectStorage = await uploadObjectToStorage({
+                body: blob,
+                kind: "video",
+                fileName: `reference-video-${index + 1}.mp4`,
+                mimeType: video.mimeType || blob.type || "video/mp4",
+            });
+            uploadedByIndex.set(index, objectStorage);
+        }),
+    );
+    return references.map((video, index) =>
+        uploadedByIndex.has(index) ? { ...video, objectStorage: uploadedByIndex.get(index) } : video,
+    );
 }
 
 function resolveRemoteReferenceSource(image: ReferenceImage) {

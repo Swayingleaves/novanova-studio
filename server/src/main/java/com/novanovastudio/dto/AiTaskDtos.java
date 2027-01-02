@@ -125,7 +125,8 @@ public final class AiTaskDtos {
         }
 
         /**
-         * 校验提示词是否必填；单视频处理操作或携带至少2张参考图的图片请求（由服务层校验是否为Midjourney模型）允许不填提示词。
+         * 校验提示词是否必填；单视频处理操作、携带至少2张参考图的图片请求（由服务层校验是否为Midjourney模型）
+         * 或携带视频参考的音频请求（由服务层校验是否为视频翻配模型）允许不填提示词。
          *
          * @return boolean 提示词是否有效
          */
@@ -136,6 +137,9 @@ public final class AiTaskDtos {
                 return true;
             }
             if ("image".equals(taskType) && references != null && references.size() >= 2) {
+                return true;
+            }
+            if (com.novanovastudio.ai.AiTaskTypes.AUDIO.equals(taskType) && videoReferences != null && !videoReferences.isEmpty()) {
                 return true;
             }
             return prompt != null && !prompt.isBlank();

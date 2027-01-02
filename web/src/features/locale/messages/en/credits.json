@@ -208,5 +208,9 @@
     "referenceMaterials": "Reference materials",
     "referenceImages": "Reference images",
     "referenceVideos": "Reference videos",
-    "referenceAudios": "Reference audios"
+    "referenceAudios": "Reference audios",
+    "audioTrackLabel": "Track {value0}",
+    "audioDerivedVideo": "Derived video",
+    "audioSubtitleDownload": "Subtitle .{value0}",
+    "audioSourceSubtitleDownload": "Source .{value0}"
 }

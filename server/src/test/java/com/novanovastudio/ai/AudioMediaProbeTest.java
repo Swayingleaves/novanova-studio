@@ -8,7 +8,10 @@ import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * 纯 Java 音频探测单元测试，验证 MP3 / WAV 容器识别、时长计算与伪装文件拒绝。
@@ -53,6 +56,34 @@ class AudioMediaProbeTest {
                 .isInstanceOf(BusinessException.class);
 
         assertThatThrownBy(() -> AudioMediaProbe.probe("not an audio file".getBytes(StandardCharsets.UTF_8), "bad.mp3", null))
+                .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void shouldProbeFileForWavFloatWavMp3AndRejectFakeMp4(@TempDir Path tempDir) throws Exception {
+        Path pcmWav = tempDir.resolve("pcm.wav");
+        Files.write(pcmWav, buildWav(1, 16000, 16, 1, 32000));
+        AudioMediaProbe.ProbeResult pcmResult = AudioMediaProbe.probeFile(pcmWav, "pcm.wav", null);
+        assertThat(pcmResult.mimeType()).isEqualTo("audio/wav");
+        assertThat(pcmResult.durationMs()).isEqualTo(1000);
+
+        Path floatWav = tempDir.resolve("float.wav");
+        Files.write(floatWav, buildWav(3, 48000, 32, 2, 48000 * 4 * 2 / 2));
+        AudioMediaProbe.ProbeResult floatResult = AudioMediaProbe.probeFile(floatWav, "float.wav", null);
+        assertThat(floatResult.mimeType()).isEqualTo("audio/wav");
+        assertThat(floatResult.durationMs()).isEqualTo(500);
+
+        Path mp3 = tempDir.resolve("clip.mp3");
+        Files.write(mp3, buildMinimalMp3(20));
+        AudioMediaProbe.ProbeResult mp3Result = AudioMediaProbe.probeFile(mp3, "clip.mp3", null);
+        assertThat(mp3Result.mimeType()).isEqualTo("audio/mpeg");
+        assertThat(mp3Result.durationMs()).isBetween(500, 550);
+
+        Path fakeMp4 = tempDir.resolve("fake.mp3");
+        byte[] fakeBytes = new byte[32];
+        System.arraycopy("ftypisom".getBytes(StandardCharsets.US_ASCII), 0, fakeBytes, 4, 8);
+        Files.write(fakeMp4, fakeBytes);
+        assertThatThrownBy(() -> AudioMediaProbe.probeFile(fakeMp4, "fake.mp3", null))
                 .isInstanceOf(BusinessException.class);
     }
 

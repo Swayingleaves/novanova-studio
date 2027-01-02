@@ -435,7 +435,7 @@ public class AiTaskRepository {
     }
 
     /**
-     * 查询未结束且已经发往供应商的图片或视频任务。
+     * 查询未结束且已经发往供应商的图片、视频或音频任务。
      *
      * @param taskIds List<String> 任务ID
      * @return Mono<Boolean> 是否存在已发送请求的任务
@@ -449,7 +449,7 @@ public class AiTaskRepository {
                     SELECT 1
                     FROM ai_generation_tasks
                     WHERE id IN (%s)
-                      AND task_type IN ('image', 'video')
+                      AND task_type IN ('image', 'video', 'audio')
                       AND provider_request_sent
                       AND status IN ('pending', 'running')
                       AND NOT data_purged

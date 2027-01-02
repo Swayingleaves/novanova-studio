@@ -117,7 +117,17 @@ final class PersistenceSupport {
         }
         // 文件名无扩展名时从MIME类型推导。
         if (mimeType != null && mimeType.contains("/")) {
-            String extension = mimeType.substring(mimeType.indexOf('/') + 1).replace("jpeg", "jpg").replace("mpeg", "mp3");
+            String normalizedMime = mimeType.split(";", 2)[0].trim().toLowerCase(java.util.Locale.ROOT);
+            String extension = switch (normalizedMime) {
+                case "image/jpeg", "image/jpg" -> "jpg";
+                case "audio/mpeg", "audio/mp3" -> "mp3";
+                case "audio/wav", "audio/x-wav", "audio/wave" -> "wav";
+                case "audio/ogg" -> "ogg";
+                case "audio/pcm" -> "pcm";
+                case "application/x-subrip" -> "srt";
+                case "application/x-ndjson" -> "jsonl";
+                default -> normalizedMime.substring(normalizedMime.indexOf('/') + 1).replace("jpeg", "jpg").replace("mpeg", "mp3");
+            };
             if (StringUtils.hasText(extension)) return extension;
         }
         // 最后按媒体类型给出默认扩展名。

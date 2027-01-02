@@ -18,15 +18,20 @@ import com.novanovastudio.repository.PersistenceRepository;
 import com.novanovastudio.security.CurrentUserProvider;
 import com.novanovastudio.storage.MediaAccessService;
 import com.novanovastudio.storage.ObjectStorageService;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLConnection;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
-import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -53,6 +58,12 @@ public class PersistenceService {
 
     /** 头像最大文件大小（字节） */
     private static final long AVATAR_MAX_FILE_SIZE_BYTES = 2L * 1024 * 1024;
+
+    /** 音频上传最大文件大小（字节，覆盖分轨源音频上限 90MB）。 */
+    private static final long AUDIO_MAX_FILE_SIZE_BYTES = 90L * 1024 * 1024;
+
+    /** 自定义字幕上传最大文件大小（字节，5MB）。 */
+    private static final long SUBTITLE_MAX_FILE_SIZE_BYTES = 5L * 1024 * 1024;
 
     /** 业务仓储 */
     private final PersistenceRepository repository;
@@ -134,48 +145,134 @@ public class PersistenceService {
      */
     public Mono<PersistenceDtos.UploadedMediaResponse> uploadMedia(FilePart file, PersistenceDtos.RegisterRemoteMediaRequest input, boolean compressImage) {
         // 上传前读取全站默认对象存储配置，媒体记录仍归属当前用户。
-        return currentUserProvider.currentUserId()
-                .flatMap(userId -> readFilePart(file)
-                        .flatMap(fileBytes -> {
-                            String kind = normalizeMediaKind(input.kind());
-                            if ("avatar".equals(kind) && fileBytes.length > AVATAR_MAX_FILE_SIZE_BYTES) {
-                                return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.avatarMustNotExceed2MB")));
+        String kind = normalizeMediaKind(input.kind());
+        return currentUserProvider.currentUserId().flatMap(userId -> {
+            // 音频文件上限 90MB，使用临时文件流式落盘校验并上传，避免大文件占满 JVM 堆内存。
+            if ("audio".equals(kind)) {
+                return uploadAudioStream(userId, file, input);
+            }
+            return readFilePart(file).flatMap(fileBytes -> {
+                if ("avatar".equals(kind) && fileBytes.length > AVATAR_MAX_FILE_SIZE_BYTES) {
+                    return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.avatarMustNotExceed2MB")));
+                }
+                if ("subtitle".equals(kind)) {
+                    validateSubtitleUpload(fileBytes, file.filename());
+                }
+                return objectStorageConfigService.getPlatformObjectStorageConfig().flatMap(objectStorageConfig -> {
+                    String mimeType = "subtitle".equals(kind)
+                            ? "application/x-subrip"
+                            : firstNonEmpty(input.mimeType(), file.headers().getContentType() == null ? null : file.headers().getContentType().toString(), URLConnection.guessContentTypeFromName(file.filename()), "application/octet-stream");
+                    return compressUploadedImage(fileBytes, mimeType, file.filename(), compressImage, kind).flatMap(compressed -> {
+                        String storedMimeType = compressed.changed() ? compressed.mimeType() : mimeType;
+                        String storedFileName = compressed.changed() ? compressed.fileName() : file.filename();
+                        Integer storedWidth = compressed.changed() ? compressed.width() : input.width();
+                        Integer storedHeight = compressed.changed() ? compressed.height() : input.height();
+                        byte[] storedBytes = compressed.data();
+                        String storageKey = firstNonEmpty(input.storageKey(), kind + ":" + PersistenceSupport.newId());
+                        String objectKey = PersistenceSupport.buildObjectKey(objectStorageConfig, kind, storedFileName, storedMimeType);
+                        Integer storedDuration = input.durationMs() == null || input.durationMs() < 0 ? null : input.durationMs();
+                        return resolveClientVideoCoverKey(userId, kind, input.metadata())
+                                .flatMap(coverObjectKey -> putObject(objectStorageConfig, objectKey, storedBytes, storedMimeType,
+                                        StorageFileService.describe(storedFileName, kind, storedMimeType, "upload"))
+                                        .flatMap(publicUrl -> {
+                                            JSONObject metadata = uploadMediaMetadata(input.metadata(), kind, coverObjectKey);
+                                            PersistenceRecords.MediaFileRecord record = buildMediaRecord(userId, storageKey, kind, null, publicUrl, objectKey, objectStorageConfig, storedMimeType, (long) storedBytes.length, storedWidth, storedHeight, storedDuration, metadata);
+                                            return saveUploadedMedia(record);
+                                        }));
+                    });
+                });
+            });
+        });
+    }
+
+    /**
+     * 通过临时文件流式接收、探测并上传音频文件（上限 90MB），无论成功、失败或取消均删除临时文件。
+     *
+     * @param userId Long 当前用户ID
+     * @param file FilePart 上传音频分片
+     * @param input RegisterRemoteMediaRequest 媒体元数据
+     * @return Mono<UploadedMediaResponse> 上传后的音频媒体信息
+     */
+    private Mono<PersistenceDtos.UploadedMediaResponse> uploadAudioStream(
+            Long userId,
+            FilePart file,
+            PersistenceDtos.RegisterRemoteMediaRequest input) {
+        return Mono.usingWhen(
+                Mono.fromCallable(() -> Files.createTempFile("novanova-upload-audio-", ".tmp"))
+                        .subscribeOn(Schedulers.boundedElastic()),
+                tempFile -> file.transferTo(tempFile)
+                        .then(Mono.fromCallable(() -> Files.size(tempFile)).subscribeOn(Schedulers.boundedElastic()))
+                        .flatMap(fileSize -> {
+                            if (fileSize < 1 || fileSize > AUDIO_MAX_FILE_SIZE_BYTES) {
+                                return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioIsRequiredAndMustNotExceed90MB")));
                             }
-                            return objectStorageConfigService.getPlatformObjectStorageConfig().flatMap(objectStorageConfig -> {
-                                String mimeType = firstNonEmpty(input.mimeType(), file.headers().getContentType() == null ? null : file.headers().getContentType().toString(), URLConnection.guessContentTypeFromName(file.filename()), "application/octet-stream");
-                                return compressUploadedImage(fileBytes, mimeType, file.filename(), compressImage, kind).flatMap(compressed -> {
-                                    if ("audio".equals(kind)) {
-                                        if (compressed.data().length < 1 || compressed.data().length > 15L * 1024 * 1024) {
-                                            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioIsRequiredAndMustNotExceed15MB")));
-                                        }
-                                    }
-                                    String storedMimeType = compressed.changed() ? compressed.mimeType() : mimeType;
-                                    String storedFileName = compressed.changed() ? compressed.fileName() : file.filename();
-                                    Integer storedWidth = compressed.changed() ? compressed.width() : input.width();
-                                    Integer storedHeight = compressed.changed() ? compressed.height() : input.height();
-                                    byte[] storedBytes = compressed.data();
-                                    String storageKey = firstNonEmpty(input.storageKey(), kind + ":" + PersistenceSupport.newId());
-                                    Mono<AudioMediaProbe.ProbeResult> probe = "audio".equals(kind)
-                                            ? Mono.fromCallable(() -> AudioMediaProbe.probe(storedBytes, storedFileName, properties))
+                            return Mono.zip(
+                                    objectStorageConfigService.getPlatformObjectStorageConfig(),
+                                    Mono.fromCallable(() -> AudioMediaProbe.probeFile(tempFile, file.filename(), properties))
                                             .subscribeOn(Schedulers.boundedElastic())
-                                            : Mono.just(new AudioMediaProbe.ProbeResult(input.durationMs() == null ? -1 : input.durationMs(), storedMimeType));
-                                    return probe.flatMap(probeResult -> {
-                                        String objectMimeType = "audio".equals(kind) ? probeResult.mimeType() : storedMimeType;
-                                        String objectKey = PersistenceSupport.buildObjectKey(objectStorageConfig, kind, storedFileName, objectMimeType);
-                                        Integer actualDuration = probeResult.durationMs();
-                                        return resolveClientVideoCoverKey(userId, kind, input.metadata())
-                                                .flatMap(coverObjectKey -> putObject(objectStorageConfig, objectKey, storedBytes, objectMimeType,
-                                                        StorageFileService.describe(storedFileName, kind, objectMimeType, "upload"))
-                                                        .flatMap(publicUrl -> {
-                                                            Integer storedDuration = actualDuration < 0 ? null : actualDuration;
-                                                            JSONObject metadata = uploadMediaMetadata(input.metadata(), kind, coverObjectKey);
-                                                            PersistenceRecords.MediaFileRecord record = buildMediaRecord(userId, storageKey, kind, null, publicUrl, objectKey, objectStorageConfig, objectMimeType, (long) storedBytes.length, storedWidth, storedHeight, storedDuration, metadata);
-                                                            return saveUploadedMedia(record);
-                                                        }));
-                                    });
-                                });
+                            ).flatMap(tuple -> {
+                                PersistenceDtos.ObjectStorageConfig objectStorageConfig = tuple.getT1();
+                                AudioMediaProbe.ProbeResult probeResult = tuple.getT2();
+                                String objectMimeType = probeResult.mimeType();
+                                String storedFileName = firstNonEmpty(file.filename(), "audio." + (objectMimeType.equals("audio/mpeg") ? "mp3" : "wav"));
+                                String storageKey = firstNonEmpty(input.storageKey(), "audio:" + PersistenceSupport.newId());
+                                String objectKey = PersistenceSupport.buildObjectKey(objectStorageConfig, "audio", storedFileName, objectMimeType);
+                                Integer storedDuration = probeResult.durationMs() < 0 ? null : probeResult.durationMs();
+                                return putObject(objectStorageConfig, objectKey, tempFile, objectMimeType,
+                                        StorageFileService.describe(storedFileName, "audio", objectMimeType, "upload"))
+                                        .flatMap(publicUrl -> {
+                                            PersistenceRecords.MediaFileRecord record = buildMediaRecord(
+                                                    userId, storageKey, "audio", null, publicUrl, objectKey,
+                                                    objectStorageConfig, objectMimeType, fileSize,
+                                                    input.width(), input.height(), storedDuration, input.metadata());
+                                            return saveUploadedMedia(record);
+                                        });
                             });
-                        }));
+                        }),
+                this::deleteUploadTempFile,
+                (tempFile, error) -> deleteUploadTempFile(tempFile),
+                this::deleteUploadTempFile);
+    }
+
+    /**
+     * 校验上传的自定义字幕文件：大小 1B~5MB、扩展名为 .srt、且必须为合法 UTF-8 编码。
+     *
+     * @param fileBytes byte[] 字幕文件字节
+     * @param fileName String 原始文件名
+     * @throws BusinessException 不满足大小、扩展名或 UTF-8 编码要求时抛出
+     */
+    private void validateSubtitleUpload(byte[] fileBytes, String fileName) {
+        if (fileBytes == null || fileBytes.length < 1 || fileBytes.length > SUBTITLE_MAX_FILE_SIZE_BYTES) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.subtitleMustBeValidSrtUtf8AndNotExceed5MB"));
+        }
+        String normalizedName = fileName == null ? "" : fileName.trim().toLowerCase(Locale.ROOT);
+        if (!normalizedName.endsWith(".srt")) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.subtitleMustBeValidSrtUtf8AndNotExceed5MB"));
+        }
+        try {
+            StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(fileBytes));
+        } catch (CharacterCodingException exception) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.subtitleMustBeValidSrtUtf8AndNotExceed5MB"));
+        }
+    }
+
+    /**
+     * 清理音频上传临时文件。
+     *
+     * @param file Path 临时文件路径
+     * @return Mono<Void> 清理完成信号
+     */
+    private Mono<Void> deleteUploadTempFile(Path file) {
+        return Mono.fromRunnable(() -> {
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException exception) {
+                log.warn("清理音频上传临时文件失败: file={}", file, exception);
+            }
+        }).subscribeOn(Schedulers.boundedElastic()).then();
     }
 
     /**
@@ -840,6 +937,10 @@ public class PersistenceService {
             case "video/mp4" -> ".mp4";
             case "audio/mpeg", "audio/mp3" -> ".mp3";
             case "audio/wav", "audio/x-wav", "audio/wave" -> ".wav";
+            case "audio/ogg" -> ".ogg";
+            case "audio/pcm" -> ".pcm";
+            case "application/x-subrip" -> ".srt";
+            case "application/x-ndjson" -> ".jsonl";
             default -> ".bin";
         };
     }

@@ -1051,5 +1051,15 @@
     "defaultImageFileName": "图片",
     "defaultVideoFileName": "视频",
     "defaultAudioFileName": "音频",
-    "defaultScriptFileName": "剧本"
+    "defaultScriptFileName": "剧本",
+    "seedAudioSubtitles": "字幕",
+    "seedAudioViewSubtitles": "查看与提取字幕",
+    "seedAudioTargetSubtitles": "目标语言字幕",
+    "seedAudioSourceSubtitles": "原语言字幕",
+    "seedAudioExtractToTextNode": "提取为文本节点",
+    "seedAudioVoiceLibrary": "音色库",
+    "seedAudioTargetLanguage": "目标语言",
+    "seedAudioTrackType": "音轨类型",
+    "seedAudioDerivedVideo": "合成视频",
+    "seedAudioPcmDownloadOnly": "浏览器不支持直接播放原始 PCM 音频"
 }

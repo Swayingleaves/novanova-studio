@@ -21,7 +21,7 @@ export function resolveModelIcon(model: string, apiFormat?: ApiCallFormat): stri
     if (name.includes("gemini") || name.includes("google")) return "/icons/gemini.svg";
     if (name.includes("gpt") || name.includes("openai")) return "/icons/openai.svg";
     if (name.includes("grok")) return "/icons/grok.svg";
-    if (name.includes("seedance")) return "/icons/bytedance.svg";
+    if (name.includes("seedance") || name.includes("seed-audio")) return "/icons/bytedance.svg";
     if (name.includes("minimax")) return "/icons/minimax.svg";
     if (name.includes("deepseek")) return "/icons/deepseek.svg";
     if (name.includes("glm")) return "/icons/glm.svg";

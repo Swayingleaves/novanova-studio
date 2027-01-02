@@ -20,6 +20,7 @@ import { CanvasNodeInfoModal } from "./canvas-node-hover-toolbar";
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "./canvas-node-split-dialog";
 import { CanvasNodeAudioTrimDialog } from "./canvas-node-audio-trim-dialog";
 import { CanvasNodeVideoTrimDialog } from "./canvas-node-video-trim-dialog";
+import { CanvasSubtitleModal } from "./canvas-subtitle-modal";
 import { useCanvasTheme } from "./canvas-theme-provider";
 
 type CanvasWorkspaceOverlaysProps = {
@@ -36,6 +37,9 @@ type CanvasWorkspaceOverlaysProps = {
     audioTrimLoading: boolean;
     videoTrimNode: CanvasNode | null;
     videoTrimLoading: boolean;
+    subtitleNode?: CanvasNode | null;
+    onCloseSubtitles?: () => void;
+    onExtractSubtitleToTextNode?: (sourceNode: CanvasNode, text: string, label: string) => void;
     previewNode: CanvasNode | null;
     clearConfirmOpen: boolean;
     assetPickerOpen: boolean;
@@ -268,6 +272,16 @@ export const CanvasWorkspaceOverlays = memo(function CanvasWorkspaceOverlays(pro
             </Modal>
 
             <AssetPickerModal open={props.assetPickerOpen} defaultTab={props.assetPickerDefaultTab} onInsert={props.onInsertAsset} onClose={props.onCloseAssetPicker} />
+            <CanvasSubtitleModal
+                open={Boolean(props.subtitleNode && (isAudioNode(props.subtitleNode) || isVideoNode(props.subtitleNode)))}
+                title={props.subtitleNode?.title || ""}
+                subtitles={props.subtitleNode && (isAudioNode(props.subtitleNode) || isVideoNode(props.subtitleNode)) ? props.subtitleNode.content.subtitles : undefined}
+                sourceSubtitles={props.subtitleNode && (isAudioNode(props.subtitleNode) || isVideoNode(props.subtitleNode)) ? props.subtitleNode.content.sourceSubtitles : undefined}
+                onClose={() => props.onCloseSubtitles?.()}
+                onExtractToTextNode={(text, label) => {
+                    if (props.subtitleNode) props.onExtractSubtitleToTextNode?.(props.subtitleNode, text, label);
+                }}
+            />
             <Modal title={translate("canvas.selectCanvasAssetImage")} open={props.canvasAssetPickerOpen} onCancel={props.onCloseCanvasAssetPicker} footer={null} width={760} centered destroyOnHidden>
                 {props.canvasAssets.length ? (
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">

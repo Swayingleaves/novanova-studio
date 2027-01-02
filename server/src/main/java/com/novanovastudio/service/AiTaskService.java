@@ -40,6 +40,7 @@ import com.novanovastudio.agent.workflow.VideoWorkflowRegistry;
 import com.novanovastudio.agent.workflow.VideoWorkflowDefinition;
 import com.novanovastudio.ai.provider.CustomProviderAdapter;
 import com.novanovastudio.ai.provider.EvolinkMidjourneySupport;
+import com.novanovastudio.ai.provider.EvolinkSeedAudioSupport;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
@@ -883,12 +884,18 @@ public class AiTaskService {
             Long userId,
             AiTaskDtos.CreateAiTaskRequest request,
             Function<AiTaskDtos.AiGenerationTaskResponse, Mono<Void>> beforeEnqueue) {
-        if (!TYPE_VIDEO.equals(request.taskType()) && request.audioReferences() != null && !request.audioReferences().isEmpty()) return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioInputIsSupportedForVideoTasksOnly")));
+        if (!TYPE_VIDEO.equals(request.taskType()) && !TYPE_AUDIO.equals(request.taskType())
+                && request.audioReferences() != null && !request.audioReferences().isEmpty()) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioInputIsSupportedForVideoTasksOnly")));
+        }
         AiTaskDtos.CreateAiTaskRequest normalizedRequest = normalizeVideoGenerationMode(request);
         boolean allowDeferredImagePromptCheck = TYPE_IMAGE.equals(normalizedRequest.taskType())
                 && normalizedRequest.references() != null && normalizedRequest.references().size() >= 2;
+        boolean allowDeferredAudioPromptCheck = TYPE_AUDIO.equals(normalizedRequest.taskType())
+                && normalizedRequest.videoReferences() != null && !normalizedRequest.videoReferences().isEmpty();
         if (!(TYPE_VIDEO.equals(normalizedRequest.taskType()) && VideoGenerationMode.isSingleVideoOperation(normalizedRequest.videoGenerationMode()))
                 && !allowDeferredImagePromptCheck
+                && !allowDeferredAudioPromptCheck
                 && !StringUtils.hasText(normalizedRequest.prompt())) {
             return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.promptIsRequired")));
         }
@@ -899,6 +906,9 @@ public class AiTaskService {
                     validateVideoTask(normalizedRequest, resolvedModel);
                     return validateVideoReferences(userId, normalizedRequest, resolvedModel);
                 })
+                : TYPE_AUDIO.equals(normalizedRequest.taskType())
+                ? resolveModel(normalizedRequest.taskType(), normalizedRequest.model())
+                .flatMap(resolvedModel -> validateAudioTask(userId, normalizedRequest, resolvedModel))
                 : Mono.empty();
         // 校验视频请求后再解析风格，避免无效视频请求创建无关的优化任务。
         return requireTaskStorageWritable(userId, normalizedRequest.taskType()).then(videoPreflight).then(Mono.defer(() -> prepareStyledRequest(userId, normalizedRequest))).flatMap(preparedRequest -> Mono.deferContextual(context -> {
@@ -907,7 +917,8 @@ public class AiTaskService {
             return resolveModel(preparedRequest.taskType(), preparedRequest.model()).flatMap(resolvedModel -> {
                     if (!StringUtils.hasText(preparedRequest.prompt())
                             && !(TYPE_VIDEO.equals(preparedRequest.taskType()) && VideoGenerationMode.isSingleVideoOperation(preparedRequest.videoGenerationMode()))
-                            && !isMidjourneyMultiImagePromptOptional(preparedRequest, resolvedModel)) {
+                            && !isMidjourneyMultiImagePromptOptional(preparedRequest, resolvedModel)
+                            && !isEvolinkVideoDubbingPromptOptional(preparedRequest, resolvedModel)) {
                         return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.promptIsRequired")));
                     }
                     return requireTextTaskPositiveBalance(userId, preparedRequest, resolvedModel).then(Mono.defer(() -> {
@@ -982,6 +993,22 @@ public class AiTaskService {
                 && resolvedModel.channel() != null
                 && "evolink".equalsIgnoreCase(resolvedModel.channel().apiFormat())
                 && EvolinkMidjourneySupport.isMidjourneyImageModel(resolvedModel.model());
+    }
+
+    /**
+     * 判断请求是否允许省略提示词（仅 Evolink 非自定义 Seed Audio 1.5 视频翻配模型）。
+     *
+     * @param request CreateAiTaskRequest 当前任务请求
+     * @param resolvedModel ResolvedModel 已解析的模型与渠道信息
+     * @return boolean 为视频翻配模型时返回 true
+     */
+    private boolean isEvolinkVideoDubbingPromptOptional(AiTaskDtos.CreateAiTaskRequest request, ResolvedModel resolvedModel) {
+        return TYPE_AUDIO.equals(request.taskType())
+                && resolvedModel != null
+                && !resolvedModel.isCustomModel()
+                && resolvedModel.channel() != null
+                && "evolink".equalsIgnoreCase(resolvedModel.channel().apiFormat())
+                && EvolinkSeedAudioSupport.isVideoDubbingModel(resolvedModel.model());
     }
 
     /**
@@ -1339,7 +1366,9 @@ public class AiTaskService {
                                             && StringUtils.hasText(channel.apiKey()))
                                     .findFirst()
                                     .map(channel -> {
-                                        boolean actualCostSettlement = (TYPE_IMAGE.equals(config.modelType()) || TYPE_VIDEO.equals(config.modelType()))
+                                        boolean actualCostSettlement = (TYPE_IMAGE.equals(config.modelType())
+                                                        || TYPE_VIDEO.equals(config.modelType())
+                                                        || TYPE_AUDIO.equals(config.modelType()))
                                                 && !Boolean.TRUE.equals(config.isCustomModel())
                                                 && isEvolinkCostSettlementActive(channel);
                                         return new AiTaskDtos.AiModelOption(
@@ -1433,9 +1462,11 @@ public class AiTaskService {
                                                         Mono<Void> executionPreflight = TYPE_VIDEO.equals(task.getTaskType()) && !resumingProviderTask
                                                                 ? Mono.fromRunnable(() -> validateVideoTask(request, resolvedModel))
                                                                         .then(validateVideoReferences(task.getUserId(), request, resolvedModel))
-                                                                : TYPE_TEXT.equals(task.getTaskType())
-                                                                        ? requireTextTaskPositiveBalance(task.getUserId(), request, resolvedModel)
-                                                                        : Mono.empty();
+                                                                : TYPE_AUDIO.equals(task.getTaskType()) && !resumingProviderTask
+                                                                        ? validateAudioTask(task.getUserId(), request, resolvedModel)
+                                                                        : TYPE_TEXT.equals(task.getTaskType())
+                                                                                ? requireTextTaskPositiveBalance(task.getUserId(), request, resolvedModel)
+                                                                                : Mono.empty();
                                                         return requireTaskStorageWritable(task.getUserId(), task.getTaskType()).then(executionPreflight).then(Mono.defer(() -> {
                                                         // 自定义模型任务直接使用自定义适配器，不经过适配器注册表。
                                                         AiProviderAdapter adapter = resolvedModel.isCustomModel()
@@ -1599,8 +1630,34 @@ public class AiTaskService {
     }
 
     private void addStorageKey(Set<String> keys, JSONObject item) {
-        if (item != null) {
-            addStorageKey(keys, item.getString("storageKey"));
+        if (item == null) {
+            return;
+        }
+        addStorageKey(keys, item.getString("storageKey"));
+        // 音频任务结果可能嵌套伴生视频与字幕文件存储键。
+        JSONObject video = item.getJSONObject("video");
+        if (video != null) {
+            addStorageKey(keys, video.getString("storageKey"));
+        }
+        addNestedStorageKeys(keys, item.getJSONArray("subtitles"));
+        addNestedStorageKeys(keys, item.getJSONArray("sourceSubtitles"));
+    }
+
+    /**
+     * 从字幕或子媒体数组中提取存储键。
+     *
+     * @param keys Set<String> 目标存储键集合
+     * @param array JSONArray 子媒体数组
+     */
+    private void addNestedStorageKeys(Set<String> keys, JSONArray array) {
+        if (array == null) {
+            return;
+        }
+        for (int index = 0; index < array.size(); index++) {
+            JSONObject entry = array.getJSONObject(index);
+            if (entry != null) {
+                addStorageKey(keys, entry.getString("storageKey"));
+            }
         }
     }
 
@@ -2426,7 +2483,8 @@ public class AiTaskService {
                 && "evolink".equalsIgnoreCase(channel.apiFormat())
                 && Boolean.TRUE.equals(channel.evolinkCostSettlementEnabled());
         boolean isImageOrVideoTask = TYPE_IMAGE.equals(task.getTaskType()) || TYPE_VIDEO.equals(task.getTaskType());
-        if (isImageOrVideoTask && (isNanaChannel || isEvolinkCostEnabled)) {
+        boolean isAudioTask = TYPE_AUDIO.equals(task.getTaskType());
+        if ((isImageOrVideoTask && (isNanaChannel || isEvolinkCostEnabled)) || (isAudioTask && isEvolinkCostEnabled)) {
             MediaTokenBillingSupport.MediaCostUsage cost = MediaTokenBillingSupport.readAttachedCost(result);
             if (cost.hasCny()) {
                 BigDecimal creditsPerYuan = channel.creditsPerYuan() == null
@@ -2578,6 +2636,187 @@ public class AiTaskService {
         } catch (Exception ignored) {
             return BigDecimal.ZERO;
         }
+    }
+
+    /**
+     * 在创建任务扣费前及非恢复执行前校验音频任务参数与关联媒体归属、规格。
+     * <p>
+     * 针对 Evolink Seed Audio 1.5 非自定义模型执行完整协议与规格校验（不复用写死 2~15s 的 {@link AudioInputSupport#validateMedia}）。
+     *
+     * @param userId Long 当前用户ID
+     * @param request CreateAiTaskRequest 创建任务请求
+     * @param resolvedModel ResolvedModel 已解析的模型与渠道
+     * @return Mono<Void> 校验完成信号
+     */
+    private Mono<Void> validateAudioTask(Long userId, AiTaskDtos.CreateAiTaskRequest request, ResolvedModel resolvedModel) {
+        if (resolvedModel == null || resolvedModel.isCustomModel() || resolvedModel.channel() == null
+                || !"evolink".equalsIgnoreCase(resolvedModel.channel().apiFormat())
+                || !EvolinkSeedAudioSupport.isSeedAudioModel(resolvedModel.model())) {
+            return Mono.empty();
+        }
+        EvolinkSeedAudioSupport.Mode mode = EvolinkSeedAudioSupport.resolveMode(resolvedModel.model()).orElseThrow();
+        return Mono.fromRunnable(() -> EvolinkSeedAudioSupport.validateRequest(mode, request))
+                .then(validateSeedAudioReferences(userId, mode, request));
+    }
+
+    /**
+     * 校验 Seed Audio 1.5 输入图片、视频、参考音频/分轨音频及自定义字幕的归属与规格。
+     *
+     * @param userId Long 当前用户ID
+     * @param mode EvolinkSeedAudioSupport.Mode 工作模式
+     * @param request CreateAiTaskRequest 任务请求
+     * @return Mono<Void> 校验结果
+     */
+    private Mono<Void> validateSeedAudioReferences(
+            Long userId,
+            EvolinkSeedAudioSupport.Mode mode,
+            AiTaskDtos.CreateAiTaskRequest request) {
+        Mono<Void> imageCheck = Flux.fromIterable(request.references() == null ? List.<AiTaskDtos.AiTaskMediaReference>of() : request.references())
+                .concatMap(reference -> validateVideoReference(userId, reference, true))
+                .then();
+        Mono<Void> videoCheck = Flux.fromIterable(request.videoReferences() == null ? List.<AiTaskDtos.AiTaskMediaReference>of() : request.videoReferences())
+                .concatMap(reference -> validateSeedAudioVideoReference(userId, reference))
+                .then();
+        Mono<Void> audioCheck = validateSeedAudioAudioReferences(userId, mode, request.audioReferences());
+        String customSubtitleStorageKey = EvolinkSeedAudioSupport.customSubtitleStorageKey(request.parameters());
+        Mono<Void> subtitleCheck = StringUtils.hasText(customSubtitleStorageKey)
+                ? validateCustomSubtitleStorageKey(userId, customSubtitleStorageKey)
+                : Mono.empty();
+        return Flux.concat(imageCheck, videoCheck, audioCheck, subtitleCheck).then();
+    }
+
+    /**
+     * 校验 Seed Audio 输入视频归属、类型与已知时长范围（4~360 秒）。
+     *
+     * @param userId Long 当前用户ID
+     * @param reference AiTaskMediaReference 视频引用
+     * @return Mono<Void> 校验结果
+     */
+    private Mono<Void> validateSeedAudioVideoReference(Long userId, AiTaskDtos.AiTaskMediaReference reference) {
+        if (reference == null) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.referenceIsRequired", "视频")));
+        }
+        if (StringUtils.hasText(reference.storageKey())) {
+            return persistenceService.getMediaInfoForUser(userId, reference.storageKey().trim())
+                    .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.referenceNotFoundOrOwnedByAnotherUser_c1ffb3", "视频"))))
+                    .flatMap(media -> {
+                        if (media == null || !isVideoMimeType(media.mimeType())) {
+                            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.referenceTypeDoesNotMatchItsDeclaration", "视频")));
+                        }
+                        if (!isReferenceUrl(media.url())) {
+                            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.referenceHasNoAccessibleHTTPHTTPSURL", "视频")));
+                        }
+                        if (media.durationMs() != null && media.durationMs() > 0
+                                && (media.durationMs() < EvolinkSeedAudioSupport.MIN_VIDEO_DURATION_MS
+                                || media.durationMs() > EvolinkSeedAudioSupport.MAX_VIDEO_DURATION_MS)) {
+                            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.seedAudioVideoDurationOutOfRange")));
+                        }
+                        return Mono.empty();
+                    });
+        }
+        if (!isHttpReferenceUrl(reference.url())) {
+            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.referenceNeedsStorageKeyOrAValidHTTPHTTPSURL", "视频")));
+        }
+        return Mono.empty();
+    }
+
+    /**
+     * 校验 Seed Audio 参考音频或分轨源音频的归属、格式、大小与时长限制。
+     * <p>
+     * 参考音频：mp3/wav、≤15MB、单段 2~30s、总长 ≤180s；
+     * 分轨源音频：mp3/wav、≤90MB、单段 2~360s（禁 speaker://）。
+     *
+     * @param userId Long 当前用户ID
+     * @param mode EvolinkSeedAudioSupport.Mode 工作模式
+     * @param references List<AiTaskMediaReference> 音频引用列表
+     * @return Mono<Void> 校验结果
+     */
+    private Mono<Void> validateSeedAudioAudioReferences(
+            Long userId,
+            EvolinkSeedAudioSupport.Mode mode,
+            List<AiTaskDtos.AiTaskMediaReference> references) {
+        if (references == null || references.isEmpty()) {
+            return Mono.empty();
+        }
+        boolean separation = mode == EvolinkSeedAudioSupport.Mode.AUDIO_SEPARATION;
+        long maxBytes = separation
+                ? EvolinkSeedAudioSupport.MAX_SEPARATION_AUDIO_BYTES
+                : EvolinkSeedAudioSupport.MAX_REFERENCE_AUDIO_BYTES;
+        int minDurationMs = separation
+                ? EvolinkSeedAudioSupport.MIN_SEPARATION_AUDIO_DURATION_MS
+                : EvolinkSeedAudioSupport.MIN_REFERENCE_AUDIO_DURATION_MS;
+        int maxDurationMs = separation
+                ? EvolinkSeedAudioSupport.MAX_SEPARATION_AUDIO_DURATION_MS
+                : EvolinkSeedAudioSupport.MAX_REFERENCE_AUDIO_DURATION_MS;
+
+        return Flux.fromIterable(references)
+                .concatMap(reference -> {
+                    if (reference == null) {
+                        return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.referenceAudioIsRequired")));
+                    }
+                    if (EvolinkSeedAudioSupport.isSpeakerReference(reference)) {
+                        if (separation) {
+                            return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.seedAudioSeparationForbidsSpeaker")));
+                        }
+                        return Mono.just(0L);
+                    }
+                    if (!StringUtils.hasText(reference.storageKey())) {
+                        if (isHttpReferenceUrl(reference.url())) {
+                            return Mono.just(0L);
+                        }
+                        return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.uploadAudioAndProvideItsStorageIDFirst")));
+                    }
+                    return persistenceService.getMediaInfoForUser(userId, reference.storageKey().trim())
+                            .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.referenceAudioNotFoundOrOwnedByAnotherUser"))))
+                            .map(media -> {
+                                if (!AudioInputSupport.isAudioMimeType(media.mimeType())) {
+                                    throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.referenceAudioSupportsMP3AndWAVOnly"));
+                                }
+                                if (!isHttpReferenceUrl(media.url())) {
+                                    throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.referenceAudioHasNoAccessibleURL"));
+                                }
+                                if (media.bytes() == null || media.bytes() <= 0 || media.bytes() > maxBytes) {
+                                    throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of(
+                                            separation ? "business.audioIsRequiredAndMustNotExceed90MB" : "business.invalidReferenceAudioSizeOrOver15MB"));
+                                }
+                                if (media.durationMs() == null || media.durationMs() < minDurationMs || media.durationMs() > maxDurationMs) {
+                                    throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of(
+                                            separation ? "business.seedAudioSeparationDurationOutOfRange" : "business.seedAudioReferenceDurationOutOfRange"));
+                                }
+                                return (long) media.durationMs();
+                            });
+                })
+                .collectList()
+                .doOnNext(durations -> {
+                    if (!separation) {
+                        long totalDurationMs = durations.stream().mapToLong(Long::longValue).sum();
+                        if (totalDurationMs > EvolinkSeedAudioSupport.MAX_TOTAL_REFERENCE_AUDIO_DURATION_MS) {
+                            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.seedAudioTotalReferenceDurationOutOfRange"));
+                        }
+                    }
+                })
+                .then();
+    }
+
+    /**
+     * 校验视频翻配上传的自定义 .srt 字幕文件归属、大小与可访问地址。
+     *
+     * @param userId Long 当前用户ID
+     * @param storageKey String 字幕存储键
+     * @return Mono<Void> 校验结果
+     */
+    private Mono<Void> validateCustomSubtitleStorageKey(Long userId, String storageKey) {
+        return persistenceService.getMediaInfoForUser(userId, storageKey.trim())
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, SystemMessage.of("business.referenceMediaNotFoundOrOwnedByAnotherUser"))))
+                .flatMap(media -> {
+                    if (media == null || !isHttpReferenceUrl(media.url())) {
+                        return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.seedAudioInvalidCustomSubtitleUrl")));
+                    }
+                    if (media.bytes() != null && media.bytes() > EvolinkSeedAudioSupport.MAX_CUSTOM_SUBTITLE_BYTES) {
+                        return Mono.error(new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.subtitleMustBeValidSrtUtf8AndNotExceed5MB")));
+                    }
+                    return Mono.empty();
+                });
     }
 
     /**

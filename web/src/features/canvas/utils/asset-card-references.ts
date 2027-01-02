@@ -190,11 +190,15 @@ export function resolveAssetCardSnapshot(node: CanvasAssetCardNode, assets?: rea
 export function resolveAssetCardOutputs(node: CanvasAssetCardNode, options?: AssetCardReferenceOptions): AssetCardResolvedOutputs {
     const snapshot = resolveAssetCardSnapshot(node, options?.assets);
     const isVideoTarget = options?.targetNode?.kind === "video";
+    const isAudioTarget = options?.targetNode?.kind === "audio";
     const videoMode = options?.videoGenerationMode ?? (isVideoTarget && options?.targetNode?.kind === "video" ? options.targetNode.generation.videoGenerationMode || "text-to-video" : undefined);
     // 图生视频/首尾帧会把首张或全部输入图当作关键帧，过滤多视图拼版并仅保留单张主图避免变成首帧拼贴。
     const allowMultiView = !isVideoTarget || videoMode === "reference-to-video";
-    // 只有视频全能参考且当前模型明确启用音频输入时才输出角色音色，避免在不支持音频的模式/模型上触发拦截报错。
-    const allowVoice = Boolean(isVideoTarget && videoMode === "reference-to-video" && options?.supportsAudioInput);
+    // 视频全能参考或支持音频输入的音频节点（如 Seed Audio 1.5）允许输出角色音色。
+    const allowVoice = Boolean(
+        (isVideoTarget && videoMode === "reference-to-video" && options?.supportsAudioInput)
+        || (isAudioTarget && options?.supportsAudioInput),
+    );
 
     const roleSubject = `${librarySubjectPrefix(snapshot.library)}「${snapshot.title}」`;
     const images: AssetCardResolvedImage[] = [];

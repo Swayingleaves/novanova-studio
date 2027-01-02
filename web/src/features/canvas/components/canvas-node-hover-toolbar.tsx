@@ -5,7 +5,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Dropdown, Modal, Segmented } from "antd";
-import { ChevronDown, ChevronRight, Ellipsis, Eye, Maximize2, SkipBack, SkipForward, Box, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Mountain, Orbit, ScanLine, Paintbrush, Plus, RefreshCw, Scissors, Smile, Sparkles, Trash2, Upload, Video } from "lucide-react";
+import { Captions, ChevronDown, ChevronRight, Ellipsis, Eye, Maximize2, SkipBack, SkipForward, Box, Clapperboard, CloudUpload, Copy, Download, FolderPlus, Info, LoaderCircle, Minus, Mountain, Orbit, ScanLine, Paintbrush, Plus, RefreshCw, Scissors, Smile, Sparkles, Trash2, Upload, Video } from "lucide-react";
 
 import { canvasAssetCardLabelKey } from "@/features/assets/lib/asset-library";
 import { formatAudioTime } from "@/features/storage/utils/audio-waveform";
@@ -52,6 +52,7 @@ type ToolbarActionFactoryContext = {
     onUpload: (node: CanvasNode) => void;
     onGenerateStoryboardVideos: (node: CanvasNode) => void;
     onTrim: (node: CanvasNode) => void;
+    onOpenSubtitles?: (node: CanvasNode) => void;
     onOpenAssetCard?: (node: CanvasAssetCardNode) => void;
 };
 
@@ -79,6 +80,7 @@ type CanvasNodeHoverToolbarProps = {
     onDelete: (node: CanvasNode) => void;
     onGenerateStoryboardVideos: (node: CanvasNode) => void;
     onTrim: (node: CanvasNode) => void;
+    onOpenSubtitles?: (node: CanvasNode) => void;
     onOpenAngle: (node: CanvasNode) => void;
     onOpenRepaint: (node: CanvasNode) => void;
     onOpenAssetCard?: (node: CanvasAssetCardNode) => void;
@@ -143,7 +145,22 @@ function CanvasNodeHoverToolbarContent(
     const hasAudio = isAudioNode(node) && Boolean(node.content.source);
     const isText = isTextNode(node);
     const isScript = isScriptNode(node);
-    const canRetry = node.execution.phase === "failed" && !isAudioNode(node) && !isVideoCompositionNode(node) && !isDirectorDeskNode(node) && !isAssetCardNode(node) && !isScript;
+    const canRetryAudio =
+        isAudioNode(node)
+        && Boolean(
+            node.content.model
+            || node.content.prompt?.trim()
+            || node.content.seedAudio
+            || (node.content.videoReferences?.length ?? 0) > 0
+            || (node.content.audioReferences?.length ?? 0) > 0,
+        );
+    const canRetry =
+        node.execution.phase === "failed"
+        && (!isAudioNode(node) || canRetryAudio)
+        && !isVideoCompositionNode(node)
+        && !isDirectorDeskNode(node)
+        && !isAssetCardNode(node)
+        && !isScript;
 
     const copyImagePrompt = (targetNode: CanvasNode) => {
         const prompt = isImageNode(targetNode) || isVideoNode(targetNode) ? targetNode.generation.prompt.trim() : "";
@@ -184,6 +201,7 @@ function CanvasNodeHoverToolbarContent(
         onUpload: props.onUpload,
         onGenerateStoryboardVideos: props.onGenerateStoryboardVideos,
         onTrim: props.onTrim,
+        onOpenSubtitles: props.onOpenSubtitles,
         onOpenAssetCard: props.onOpenAssetCard,
     });
     const imageActions = imageToolbarTools.map((tool) => ({
@@ -427,7 +445,8 @@ export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNode 
                                     }
                                 />
                             ) : null}
-                            {isAudioNode(node) ? <><InfoRow label={translate("canvas.audioDuration")} value={formatAudioTime(audioNodeTrimRange(node.content).durationMs / 1000)} /><InfoRow label={translate("canvas.audioSize")} value={formatBytes(node.content.bytes || 0)} /><InfoRow label={translate("canvas.audioFormat")} value={node.content.mimeType || translate("canvas.notUploaded")} /></> : null}
+                            {isAudioNode(node) ? <><InfoRow label={translate("canvas.audioDuration")} value={formatAudioTime(audioNodeTrimRange(node.content).durationMs / 1000)} /><InfoRow label={translate("canvas.audioSize")} value={formatBytes(node.content.bytes || 0)} /><InfoRow label={translate("canvas.audioFormat")} value={node.content.mimeType || translate("canvas.notUploaded")} />{node.content.trackType ? <InfoRow label="音轨类型" value={node.content.trackType} /> : null}{node.content.subtitles?.length ? <InfoRow label="目标语言字幕" value={node.content.subtitles.map((s) => s.format.toUpperCase()).join(" / ")} /> : null}{node.content.sourceSubtitles?.length ? <InfoRow label="原语言字幕" value={node.content.sourceSubtitles.map((s) => s.format.toUpperCase()).join(" / ")} /> : null}</> : null}
+                            {isVideoNode(node) && (node.content.subtitles?.length || node.content.sourceSubtitles?.length) ? <>{node.content.subtitles?.length ? <InfoRow label="目标语言字幕" value={node.content.subtitles.map((s) => s.format.toUpperCase()).join(" / ")} /> : null}{node.content.sourceSubtitles?.length ? <InfoRow label="原语言字幕" value={node.content.sourceSubtitles.map((s) => s.format.toUpperCase()).join(" / ")} /> : null}</> : null}
                             {imageBytes ? <InfoRow label={translate("canvas.imageSize")} value={formatBytes(imageBytes)} /> : null}
                             {(isImageNode(node) || isVideoNode(node) || isAudioNode(node)) && node.content.objectStorage?.url ? (
                                 <InfoRow
@@ -556,6 +575,12 @@ function buildBaseToolbarActions(context: ToolbarActionFactoryContext): ToolbarA
         actions.push({ id: "uploadAudio", title: translate("canvas.uploadOrReplaceAudio"), label: translate("canvas.uploadAudio"), icon: <Upload className="size-4" />, onClick: () => context.onUpload(context.node) });
         if (context.node.content.source) actions.push({ id: "downloadAudio", title: translate("canvas.downloadAudio"), label: translate("canvas.download"), icon: <Download className="size-4" />, onClick: () => context.onDownload(context.node) });
         if (context.node.content.source) actions.push({ id: "trimAudio", title: translate("canvas.trimIntoNewAudioNode"), label: translate("canvas.crop"), icon: <Scissors className="size-4" />, onClick: () => context.onTrim(context.node) });
+        if (context.onOpenSubtitles && ((context.node.content.subtitles?.length ?? 0) > 0 || (context.node.content.sourceSubtitles?.length ?? 0) > 0)) {
+            actions.push({ id: "subtitles", title: "查看与提取字幕", label: "字幕", icon: <Captions className="size-4" />, onClick: () => context.onOpenSubtitles?.(context.node) });
+        }
+    }
+    if (isVideoNode(context.node) && context.onOpenSubtitles && ((context.node.content.subtitles?.length ?? 0) > 0 || (context.node.content.sourceSubtitles?.length ?? 0) > 0)) {
+        actions.push({ id: "subtitles", title: "查看与提取字幕", label: "字幕", icon: <Captions className="size-4" />, onClick: () => context.onOpenSubtitles?.(context.node) });
     }
     if (isVideoNode(context.node)) {
         actions.push({

@@ -74,7 +74,7 @@ public final class AiTaskPollingSupport {
         if (properties == null || properties.timeoutSettings() == null) {
             throw new IllegalStateException("异步AI任务超时配置不能为空");
         }
-        int timeoutSeconds = AiTaskTypes.VIDEO.equals(taskType)
+        int timeoutSeconds = AiTaskTypes.VIDEO.equals(taskType) || AiTaskTypes.AUDIO.equals(taskType)
                 ? properties.timeoutSettings().videoTaskWaitTimeoutSeconds()
                 : properties.timeoutSettings().taskWaitTimeoutSeconds();
         if (timeoutSeconds < 1) {

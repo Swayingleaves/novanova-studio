@@ -1535,10 +1535,10 @@ public class ChannelModelConfigService {
      * 判断模型是否使用模型并发队列。
      *
      * @param modelType String 模型类型
-     * @return boolean 是否为图片或视频模型
+     * @return boolean 是否为图片、视频或音频模型
      */
     private boolean isModelQueueType(String modelType) {
-        return "image".equals(modelType) || "video".equals(modelType);
+        return "image".equals(modelType) || "video".equals(modelType) || "audio".equals(modelType);
     }
 
     /**

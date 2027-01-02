@@ -4,7 +4,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { BookOpenText, ChevronRight, Clapperboard, GripVertical, ImageIcon, List, LoaderCircle, Plus, Video } from "lucide-react";
+import { AudioLines, BookOpenText, ChevronRight, Clapperboard, GripVertical, ImageIcon, List, LoaderCircle, Plus, Video } from "lucide-react";
 import { listSkills, type SkillOption } from "@/services/api/server-content";
 
 import type { CanvasTheme, CanvasBackgroundMode } from "@/shared/lib/canvas-theme";
@@ -292,6 +292,7 @@ export function ConnectionCreateMenu({
                 <ConnectionCreateOption theme={theme} icon={<List className="size-5" />} title={translate("canvas.textGeneration")} description={translate("canvas.scriptsAdCopyBrandCopy")} onClick={() => onCreate("text")} />
                 <ConnectionCreateOption theme={theme} icon={<ImageIcon className="size-5" />} title={translate("canvas.imageGeneration")} onClick={() => onCreate("image")} />
                 <ConnectionCreateOption theme={theme} icon={<Video className="size-5" />} title={translate("canvas.videoGeneration")} onClick={() => onCreate("video")} />
+                <ConnectionCreateOption theme={theme} icon={<AudioLines className="size-5" />} title="音频生成" onClick={() => onCreate("audio")} />
                 <ConnectionCreateSettingGraphOption theme={theme} sourceNode={sourceNode} sourceNodes={allSourceNodes} onSelect={onCreateSettingGraph} />
                 <ConnectionCreateOption
                     theme={theme}

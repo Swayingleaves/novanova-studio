@@ -159,5 +159,7 @@
     "capacityRecordFree": "免费（0 积分）",
     "capacityRecordDeductedCredits": "扣减 {value0} 积分",
     "capacityRecordAdminAdded": "管理员为您增加了 {value0} 永久云存储",
-    "capacityRecordAdminDeducted": "管理员扣减了 {value0} 永久云存储"
+    "capacityRecordAdminDeducted": "管理员扣减了 {value0} 永久云存储",
+    "audioExceedsMaxSize": "音频文件不能为空且不能超过 {value0}MB",
+    "unsupportedSubtitleFormat": "请上传 .srt 格式字幕文件"
 }

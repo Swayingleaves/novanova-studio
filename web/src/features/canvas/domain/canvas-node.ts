@@ -1,6 +1,7 @@
 import type {
     CanvasAssetCardData,
     CanvasAssetCardNode,
+    CanvasAudioDerivedMeta,
     CanvasAudioNode,
     CanvasBackgroundNode,
     CanvasDirectorDeskData,
@@ -14,9 +15,11 @@ import type {
     CanvasNodeFrame,
     CanvasScriptContent,
     CanvasScriptNode,
+    CanvasSeedAudioSettings,
     CanvasStoryboardAsset,
     CanvasStoryboardNode,
     CanvasStoryboardShot,
+    CanvasSubtitleFile,
     CanvasTextNode,
     CanvasVideoCompositionData,
     CanvasVideoCompositionNode,
@@ -135,6 +138,20 @@ export type CanvasNodeAttributes = {
     volume?: number;
     /** 语音合成语言，取 MiniMax language_boost，未设置时自动判断。 */
     language?: string;
+    /** Evolink Seed Audio 1.5 专属结构化生成设置。 */
+    seedAudio?: CanvasSeedAudioSettings;
+    /** 音轨类型标签（如 vocal/bgm/sfx）。 */
+    trackType?: string;
+    /** 音轨描述。 */
+    trackDescription?: string;
+    /** 目标语言字幕文件列表。 */
+    subtitles?: CanvasSubtitleFile[];
+    /** 原语言字幕文件列表。 */
+    sourceSubtitles?: CanvasSubtitleFile[];
+    /** 派生来源信息。 */
+    derivedFrom?: CanvasAudioDerivedMeta;
+    /** 已应用到节点的任务 ID。 */
+    appliedResultTaskId?: string;
     generationType?: "generation" | "edit";
     size?: string;
     quality?: string;
@@ -383,7 +400,38 @@ export function applyCanvasNodeAttributes(node: CanvasNode, attributes?: CanvasN
     });
 
     if (isAudioNode(framed)) {
-        return { ...framed, content: mergeDefined(framed.content, { source: attributes.content, storageKey: attributes.storageKey, mimeType: attributes.mimeType, bytes: attributes.bytes, durationMilliseconds: attributes.durationMs, objectStorage: attributes.objectStorage, waveformPeaks: attributes.waveformPeaks, trimStartMilliseconds: attributes.trimStartMs, trimEndMilliseconds: attributes.trimEndMs, prompt: attributes.prompt, model: attributes.model, speed: attributes.speed, pitch: attributes.pitch, volume: attributes.volume, language: attributes.language }) };
+        return {
+            ...framed,
+            content: mergeDefined(framed.content, {
+                source: attributes.content,
+                storageKey: attributes.storageKey,
+                mimeType: attributes.mimeType,
+                bytes: attributes.bytes,
+                durationMilliseconds: attributes.durationMs,
+                objectStorage: attributes.objectStorage,
+                waveformPeaks: attributes.waveformPeaks,
+                trimStartMilliseconds: attributes.trimStartMs,
+                trimEndMilliseconds: attributes.trimEndMs,
+                prompt: attributes.prompt,
+                model: attributes.model,
+                speed: attributes.speed,
+                pitch: attributes.pitch,
+                volume: attributes.volume,
+                language: attributes.language,
+                seedAudio: attributes.seedAudio,
+                trackType: attributes.trackType,
+                trackDescription: attributes.trackDescription,
+                subtitles: attributes.subtitles,
+                sourceSubtitles: attributes.sourceSubtitles,
+                derivedFrom: attributes.derivedFrom,
+                appliedResultTaskId: attributes.appliedResultTaskId,
+                references: attributes.references,
+                referenceObjectStorages: attributes.referenceObjectStorages,
+                videoReferences: attributes.videoReferences,
+                videoReferenceObjectStorages: attributes.videoReferenceObjectStorages,
+                audioReferences: attributes.audioReferences,
+            }),
+        };
     }
     if (isTextNode(framed)) {
         return updateTextNodeContent(framed, {
@@ -455,6 +503,9 @@ export function applyCanvasNodeAttributes(node: CanvasNode, attributes?: CanvasN
         durationMilliseconds: attributes.durationMs,
         objectStorage: attributes.objectStorage,
         directorDeskSource: attributes.directorDeskSource,
+        subtitles: attributes.subtitles,
+        sourceSubtitles: attributes.sourceSubtitles,
+        derivedFrom: attributes.derivedFrom,
     });
     return updateVideoNodeGeneration(withContent, {
         prompt: attributes.prompt,

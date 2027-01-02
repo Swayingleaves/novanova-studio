@@ -26,7 +26,9 @@ import { firstCharacterPortrait } from "@/features/assets/lib/character-profile"
 import { firstItemCover, firstSceneCover } from "@/features/assets/lib/setting-profiles";
 import { type Asset, type AssetLibrary } from "@/features/assets/stores/use-asset-store";
 import { fitNodeSize } from "./canvas-node-size";
+import { applyCompletedAudioTaskToCanvas } from "../domain/canvas-audio-result";
 import { applyCanvasNodeAttributes, isAssetCardNode, isBackgroundNode, isDirectorDeskNode, isImageNode, isScriptNode, isStoryboardNode, isTextNode, isVideoCompositionNode, isAudioNode, isVideoNode, updateAssetCardNodeData, updateCanvasNodeExecution, updateCanvasNodeFrame, updateStoryboardNodeData, type CanvasNodeAttributes } from "../domain/canvas-node";
+export { applyCompletedAudioTaskToCanvas } from "../domain/canvas-audio-result";
 import { createCanvasConnection, synchronizeImageBatchRootExecution } from "../domain/canvas-page-node";
 import type { CanvasAgentBatchState } from "../types";
 import { type CanvasNodeGenerationMode } from "../components/canvas-node-prompt-panel";
@@ -467,10 +469,41 @@ export async function hydrateCanvasNode(node: CanvasDomainNode): Promise<CanvasD
     }
     const source = node.content.source;
     if (isVideoNode(node) || isAudioNode(node)) {
-        const mediaNode = node.content.storageKey ? applyCanvasNodeAttributes(node, { content: await resolveMediaUrl(node.content.storageKey, source) }) : node;
-        return isVideoNode(mediaNode) && mediaNode.generation.audioReferences?.length
-            ? applyCanvasNodeAttributes(mediaNode, { audioReferences: await resolveAudioReferences(mediaNode.generation.audioReferences) })
-            : mediaNode;
+        const resolvedSource = node.content.storageKey ? await resolveMediaUrl(node.content.storageKey, source) : source;
+        const hydrateSubtitleList = async (list?: import("../types").CanvasSubtitleFile[]) => {
+            if (!list?.length) return list;
+            return Promise.all(
+                list.map(async (item) =>
+                    item.storageKey
+                        ? { ...item, url: await resolveMediaUrl(item.storageKey, item.url) }
+                        : item,
+                ),
+            );
+        };
+        const [subtitles, sourceSubtitles] = await Promise.all([
+            hydrateSubtitleList(node.content.subtitles),
+            hydrateSubtitleList(node.content.sourceSubtitles),
+        ]);
+        const attrs: CanvasNodeAttributes = {
+            ...(node.content.storageKey ? { content: resolvedSource } : {}),
+            ...(subtitles ? { subtitles } : {}),
+            ...(sourceSubtitles ? { sourceSubtitles } : {}),
+        };
+        if (isAudioNode(node)) {
+            const customSrtKey = node.content.seedAudio?.customSubtitleStorageKey;
+            if (customSrtKey && node.content.seedAudio) {
+                const resolvedSrtUrl = await resolveMediaUrl(customSrtKey, node.content.seedAudio.customSubtitleUrl || "");
+                attrs.seedAudio = { ...node.content.seedAudio, customSubtitleUrl: resolvedSrtUrl };
+            }
+            if (node.content.audioReferences?.length) {
+                attrs.audioReferences = await resolveAudioReferences(node.content.audioReferences);
+            }
+            return Object.keys(attrs).length ? applyCanvasNodeAttributes(node, attrs) : node;
+        }
+        if (node.generation.audioReferences?.length) {
+            attrs.audioReferences = await resolveAudioReferences(node.generation.audioReferences);
+        }
+        return Object.keys(attrs).length ? applyCanvasNodeAttributes(node, attrs) : node;
     }
     if (!source) return node;
     if (node.content.storageKey) return applyCanvasNodeAttributes(node, { content: await resolveImageUrl(node.content.storageKey, source) });
@@ -488,13 +521,26 @@ export function mergeHydratedMedia(currentNodes: CanvasDomainNode[], hydratedNod
             return updateStoryboardNodeData(node, { assets: hydrated.storyboard.assets });
         }
         if (isVideoNode(node) && isVideoNode(hydrated)) {
-            return applyCanvasNodeAttributes(node, { content: hydrated.content.source, audioReferences: hydrated.generation.audioReferences });
+            return applyCanvasNodeAttributes(node, {
+                content: hydrated.content.source,
+                audioReferences: hydrated.generation.audioReferences,
+                subtitles: hydrated.content.subtitles,
+                sourceSubtitles: hydrated.content.sourceSubtitles,
+            });
         }
         if (isImageNode(node) && isImageNode(hydrated)) {
             return applyCanvasNodeAttributes(node, { content: hydrated.content.source });
         }
         if (isAudioNode(node) && isAudioNode(hydrated)) {
-            return applyCanvasNodeAttributes(node, { content: hydrated.content.source });
+            return applyCanvasNodeAttributes(node, {
+                content: hydrated.content.source,
+                subtitles: hydrated.content.subtitles,
+                sourceSubtitles: hydrated.content.sourceSubtitles,
+                audioReferences: hydrated.content.audioReferences,
+                ...(hydrated.content.seedAudio?.customSubtitleUrl && node.content.seedAudio
+                    ? { seedAudio: { ...node.content.seedAudio, customSubtitleUrl: hydrated.content.seedAudio.customSubtitleUrl } }
+                    : {}),
+            });
         }
         if (isAssetCardNode(node) && isAssetCardNode(hydrated)) {
             return updateAssetCardNodeData(node, { cover: hydrated.assetCard.cover });
@@ -611,6 +657,9 @@ export function updateNodeWithTaskResult(nodes: CanvasDomainNode[], nodeId: stri
         const content = typeof data?.content === "string" ? data.content : "";
         if (!content) return markTaskNodeFailed(nodes, nodeId, translate("canvas.generationCompletedWithoutContent"));
         return nodes.map((node) => (node.id === nodeId ? replaceCanvasNodeWithText(node, content, node.title, "succeeded") : node));
+    }
+    if (isAudioNode(target)) {
+        return applyCompletedAudioTaskToCanvas(nodes, [], nodeId, completed).nodes;
     }
     const result = completed.resultData && typeof completed.resultData === "object" ? (completed.resultData as Record<string, unknown>) : null;
     const item = (result?.item as Record<string, unknown> | undefined) ?? (result?.items as Array<Record<string, unknown>> | undefined)?.[0];

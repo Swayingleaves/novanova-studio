@@ -22,6 +22,7 @@ export type CanvasResourceReference = {
     label: string;
     title: string;
     durationMs?: number;
+    bytes?: number;
     previewUrl?: string;
     storageKey?: string;
     objectStorage?: ObjectStorageFile;
@@ -132,13 +133,25 @@ export function buildPendingMediaReferences(
 }
 
 export function buildNodeGenerationReferences(node: CanvasNode): CanvasResourceReference[] {
-    if (!isImageNode(node) && !isVideoNode(node)) return [];
+    if (!isImageNode(node) && !isVideoNode(node) && !isAudioNode(node)) return [];
 
     const countByKind: Record<"image" | "video", number> = { image: 0, video: 0 };
-    const persistedReferences: Array<{ reference: string; objectStorage?: { url: string; key: string; mimeType: string }; forcedKind?: "video" }> = [
-        ...node.generation.references.map((reference) => ({ reference, objectStorage: findObjectStorage(node.generation.referenceObjectStorages, reference) })),
-        ...(isVideoNode(node) ? (node.generation.videoReferences || []).map((reference) => ({ reference, objectStorage: findObjectStorage(node.generation.videoReferenceObjectStorages || [], reference), forcedKind: "video" as const })) : []),
-    ];
+    const persistedReferences: Array<{ reference: string; objectStorage?: { url: string; key: string; mimeType: string }; forcedKind?: "video" }> = isAudioNode(node)
+        ? [
+              ...(node.content.references || []).map((reference) => ({
+                  reference,
+                  objectStorage: findObjectStorage(node.content.referenceObjectStorages || [], reference),
+              })),
+              ...(node.content.videoReferences || []).map((reference) => ({
+                  reference,
+                  objectStorage: findObjectStorage(node.content.videoReferenceObjectStorages || [], reference),
+                  forcedKind: "video" as const,
+              })),
+          ]
+        : [
+              ...node.generation.references.map((reference) => ({ reference, objectStorage: findObjectStorage(node.generation.referenceObjectStorages, reference) })),
+              ...(isVideoNode(node) ? (node.generation.videoReferences || []).map((reference) => ({ reference, objectStorage: findObjectStorage(node.generation.videoReferenceObjectStorages || [], reference), forcedKind: "video" as const })) : []),
+          ];
     const mediaReferences: CanvasResourceReference[] = persistedReferences.flatMap(({ reference, objectStorage, forcedKind }, index) => {
         const previewUrl = objectStorage?.url || (reference.startsWith("http") || reference.startsWith("data:") ? reference : "");
         if (!previewUrl) return [];
@@ -161,8 +174,8 @@ export function buildNodeGenerationReferences(node: CanvasNode): CanvasResourceR
     });
     return [
         ...mediaReferences,
-        ...(isVideoNode(node)
-            ? (node.generation.audioReferences || []).map((audio, index) => ({
+        ...(isVideoNode(node) || isAudioNode(node)
+            ? ((isAudioNode(node) ? node.content.audioReferences : node.generation.audioReferences) || []).map((audio, index) => ({
                   id: audio.id,
                   nodeId: `${node.id}-audio-reference-${index}`,
                   kind: "audio" as const,
@@ -174,6 +187,7 @@ export function buildNodeGenerationReferences(node: CanvasNode): CanvasResourceR
                   trimStartMs: audio.trimStartMs,
                   trimEndMs: audio.trimEndMs,
                   durationMs: audio.durationMs,
+                  bytes: audio.bytes,
                   active: true,
               }))
             : []),
@@ -274,6 +288,7 @@ function mapReferences(
                         storageKey: outputs.audio.audio.storageKey,
                         objectStorage: outputs.audio.audio.objectStorage,
                         durationMs: outputs.audio.audio.durationMs,
+                        bytes: outputs.audio.audio.bytes,
                         active: isActive,
                     });
                 }

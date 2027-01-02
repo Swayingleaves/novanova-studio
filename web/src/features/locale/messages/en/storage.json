@@ -159,5 +159,7 @@
     "capacityRecordFree": "Free (0 credits)",
     "capacityRecordDeductedCredits": "-{value0} credits",
     "capacityRecordAdminAdded": "Admin added {value0} permanent cloud storage",
-    "capacityRecordAdminDeducted": "Admin deducted {value0} permanent cloud storage"
+    "capacityRecordAdminDeducted": "Admin deducted {value0} permanent cloud storage",
+    "audioExceedsMaxSize": "Audio file is required and must not exceed {value0}MB",
+    "unsupportedSubtitleFormat": "Please upload a .srt subtitle file"
 }

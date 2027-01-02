@@ -14,12 +14,26 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 import { cloneElement, forwardRef, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowUp, BookOpenText, ChevronDown, Copy, FileText, Globe, Image as ImageIcon, Info, Link2, LoaderCircle, Maximize2, Plus, Search, SlidersHorizontal, Sparkles, Square, AudioLines, Video, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUp, BookOpenText, ChevronDown, Copy, FileText, Globe, Image as ImageIcon, Info, Link2, LoaderCircle, Maximize2, Mic, Plus, Search, SlidersHorizontal, Sparkles, Square, AudioLines, Video, X } from "lucide-react";
 import { App, Button, Modal, Select, Slider, Tooltip } from "antd";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { isModelActualCostSettlement } from "@/features/settings/lib/model-picker-groups";
+import {
+    getSeedAudioSpeakerLabel,
+    normalizeSeedAudioSettings,
+    reconcileSeedAudioSlots,
+    resolveEvolinkSeedAudioMode,
+    SEED_AUDIO_MAX_SLOTS,
+    SEED_AUDIO_MODE_SPECS,
+    SEED_AUDIO_SEPARATION_TEMPLATES,
+    SEED_AUDIO_TARGET_LANGUAGES,
+    validateSeedAudioGeneration,
+    type SeedAudioSettings,
+} from "@/features/generation/lib/evolink-seed-audio";
+import { CanvasSeedAudioSettingsPopover } from "./canvas-seed-audio-settings-popover";
+import { SeedAudioVoicePickerModal } from "./seed-audio-voice-picker-modal";
 import { listSkills, type SkillOption } from "@/services/api/server-content";
 import { defaultConfig, normalizeModelOptionValue, useEffectiveConfig, type AiConfig } from "@/features/settings/stores/use-config-store";
 import { normalizeImageGenerationCount } from "@/features/generation/components/image-settings-panel";
@@ -128,10 +142,19 @@ export function CanvasNodePromptPanel({
     const [mentionPosition, setMentionPosition] = useState<{ left: number; top: number } | null>(null);
     const [editorModalOpen, setEditorModalOpen] = useState(false);
     const [speechSettingsOpen, setSpeechSettingsOpen] = useState(false);
+    const [voicePickerOpen, setVoicePickerOpen] = useState(false);
+    const seedAudioUploadInputRef = useRef<HTMLInputElement>(null);
+    const [uploadingSeedAudioRef, setUploadingSeedAudioRef] = useState(false);
     const [pendingMentionReference, setPendingMentionReference] = useState<CanvasResourceReference | null>(null);
     const promptEditorRef = useRef<PromptEditorHandle>(null);
     const promptPanelRef = useRef<HTMLDivElement>(null);
     const config = buildNodeConfig(globalConfig, node, mode);
+    const seedAudioMode = mode === "audio" && isAudioNode(node) ? resolveEvolinkSeedAudioMode(config, config.model) : null;
+    const seedAudioSpec = seedAudioMode ? SEED_AUDIO_MODE_SPECS[seedAudioMode] : null;
+    const seedAudioSettings = useMemo(
+        () => (seedAudioMode && isAudioNode(node) ? normalizeSeedAudioSettings(seedAudioMode, node.content.seedAudio) : null),
+        [seedAudioMode, node],
+    );
     const isCustomVideoModel = mode === "video" && Boolean(readVideoModelConfiguration(config)?.isCustomModel);
     const nodePrompt = readNodePrompt(node);
     // 文本节点的正文只在节点内编辑，这里仅用于提示占位文案
@@ -172,13 +195,54 @@ export function CanvasNodePromptPanel({
         let audioIndex = 0;
         return references.map((item) => (item.reference.kind === "audio" ? { ...item, reference: { ...item.reference, label: translate("canvas.audio_770332", { value0: ++audioIndex }) } } : item));
     }, [mentionReferences, node, translate.locale]);
+    const seedAudioConnectedImages = useMemo(
+        () => (seedAudioMode ? displayReferences.filter((item) => item.reference.kind === "image") : []),
+        [seedAudioMode, displayReferences],
+    );
+    const seedAudioConnectedVideos = useMemo(
+        () => (seedAudioMode ? displayReferences.filter((item) => item.reference.kind === "video") : []),
+        [seedAudioMode, displayReferences],
+    );
+    const seedAudioConnectedAudios = useMemo(
+        () => (seedAudioMode ? displayReferences.filter((item) => item.reference.kind === "audio") : []),
+        [seedAudioMode, displayReferences],
+    );
+    const seedAudioSlots = useMemo(
+        () =>
+            seedAudioMode && seedAudioSpec
+                ? reconcileSeedAudioSlots(seedAudioSettings?.audioSlots, seedAudioConnectedAudios.length, {
+                      allowSpeakers: seedAudioSpec.allowSpeakers,
+                  })
+                : [],
+        [seedAudioMode, seedAudioSpec, seedAudioSettings?.audioSlots, seedAudioConnectedAudios.length],
+    );
     const [prompt, setPrompt] = useState(readInitialPrompt);
     const filteredMentionCandidates = useMemo(() => {
         const query = mentionQuery.trim().toLowerCase();
+        const speakerCandidates: CanvasResourceReference[] =
+            seedAudioMode && seedAudioSlots.length > 0
+                ? seedAudioSlots.flatMap((slot, index) => {
+                      if (slot.type !== "speaker") return [];
+                      const speakerLabel = `参考音频${index + 1}`;
+                      const speakerName = getSeedAudioSpeakerLabel(slot.voiceId);
+                      return [
+                          {
+                              id: `speaker:${slot.voiceId}`,
+                              nodeId: node.id,
+                              kind: "audio" as const,
+                              label: speakerLabel,
+                              title: `${speakerLabel}（${speakerName}）`,
+                              active: true,
+                          },
+                      ];
+                  })
+                : [];
         // 图片/视频节点的 @ 仅允许引用与当前节点关联的素材（连线素材及节点已保存的参考素材）。
-        const source = mode === "image" || mode === "video" ? displayReferences.map((item) => item.reference) : mentionCandidates.filter((reference) => reference.nodeId !== node.id);
+        const source = mode === "image" || mode === "video"
+            ? displayReferences.map((item) => item.reference)
+            : [...speakerCandidates, ...mentionCandidates.filter((reference) => reference.nodeId !== node.id)];
         return source.filter((reference) => !query || `${reference.title} ${reference.label} ${reference.kind}`.toLowerCase().includes(query));
-    }, [displayReferences, mentionCandidates, mentionQuery, mode, node.id, translate.locale]);
+    }, [displayReferences, mentionCandidates, mentionQuery, mode, node.id, seedAudioMode, seedAudioSlots, translate.locale]);
     const orderedMentionCandidates = useMemo(() => groupMentionCandidates(filteredMentionCandidates).flatItems, [filteredMentionCandidates, translate.locale]);
     const activeMentionIndex = Math.min(mentionHighlightedIndex, Math.max(0, orderedMentionCandidates.length - 1));
     const videoReferenceCounts = displayReferences.reduce(
@@ -242,6 +306,7 @@ export function CanvasNodePromptPanel({
                   taskCount: normalizeVideoGenerationCount(config.count),
               });
     const modelSupportsAudio = mode === "video" && !singleVideoMode && Boolean(config.modelCapabilities.find((item) => item.model === config.model)?.capabilities.includes("audio-input"));
+    const canMentionAudio = modelSupportsAudio || Boolean(seedAudioSpec && seedAudioSpec.maxAudios > 0);
     const visiblePendingReferences = mode === "image" || mode === "video" ? pendingReferences : [];
     const canAddReference = mode === "video" && (singleVideoMode ? videoReferenceCounts.videos === 0 : modelSupportsAudio || config.videoGenerationMode === "image-to-video" || config.videoGenerationMode === "reference-to-video");
     const queryClient = useQueryClient();
@@ -281,7 +346,7 @@ export function CanvasNodePromptPanel({
             : undefined;
     const activeBillingModel = mode === "video" ? (config.videoModel || config.model) : config.model;
     const actualCostSettlement =
-        (mode === "image" || (mode === "video" && !motionCapture)) &&
+        (mode === "image" || mode === "audio" || (mode === "video" && !motionCapture)) &&
         !imagePassCovered &&
         creditCost !== null &&
         isModelActualCostSettlement(config, activeBillingModel, mode);
@@ -326,12 +391,28 @@ export function CanvasNodePromptPanel({
     // 从连线及节点关联素材中提取标签，用于点击缩略图或 @ 选择后生成引用芯片
     const editorReferences = useMemo(() => {
         const references = [...displayReferences.map((item) => item.reference), ...mentionReferences.filter((reference) => reference.kind === "text")];
+        if (seedAudioMode && seedAudioSlots.length > 0) {
+            seedAudioSlots.forEach((slot, index) => {
+                if (slot.type === "speaker") {
+                    const speakerLabel = `参考音频${index + 1}`;
+                    const speakerName = getSeedAudioSpeakerLabel(slot.voiceId);
+                    references.push({
+                        id: `speaker:${slot.voiceId}`,
+                        nodeId: node.id,
+                        kind: "audio",
+                        label: speakerLabel,
+                        title: `${speakerLabel}（${speakerName}）`,
+                        active: true,
+                    });
+                }
+            });
+        }
         if (!pendingMentionReference) return references;
         const hasReference = references.some((reference) => reference.id === pendingMentionReference.id);
         if (!hasReference) return [...references, pendingMentionReference];
         // 连线刷新后可能重新计算编号，暂时保留用户刚插入的标签，避免芯片退化为普通文本。
         return references.map((reference) => (reference.id === pendingMentionReference.id ? { ...reference, label: pendingMentionReference.label, active: true } : reference));
-    }, [mentionReferences, displayReferences, pendingMentionReference, translate.locale]);
+    }, [mentionReferences, displayReferences, pendingMentionReference, seedAudioMode, seedAudioSlots, node.id, translate.locale]);
     useEffect(() => {
         if (pendingMentionReference && !prompt.includes(pendingMentionReference.label)) setPendingMentionReference(null);
     }, [pendingMentionReference, prompt]);
@@ -352,7 +433,141 @@ export function CanvasNodePromptPanel({
         }
         onPromptChange(node.id, value);
     };
-    const canSubmit = Boolean(prompt.trim()) || canGenerateWithoutPrompt || singleVideoMode;
+    const seedAudioValidation = useMemo(() => {
+        if (!seedAudioMode || !seedAudioSpec) return null;
+        return validateSeedAudioGeneration({
+            mode: seedAudioMode,
+            prompt,
+            imageCount: seedAudioConnectedImages.length,
+            videoCount: seedAudioConnectedVideos.length,
+            videoDurationsSeconds: seedAudioConnectedVideos.map((item) =>
+                typeof item.reference.durationMs === "number" && item.reference.durationMs > 0
+                    ? item.reference.durationMs / 1000
+                    : undefined,
+            ),
+            audioCount: seedAudioConnectedAudios.length,
+            audioDurationsSeconds: seedAudioConnectedAudios.map((item) =>
+                typeof item.reference.durationMs === "number" && item.reference.durationMs > 0
+                    ? item.reference.durationMs / 1000
+                    : undefined,
+            ),
+            audioSizesBytes: seedAudioConnectedAudios.map((item) => item.reference.bytes),
+            settings: seedAudioSettings ? { ...seedAudioSettings, audioSlots: seedAudioSlots } : null,
+        });
+    }, [
+        seedAudioMode,
+        seedAudioSpec,
+        prompt,
+        seedAudioConnectedImages.length,
+        seedAudioConnectedVideos,
+        seedAudioConnectedAudios,
+        seedAudioSettings,
+        seedAudioSlots,
+    ]);
+    const canSubmit = seedAudioMode
+        ? Boolean(seedAudioValidation?.valid)
+        : Boolean(prompt.trim()) || canGenerateWithoutPrompt || singleVideoMode;
+
+    const patchSeedAudioSettings = useCallback(
+        (nextSettings: SeedAudioSettings) => {
+            if (!isAudioNode(node)) return;
+            onConfigChange(node.id, { seedAudio: nextSettings });
+        },
+        [node, onConfigChange],
+    );
+
+    const moveSeedAudioSlot = useCallback(
+        (fromIndex: number, direction: -1 | 1) => {
+            if (!seedAudioSettings) return;
+            const toIndex = fromIndex + direction;
+            if (toIndex < 0 || toIndex >= seedAudioSlots.length) return;
+            const nextSlots = [...seedAudioSlots];
+            const [moved] = nextSlots.splice(fromIndex, 1);
+            nextSlots.splice(toIndex, 0, moved);
+            patchSeedAudioSettings({ ...seedAudioSettings, audioSlots: nextSlots });
+        },
+        [seedAudioSettings, seedAudioSlots, patchSeedAudioSettings],
+    );
+
+    const removeSeedAudioSlot = useCallback(
+        (index: number) => {
+            if (!seedAudioSettings || !isAudioNode(node)) return;
+            const target = seedAudioSlots[index];
+            if (!target) return;
+            if (target.type === "speaker") {
+                const nextSlots = seedAudioSlots.filter((_, idx) => idx !== index);
+                patchSeedAudioSettings({ ...seedAudioSettings, audioSlots: nextSlots });
+                return;
+            }
+            const audioItem = seedAudioConnectedAudios[target.refIndex];
+            if (!audioItem) return;
+            if (audioItem.canInsert) {
+                onRemoveReference(audioItem.reference);
+            } else {
+                const keys = audioReferenceIdentityKeys(audioItem.reference);
+                onConfigChange(node.id, {
+                    audioReferences: (node.content.audioReferences || []).filter(
+                        (audio) => !keys.some((k) => k === audio.storageKey || k === audio.url || k === audio.id),
+                    ),
+                });
+            }
+        },
+        [seedAudioSettings, seedAudioSlots, seedAudioConnectedAudios, node, onRemoveReference, onConfigChange, patchSeedAudioSettings],
+    );
+
+    const handleSeedAudioUploadFiles = useCallback(
+        async (files: FileList | null) => {
+            if (!files?.length || !seedAudioMode || !seedAudioSpec || !isAudioNode(node)) return;
+            setUploadingSeedAudioRef(true);
+            try {
+                const nextImages = [...(node.content.references || [])];
+                const nextImageStorages = [...(node.content.referenceObjectStorages || [])];
+                const nextVideos = [...(node.content.videoReferences || [])];
+                const nextVideoStorages = [...(node.content.videoReferenceObjectStorages || [])];
+                const nextAudios = [...(node.content.audioReferences || [])];
+                for (const file of Array.from(files)) {
+                    if (file.type.startsWith("image/")) {
+                        if (seedAudioSpec.maxImages === 0) throw new Error(`当前模式「${seedAudioSpec.label}」不支持参考图片`);
+                        const uploaded = await uploadImage(file);
+                        nextImages.push(uploaded.objectStorage?.url || uploaded.url);
+                        if (uploaded.objectStorage) nextImageStorages.push(uploaded.objectStorage);
+                    } else if (file.type.startsWith("video/")) {
+                        if (seedAudioSpec.maxVideos === 0) throw new Error(`当前模式「${seedAudioSpec.label}」不支持参考视频`);
+                        const uploaded = await uploadMediaFile(file, "video");
+                        nextVideos.push(uploaded.objectStorage?.url || uploaded.url);
+                        if (uploaded.objectStorage) nextVideoStorages.push(uploaded.objectStorage);
+                    } else if (isAudioFile(file)) {
+                        if (seedAudioSpec.maxAudios === 0) throw new Error(`当前模式「${seedAudioSpec.label}」不支持参考音频`);
+                        const uploaded = await uploadAudioFile(file, seedAudioSpec.maxAudioBytes ? { maxBytes: seedAudioSpec.maxAudioBytes } : undefined);
+                        nextAudios.push({
+                            id: uploaded.storageKey,
+                            name: file.name,
+                            type: uploaded.mimeType,
+                            url: uploaded.url,
+                            storageKey: uploaded.storageKey,
+                            objectStorage: uploaded.objectStorage,
+                            durationMs: uploaded.durationMs,
+                            bytes: file.size,
+                        });
+                    } else {
+                        throw new Error("不支持的文件格式");
+                    }
+                }
+                onConfigChange(node.id, {
+                    references: nextImages,
+                    referenceObjectStorages: nextImageStorages,
+                    videoReferences: nextVideos,
+                    videoReferenceObjectStorages: nextVideoStorages,
+                    audioReferences: mergeAudioReferences(nextAudios),
+                });
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : "上传参考素材失败");
+            } finally {
+                setUploadingSeedAudioRef(false);
+            }
+        },
+        [seedAudioMode, seedAudioSpec, node, onConfigChange, message],
+    );
     const filteredStyles = useMemo(() => filterGenerationStyles(styleCatalog.styles, styleQuery), [styleCatalog.styles, styleQuery, translate.locale]);
     const closeStyleMenu = () => {
         setStyleMenuOpen(false);
@@ -381,8 +596,13 @@ export function CanvasNodePromptPanel({
 
     const chooseMention = (reference: CanvasResourceReference) => {
         if (!mentionRange) return;
-        if (reference.kind === "audio" && !modelSupportsAudio) {
+        if (reference.kind === "audio" && !canMentionAudio) {
             message.error(translate("canvas.audioInputIsUnsupportedByThisModelOrMode"));
+            return;
+        }
+        if (reference.id.startsWith("speaker:")) {
+            promptEditorRef.current?.replaceTextRange(mentionRange.start, mentionRange.end, reference.label);
+            closeMentionMenu();
             return;
         }
         const isAssociatedMedia = mode === "image" || mode === "video";
@@ -588,7 +808,153 @@ export function CanvasNodePromptPanel({
                 }}
             />
 
-            {displayReferences.length > 0 || visiblePendingReferences.length > 0 || canAddReference ? (
+            {seedAudioMode && seedAudioSpec && seedAudioSettings && isAudioNode(node) ? (
+                <div className="mb-3 space-y-2 border-b pb-3" style={{ borderColor: theme.node.stroke }}>
+                    <input
+                        ref={seedAudioUploadInputRef}
+                        type="file"
+                        accept={[
+                            seedAudioSpec.maxImages > 0 ? "image/*" : "",
+                            seedAudioSpec.maxVideos > 0 ? "video/*" : "",
+                            seedAudioSpec.maxAudios > 0 ? ".mp3,.wav,.ogg,.opus,audio/*" : "",
+                        ].filter(Boolean).join(",")}
+                        multiple={seedAudioSpec.maxAudios > 1}
+                        className="hidden"
+                        onChange={(event) => {
+                            void handleSeedAudioUploadFiles(event.target.files);
+                            event.target.value = "";
+                        }}
+                    />
+                    <div className="flex items-center justify-between text-xs" style={{ color: theme.node.muted }}>
+                        <span>{seedAudioSpec.label} · 参考素材</span>
+                        <span className="tabular-nums">
+                            {seedAudioSpec.maxAudios > 0
+                                ? `音频/音色 ${seedAudioSlots.length}/${seedAudioSpec.maxAudios}`
+                                : seedAudioSpec.maxVideos > 0
+                                    ? `视频 ${seedAudioConnectedVideos.length}/${seedAudioSpec.maxVideos}`
+                                    : ""}
+                        </span>
+                    </div>
+                    <div className="thin-scrollbar flex flex-wrap items-center gap-1.5">
+                        {seedAudioConnectedImages.map(({ reference, canInsert }) => (
+                            <span
+                                key={`sa-img-${reference.id}`}
+                                className="inline-flex items-center gap-1 rounded-md border border-[var(--studio-line-strong)] bg-[var(--studio-surface)] px-2 py-1 text-xs text-[var(--studio-ink)]"
+                            >
+                                <ImageIcon className="size-3.5 shrink-0 text-[var(--studio-muted)]" />
+                                <span className="max-w-[120px] truncate">{reference.title || "参考图片"}</span>
+                                <button
+                                    type="button"
+                                    aria-label="移除参考图片"
+                                    className="ml-0.5 text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]!"
+                                    onClick={() => {
+                                        if (canInsert) onRemoveReference(reference);
+                                        else onConfigChange(node.id, { references: (node.content.references || []).filter((r) => r !== reference.previewUrl) });
+                                    }}
+                                >
+                                    <X className="size-3" />
+                                </button>
+                            </span>
+                        ))}
+                        {seedAudioConnectedVideos.map(({ reference, canInsert }) => (
+                            <span
+                                key={`sa-vid-${reference.id}`}
+                                className="inline-flex items-center gap-1 rounded-md border border-[var(--studio-line-strong)] bg-[var(--studio-surface)] px-2 py-1 text-xs text-[var(--studio-ink)]"
+                            >
+                                <Video className="size-3.5 shrink-0 text-[var(--studio-muted)]" />
+                                <span className="max-w-[140px] truncate">{reference.title || "参考视频"}</span>
+                                <button
+                                    type="button"
+                                    aria-label="移除参考视频"
+                                    className="ml-0.5 text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]!"
+                                    onClick={() => {
+                                        if (canInsert) onRemoveReference(reference);
+                                        else onConfigChange(node.id, { videoReferences: (node.content.videoReferences || []).filter((v) => v !== reference.previewUrl) });
+                                    }}
+                                >
+                                    <X className="size-3" />
+                                </button>
+                            </span>
+                        ))}
+                        {seedAudioSlots.map((slot, index) => {
+                            const isSpeaker = slot.type === "speaker";
+                            const slotLabel = isSpeaker
+                                ? getSeedAudioSpeakerLabel(slot.voiceId)
+                                : seedAudioConnectedAudios[slot.refIndex]?.reference.title || `参考音频 ${slot.refIndex + 1}`;
+                            const refToken = `参考音频${index + 1}`;
+                            return (
+                                <span
+                                    key={isSpeaker ? `slot-speaker-${slot.voiceId}` : `slot-audio-${slot.refIndex}`}
+                                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs ${
+                                        isSpeaker
+                                            ? "border-[var(--studio-action)] bg-[var(--studio-surface-raised)] text-[var(--studio-ink)]"
+                                            : "border-[var(--studio-line-strong)] bg-[var(--studio-surface)] text-[var(--studio-text)]"
+                                    }`}
+                                >
+                                    <button
+                                        type="button"
+                                        title={`点击在提示词中插入「${refToken}」`}
+                                        className="inline-flex items-center gap-1 text-xs! text-[var(--studio-ink)]!"
+                                        onClick={() => {
+                                            if (!seedAudioSpec.promptHidden) {
+                                                promptEditorRef.current?.insertAtCursor(refToken);
+                                            }
+                                        }}
+                                    >
+                                        <span className="rounded bg-[var(--studio-action)] px-1 text-[10px] font-semibold tabular-nums text-[var(--studio-action-foreground)]">
+                                            {index + 1}
+                                        </span>
+                                        {isSpeaker ? <Mic className="size-3 shrink-0" /> : <AudioLines className="size-3 shrink-0 text-[var(--studio-muted)]" />}
+                                        <span className="max-w-[110px] truncate">{slotLabel}</span>
+                                    </button>
+                                    {seedAudioSlots.length > 1 ? (
+                                        <>
+                                            <button
+                                                type="button"
+                                                aria-label="左移槽位"
+                                                disabled={index === 0}
+                                                className="text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]! disabled:opacity-30"
+                                                onClick={() => moveSeedAudioSlot(index, -1)}
+                                            >
+                                                <ArrowLeft className="size-3" />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                aria-label="右移槽位"
+                                                disabled={index === seedAudioSlots.length - 1}
+                                                className="text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]! disabled:opacity-30"
+                                                onClick={() => moveSeedAudioSlot(index, 1)}
+                                            >
+                                                <ArrowRight className="size-3" />
+                                            </button>
+                                        </>
+                                    ) : null}
+                                    <button
+                                        type="button"
+                                        aria-label="移除槽位"
+                                        className="text-[var(--studio-muted)]! hover:text-[var(--studio-ink)]!"
+                                        onClick={() => removeSeedAudioSlot(index)}
+                                    >
+                                        <X className="size-3" />
+                                    </button>
+                                </span>
+                            );
+                        })}
+                        {seedAudioSpec.maxImages > 0 || seedAudioSpec.maxVideos > 0 || seedAudioSpec.maxAudios > 0 ? (
+                            <button
+                                type="button"
+                                disabled={uploadingSeedAudioRef}
+                                onClick={() => seedAudioUploadInputRef.current?.click()}
+                                className="inline-flex h-7 items-center gap-1 rounded-md border border-dashed border-[var(--studio-line-strong)] px-2 text-xs! text-[var(--studio-muted)]! hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]!"
+                                title="上传参考图片/视频/音频"
+                            >
+                                {uploadingSeedAudioRef ? <LoaderCircle className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
+                                上传
+                            </button>
+                        ) : null}
+                    </div>
+                </div>
+            ) : displayReferences.length > 0 || visiblePendingReferences.length > 0 || canAddReference ? (
                 <div className="mb-3 min-w-0 border-b pb-3" style={{ borderColor: theme.node.stroke }}>
                     <p className="mb-2 text-xs font-medium" style={{ color: theme.node.muted }}>
                         {translate("canvas.referenceContent")}</p>
@@ -645,6 +1011,11 @@ export function CanvasNodePromptPanel({
                 </div>
             ) : null}
 
+            {seedAudioMode === "video-dubbing" ? (
+                <div className="rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface-raised)] px-3 py-2.5 text-xs text-[var(--studio-muted)]">
+                    视频译配模式无需输入提示词。请连接或上传 1 个 4~360 秒视频，并在下方选择目标语言。
+                </div>
+            ) : (
             <PromptEditor
                 ref={promptEditorRef}
                 prompt={prompt}
@@ -776,6 +1147,22 @@ export function CanvasNodePromptPanel({
                 mentionMenuOpen={mentionMenuOpen}
                 onPromptModalOpenChange={handleEditorModalOpenChange}
             />
+            )}
+
+            {seedAudioMode === "audio-separation" ? (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                    {SEED_AUDIO_SEPARATION_TEMPLATES.map((tpl) => (
+                        <button
+                            key={tpl.label}
+                            type="button"
+                            className="rounded-md border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2 py-1 text-xs! text-[var(--studio-text)]! hover:bg-[var(--studio-surface-hover)]"
+                            onClick={() => updatePrompt(tpl.prompt)}
+                        >
+                            {tpl.label}
+                        </button>
+                    ))}
+                </div>
+            ) : null}
 
             {editorModalOpen ? null : mentionMenu}
 
@@ -897,6 +1284,56 @@ export function CanvasNodePromptPanel({
                                 }}
                             />
                         </>
+                    ) : mode === "audio" && isAudioNode(node) && seedAudioMode && seedAudioSpec && seedAudioSettings ? (
+                        <>
+                            <ModelPicker
+                                config={config}
+                                value={config.model}
+                                onChange={(model) => {
+                                    onConfigChange(node.id, { model });
+                                    setSpeechSettingsOpen(false);
+                                    onAudioSettingsOpenChange?.(false);
+                                }}
+                                capability="audio"
+                                showChannel={false}
+                                className="h-10! min-w-0! max-w-[180px]! flex-1"
+                                onMissingConfig={() => onMissingConfig("audio")}
+                            />
+                            {seedAudioSpec.supportsTargetLanguage ? (
+                                <Select
+                                    showSearch
+                                    popupMatchSelectWidth={false}
+                                    value={seedAudioSettings.targetLanguage || "en"}
+                                    onChange={(targetLanguage) =>
+                                        patchSeedAudioSettings({ ...seedAudioSettings, targetLanguage })
+                                    }
+                                    className="h-10! min-w-[132px]! max-w-[180px]!"
+                                    optionFilterProp="label"
+                                    options={SEED_AUDIO_TARGET_LANGUAGES.map((lang) => ({
+                                        value: lang.code,
+                                        label: lang.label,
+                                    }))}
+                                    placeholder="选择目标语言"
+                                />
+                            ) : null}
+                            {seedAudioSpec.allowSpeakers ? (
+                                <Button
+                                    type="text"
+                                    icon={<Mic className="size-3.5" />}
+                                    className="h-10! shrink-0 rounded-full! px-3!"
+                                    style={{ background: theme.toolbar.itemHover, color: theme.node.text }}
+                                    onClick={() => setVoicePickerOpen(true)}
+                                >
+                                    音色库 ({seedAudioSlots.filter((s) => s.type === "speaker").length}/{SEED_AUDIO_MAX_SLOTS})
+                                </Button>
+                            ) : null}
+                            <CanvasSeedAudioSettingsPopover
+                                mode={seedAudioMode}
+                                settings={{ ...seedAudioSettings, audioSlots: seedAudioSlots }}
+                                onChange={patchSeedAudioSettings}
+                                onOpenChange={onAudioSettingsOpenChange}
+                            />
+                        </>
                     ) : mode === "audio" && isAudioNode(node) ? (
                         <>
                             <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" showChannel={false} className="!h-10 !min-w-0 !max-w-[180px] flex-1" onMissingConfig={() => onMissingConfig("audio")} />
@@ -965,7 +1402,7 @@ export function CanvasNodePromptPanel({
                             </Tooltip>
                         </>
                     ) : null}
-                    <Tooltip title={!isRunning && mode === "text" ? textBillingTooltip : !isRunning && creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : !isRunning ? (imagePassTooltip || actualCostTooltip) : undefined}>
+                    <Tooltip title={!isRunning && mode === "text" ? textBillingTooltip : !isRunning && seedAudioMode && seedAudioValidation && !seedAudioValidation.valid ? seedAudioValidation.errors[0] : !isRunning && creditCost === null ? ((videoQuote && !videoQuote.available ? videoQuote.reason : "") || translate("canvas.videoQuoteUnavailable")) : !isRunning ? (imagePassTooltip || actualCostTooltip) : undefined}>
                         <span className="inline-flex shrink-0">
                             <Button
                                 type="primary"
@@ -1002,13 +1439,25 @@ export function CanvasNodePromptPanel({
                     </Tooltip>
                 </div>
             </div>
-            {mode === "audio" && isAudioNode(node) && speechSettingsOpen ? (
+            {mode === "audio" && isAudioNode(node) && !seedAudioMode && speechSettingsOpen ? (
                 <div className="mt-3 space-y-2 border-t pt-3" style={{ borderColor: theme.toolbar.border }}>
                     <div className="text-xs" style={{ color: theme.node.muted }}>{translate("canvas.speechAdvanced")}</div>
                     <SpeechSliderRow label={translate("canvas.speechSpeed")} min={SPEECH_SPEED_MIN} max={SPEECH_SPEED_MAX} step={0.1} value={clampSpeechSpeed(node.content.speed)} onChange={(value) => onConfigChange(node.id, { speed: clampSpeechSpeed(value) })} />
                     <SpeechSliderRow label={translate("canvas.speechPitch")} min={SPEECH_PITCH_MIN} max={SPEECH_PITCH_MAX} step={1} value={clampSpeechPitch(node.content.pitch)} onChange={(value) => onConfigChange(node.id, { pitch: clampSpeechPitch(value) })} />
                     <SpeechSliderRow label={translate("canvas.speechVolume")} min={SPEECH_VOLUME_MIN} max={SPEECH_VOLUME_MAX} step={0.1} value={clampSpeechVolume(node.content.volume)} onChange={(value) => onConfigChange(node.id, { volume: clampSpeechVolume(value) })} />
                 </div>
+            ) : null}
+            {seedAudioMode && seedAudioSpec?.allowSpeakers && seedAudioSettings ? (
+                <SeedAudioVoicePickerModal
+                    open={voicePickerOpen}
+                    slots={seedAudioSlots}
+                    audioRefNames={seedAudioConnectedAudios.map((item, idx) => item.reference.title || `参考音频 ${idx + 1}`)}
+                    onCancel={() => setVoicePickerOpen(false)}
+                    onConfirm={(nextSlots) => {
+                        patchSeedAudioSettings({ ...seedAudioSettings, audioSlots: nextSlots });
+                        setVoicePickerOpen(false);
+                    }}
+                />
             ) : null}
             <Modal title={referencePreview?.title || translate("canvas.referenceImage")} open={Boolean(referencePreview?.previewUrl)} centered footer={null} width="auto" destroyOnHidden onCancel={() => setReferencePreview(null)}>
                 {referencePreview?.kind === "audio" ? (

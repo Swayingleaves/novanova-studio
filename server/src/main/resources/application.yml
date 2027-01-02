@@ -106,10 +106,10 @@ spring:
     max-in-memory-size: ${SERVER_MAX_IN_MEMORY_SIZE:60MB}
   webflux:
     multipart:
-      # 多部分请求在内存中的最大大小
-      max-in-memory-size: ${SERVER_MAX_FILE_SIZE:50MB}
+      # 多部分请求在内存中的最大大小（大音频与视频自动落盘，避免堆内存暴涨）
+      max-in-memory-size: ${SERVER_MAX_MULTIPART_IN_MEMORY_SIZE:2MB}
       # 每个部分在磁盘上的最大大小
-      max-disk-usage-per-part: ${SERVER_MAX_FILE_SIZE:50MB}
+      max-disk-usage-per-part: ${SERVER_MAX_FILE_SIZE:100MB}
       # 多部分请求允许的最大部分数量
       max-parts: ${SERVER_MAX_MULTIPART_PARTS:16}
 

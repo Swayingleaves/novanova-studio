@@ -160,4 +160,43 @@ class MediaTokenBillingSupportTest {
         Assertions.assertEquals(0, new BigDecimal("0.041").compareTo(cost.usd()));
         Assertions.assertEquals(0, new BigDecimal("2.7744").compareTo(cost.credits()));
     }
+
+    @Test
+    void shouldAttachAudioBillingFieldsWithAndWithoutCost() {
+        JSONObject withCost = JSON.parseObject("""
+                {
+                  "usage": {
+                    "billed_seconds": 18,
+                    "credits_used": 3.06,
+                    "credits_reserved": 61.2,
+                    "cost": {"cny": 0.42, "usd": 0.06}
+                  }
+                }
+                """);
+        JSONObject result1 = new JSONObject();
+        MediaTokenBillingSupport.attachUsage(result1, withCost);
+        JSONObject usage1 = result1.getJSONObject("usage");
+        Assertions.assertNotNull(usage1);
+        Assertions.assertEquals(0, new BigDecimal("18").compareTo(usage1.getBigDecimal("billedSeconds")));
+        Assertions.assertEquals(0, new BigDecimal("3.06").compareTo(usage1.getBigDecimal("creditsUsed")));
+        Assertions.assertEquals(0, new BigDecimal("61.2").compareTo(usage1.getBigDecimal("creditsReserved")));
+        Assertions.assertEquals(0, new BigDecimal("0.42").compareTo(MediaTokenBillingSupport.readAttachedCost(result1).cny()));
+
+        JSONObject onlyAudioFields = JSON.parseObject("""
+                {
+                  "usage": {
+                    "billed_seconds": 12,
+                    "credits_used": 2.04,
+                    "credits_reserved": 61.2
+                  }
+                }
+                """);
+        JSONObject result2 = new JSONObject();
+        MediaTokenBillingSupport.attachUsage(result2, onlyAudioFields);
+        JSONObject usage2 = result2.getJSONObject("usage");
+        Assertions.assertNotNull(usage2);
+        Assertions.assertEquals(0, new BigDecimal("12").compareTo(usage2.getBigDecimal("billedSeconds")));
+        Assertions.assertEquals(0, new BigDecimal("2.04").compareTo(usage2.getBigDecimal("creditsUsed")));
+        Assertions.assertEquals(0, new BigDecimal("61.2").compareTo(usage2.getBigDecimal("creditsReserved")));
+    }
 }

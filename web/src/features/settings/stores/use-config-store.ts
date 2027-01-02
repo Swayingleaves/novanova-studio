@@ -130,6 +130,10 @@ export const createModelCapabilityOptions = (translator: typeof translate = tran
     ],
     audio: [
         { value: "text-to-speech", get label() { return translator("settings.textToSpeech"); } },
+        { value: "audio-generation", label: "音频生成" },
+        { value: "video-to-audio", label: "按视频配音" },
+        { value: "video-dubbing", label: "视频译配" },
+        { value: "audio-separation", label: "音轨分离" },
     ],
 });
 
@@ -692,7 +696,7 @@ function normalizeConfig(config: Partial<AiConfig> = {}): AiConfig {
             if (!channel) return cost;
             if (channel.apiFormat !== "evolink" || typeof channel.evolinkCostSettlementEnabled === "boolean") {
                 const actualCostSettlement =
-                    (cost.taskType === "image" || cost.taskType === "video") &&
+                    (cost.taskType === "image" || cost.taskType === "video" || cost.taskType === "audio") &&
                     !cost.isCustomModel &&
                     isChannelEvolinkCostSettlementActive(channel);
                 if (cost.actualCostSettlement !== actualCostSettlement) {
@@ -785,7 +789,7 @@ export function configFromModelConfigs(channels: ModelChannel[], modelConfigs: S
         modelCosts: modelConfigs.map((item) => {
             const channel = channels.find((entry) => entry.id === item.channelId);
             const actualCostSettlement =
-                (item.modelType === "image" || item.modelType === "video") &&
+                (item.modelType === "image" || item.modelType === "video" || item.modelType === "audio") &&
                 !item.isCustomModel &&
                 isChannelEvolinkCostSettlementActive(channel);
             return {

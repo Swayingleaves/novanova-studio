@@ -7,6 +7,8 @@ import com.novanovastudio.common.SystemMessage;
 import com.novanovastudio.config.NovanovaProperties;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -60,6 +62,128 @@ public final class AudioMediaProbe {
             throw exception;
         } catch (Exception exception) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.failedToParseAudioChooseAValidMP3OrWAV"));
+        }
+    }
+
+    /**
+     * 通过本地文件流式校验音频并返回实际时长与可信 MIME 类型，避免将大音频（如 90MB 分轨源文件）完整读入堆内存。
+     *
+     * @param file Path 本地音频临时文件
+     * @param fileName String 原始文件名
+     * @param properties NovanovaProperties 服务配置（保留签名兼容既有调用方）
+     * @return ProbeResult 实际时长（毫秒）和可信 MIME 类型
+     * @throws BusinessException 当文件为空、格式不支持或损坏时抛出参数错误
+     */
+    public static ProbeResult probeFile(Path file, String fileName, NovanovaProperties properties) {
+        if (file == null || !Files.exists(file)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioIsRequired"));
+        }
+        try {
+            long size = Files.size(file);
+            if (size <= 0) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioIsRequired"));
+            }
+            byte[] header = new byte[(int) Math.min(12L, size)];
+            try (InputStream inputStream = Files.newInputStream(file)) {
+                int read = inputStream.readNBytes(header, 0, header.length);
+                if (read < header.length) {
+                    byte[] exact = new byte[read];
+                    System.arraycopy(header, 0, exact, 0, read);
+                    header = exact;
+                }
+            }
+            if (isIsoBmffVideo(header)) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.onlyMP3AndWAVAudioSupported"));
+            }
+            if (isRiffWave(header)) {
+                long durationMs = parseWavFileDurationMs(file);
+                return toResult(durationMs, "audio/wav");
+            }
+            Mp3File mp3 = new Mp3File(file);
+            if (mp3.getFrameCount() <= 0 || mp3.getLengthInMilliseconds() <= 0) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioMustBeValidMP3OrWAV"));
+            }
+            return toResult(mp3.getLengthInMilliseconds(), "audio/mpeg");
+        } catch (BusinessException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.failedToParseAudioChooseAValidMP3OrWAV"));
+        }
+    }
+
+    /**
+     * 流式解析 WAV 文件时长：优先使用 JDK AudioSystem 读取文件，回退到 RandomAccessFile 扫描 RIFF 块。
+     *
+     * @param file Path WAV 文件路径
+     * @return long 时长（毫秒）
+     * @throws Exception 文件损坏或缺少必要块时抛出
+     */
+    private static long parseWavFileDurationMs(Path file) throws Exception {
+        try {
+            AudioFileFormat format = AudioSystem.getAudioFileFormat(file.toFile());
+            if (!AudioFileFormat.Type.WAVE.equals(format.getType())) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioMustBeValidMP3OrWAV"));
+            }
+            AudioFormat audioFormat = format.getFormat();
+            int frameLength = format.getFrameLength();
+            float frameRate = audioFormat.getFrameRate();
+            if (frameLength > 0 && frameRate > 0) {
+                return Math.round(frameLength * 1000.0D / frameRate);
+            }
+        } catch (BusinessException exception) {
+            throw exception;
+        } catch (Exception ignored) {
+            // AudioSystem 对 IEEE Float 等变种 WAV 不支持，回退到 RIFF 块头扫描。
+        }
+        return parseWavRiffChunksFileDurationMs(file);
+    }
+
+    /**
+     * 使用 RandomAccessFile 仅跳过/读取 RIFF 块头，计算 WAV 时长而不加载音频采样数据。
+     *
+     * @param file Path WAV 文件路径
+     * @return long 时长（毫秒）
+     * @throws IOException 读取文件失败时抛出
+     */
+    private static long parseWavRiffChunksFileDurationMs(Path file) throws IOException {
+        try (RandomAccessFile raf = new RandomAccessFile(file.toFile(), "r")) {
+            long fileLength = raf.length();
+            int byteRate = 0;
+            long dataSize = 0;
+            long offset = 12;
+            byte[] header = new byte[8];
+            while (offset + 8 <= fileLength) {
+                raf.seek(offset);
+                if (raf.read(header, 0, 8) < 8) {
+                    break;
+                }
+                String chunkId = new String(header, 0, 4, StandardCharsets.US_ASCII);
+                long chunkSize = Integer.toUnsignedLong(ByteBuffer.wrap(header, 4, 4).order(ByteOrder.LITTLE_ENDIAN).getInt());
+                long bodyOffset = offset + 8;
+                if (bodyOffset + chunkSize > fileLength) {
+                    if ("data".equals(chunkId)) {
+                        dataSize = Math.max(0, fileLength - bodyOffset);
+                    }
+                    break;
+                }
+                if ("fmt ".equals(chunkId) && chunkSize >= 16) {
+                    byte[] fmtHead = new byte[16];
+                    raf.readFully(fmtHead);
+                    byteRate = ByteBuffer.wrap(fmtHead, 8, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
+                } else if ("data".equals(chunkId)) {
+                    dataSize = chunkSize;
+                }
+                // RIFF 块按 2 字节偶对齐。
+                long nextOffset = bodyOffset + chunkSize + (chunkSize & 1L);
+                if (nextOffset <= offset) {
+                    break;
+                }
+                offset = nextOffset;
+            }
+            if (byteRate <= 0 || dataSize <= 0) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.audioMustBeValidMP3OrWAV"));
+            }
+            return Math.round(dataSize * 1000.0D / byteRate);
         }
     }
 
