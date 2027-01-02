@@ -13,6 +13,7 @@ import { useTranslation } from "@/features/locale/use-translation";
 
 
 import { cloneElement, forwardRef, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ArrowUp, BookOpenText, ChevronDown, Copy, FileText, Globe, Image as ImageIcon, Info, Link2, LoaderCircle, Maximize2, Plus, Search, SlidersHorizontal, Sparkles, Square, AudioLines, Video, X } from "lucide-react";
 import { App, Button, Modal, Select, Slider, Tooltip } from "antd";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
@@ -2331,7 +2332,9 @@ function PromptReferencePreviewPopover({
     const top = showBelow ? chipRect.bottom + 8 : chipRect.top - 8;
     const showTitle = Boolean(reference.title && reference.title !== reference.label);
 
-    return (
+    if (typeof document === "undefined") return null;
+
+    return createPortal(
         <div
             className="pointer-events-none fixed z-[2000] w-[220px] overflow-hidden rounded-xl border p-2 shadow-xl"
             style={{
@@ -2366,7 +2369,8 @@ function PromptReferencePreviewPopover({
                     </span>
                 ) : null}
             </div>
-        </div>
+        </div>,
+        document.body,
     );
 }
 

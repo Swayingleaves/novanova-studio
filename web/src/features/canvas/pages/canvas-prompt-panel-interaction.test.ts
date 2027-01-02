@@ -214,3 +214,14 @@ test("节点提示词输入框放大图标改为弹窗查看并编辑提示词",
     assert.ok(promptPanelSource.includes("mask={{ closable: true }}"), "提示词弹窗未使用新版 mask.closable 属性");
     assert.ok(interactionSelectorLine.includes(".ant-modal-root"), "提示面板交互白名单缺少弹窗根容器，点击弹窗遮罩可能误关面板");
 });
+
+test("放大提示词弹窗内的引用悬浮预览通过 Portal 挂载到 body 且层级高于弹窗", () => {
+    const start = promptPanelSource.indexOf("function PromptReferencePreviewPopover(");
+    const end = promptPanelSource.indexOf("function refChipThumbHTML(", start);
+    const popoverSource = start >= 0 && end > start ? promptPanelSource.slice(start, end) : "";
+
+    assert.ok(promptPanelSource.includes('import { createPortal } from "react-dom";'), "未引入 createPortal");
+    assert.ok(popoverSource.length > 0, "未定位到 PromptReferencePreviewPopover 组件");
+    assert.ok(popoverSource.includes("createPortal(") && popoverSource.includes("document.body"), "引用悬浮预览未通过 createPortal 挂载到 document.body，会被放大弹窗遮挡");
+    assert.ok(popoverSource.includes("z-[2000]"), "引用悬浮预览层级低于预期");
+});
