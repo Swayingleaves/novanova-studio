@@ -3,7 +3,7 @@ import { translateMessage as translate } from "@/features/locale/translate";
 
 
 import { saveAs } from "file-saver";
-import { downloadServerMedia } from "@/services/api/server-media";
+import { downloadServerMedia, MediaSizeLimitError, readResponseBlobWithLimit } from "@/services/api/server-media";
 import { applyAiWatermark } from "@/features/watermark/lib/apply-watermark";
 import { useWatermarkStore } from "@/features/watermark/stores/use-watermark-store";
 
@@ -31,17 +31,23 @@ function looksLikeImage(media: { dataUrl?: string; url?: string }, fileName: str
     return IMAGE_FILE_NAME.test((media.url || "").split("?")[0]);
 }
 
-/** 按存储键、内嵌地址或直链取回 Blob，保留原有失败提示。 */
-export async function resolveMediaBlob(media: { storageKey?: string; dataUrl?: string; url?: string }) {
+/** 按存储键、内嵌地址或直链取回 Blob，保留原有失败提示，并透传取消与超限异常。 */
+export async function resolveMediaBlob(
+    media: { storageKey?: string; dataUrl?: string; url?: string },
+    options?: { signal?: AbortSignal; maxBytes?: number },
+) {
+    const signal = options?.signal;
+    const maxBytes = options?.maxBytes;
     if (media.storageKey) {
-        const blob = await downloadServerMedia(media.storageKey);
+        const blob = await downloadServerMedia(media.storageKey, signal, { maxBytes });
         if (!blob?.size) {
             throw new Error(translate("storage.downloadedFileIsEmpty"));
         }
         return blob;
     }
     if (media.dataUrl?.startsWith("data:")) {
-        const blob = await (await fetch(media.dataUrl)).blob();
+        const response = await fetch(media.dataUrl, { signal });
+        const blob = await readResponseBlobWithLimit(response, maxBytes, signal);
         if (!blob.size) {
             throw new Error(translate("storage.downloadedFileIsEmpty"));
         }
@@ -50,9 +56,21 @@ export async function resolveMediaBlob(media: { storageKey?: string; dataUrl?: s
     const sourceUrl = media.url?.trim() || "";
     if (/^https?:\/\//i.test(sourceUrl)) {
         // 只有地址时也先取回 Blob 再保存，避免把已过期的临时地址直接交给浏览器下载。
-        const blob = await fetch(sourceUrl)
-            .then((response) => (response.ok ? response.blob() : null))
-            .catch(() => null);
+        let blob: Blob | null = null;
+        try {
+            const response = await fetch(sourceUrl, { signal });
+            if (response.ok) {
+                blob = await readResponseBlobWithLimit(response, maxBytes, signal);
+            }
+        } catch (error) {
+            if (error instanceof MediaSizeLimitError || (error instanceof Error && error.name === "MediaSizeLimitError")) {
+                throw error;
+            }
+            if ((error instanceof DOMException && error.name === "AbortError") || (error instanceof Error && error.name === "AbortError")) {
+                throw error;
+            }
+            blob = null;
+        }
         if (!blob?.size) {
             throw new Error(translate("storage.fileAccessFailed"));
         }

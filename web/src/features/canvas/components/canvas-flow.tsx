@@ -65,6 +65,8 @@ type CanvasFlowProps = {
   onConnectStart?: OnConnectStart;
   onConnectEnd?: OnConnectEnd;
   onSelectionChange?: (nodeIds: string[], edgeIds: string[]) => void;
+  onSelectionStart?: () => void;
+  onSelectionEnd?: () => void;
   onNodeMouseDown?: (event: React.MouseEvent, nodeId: string) => void;
   onNodeClick?: (event: React.MouseEvent, nodeId: string) => void;
   onNodeDoubleClick?: (event: React.MouseEvent, nodeId: string) => void;
@@ -236,6 +238,8 @@ export const CanvasFlow = memo(forwardRef<CanvasFlowHandle, CanvasFlowProps>(fun
   onConnectStart,
   onConnectEnd,
   onSelectionChange,
+  onSelectionStart,
+  onSelectionEnd,
   onNodeMouseDown,
   onNodeClick,
   onNodeDoubleClick,
@@ -354,14 +358,16 @@ export const CanvasFlow = memo(forwardRef<CanvasFlowHandle, CanvasFlowProps>(fun
   const handleSelectionStart = useCallback(() => {
     rectangleSelectionInProgressRef.current = true;
     pendingSelectionRef.current = null;
-  }, []);
+    onSelectionStart?.();
+  }, [onSelectionStart]);
 
   const handleSelectionEnd = useCallback(() => {
     rectangleSelectionInProgressRef.current = false;
     const selection = pendingSelectionRef.current;
     pendingSelectionRef.current = null;
     if (selection) onSelectionChange?.(selection.nodeIds, selection.edgeIds);
-  }, [onSelectionChange]);
+    onSelectionEnd?.();
+  }, [onSelectionChange, onSelectionEnd]);
 
   const handleSelectionDragStart = useCallback(() => {
     setInteracting("selectionDrag", true);

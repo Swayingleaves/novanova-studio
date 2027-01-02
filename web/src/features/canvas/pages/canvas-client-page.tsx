@@ -2,8 +2,11 @@
 import { isCanvasDocumentDirty, saveCanvasForShare } from "../stores/use-canvas-store";
 import { useSharedWorkStore } from "@/features/shared-work/stores/use-shared-work-store";
 import { isInsufficientCreditsError, showInsufficientCredits } from "@/features/credits/insufficient-credits";
+import { hasInsufficientCredits } from "@/features/credits/insufficient-credits";
+import { useMyImagePass } from "@/features/credits/use-my-image-pass";
+import { isImagePassCoveringRequest } from "@/features/credits/image-pass";
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
-import { modelCreditBalance } from "@/features/team/credit-balance";
+import { modelCreditBalance, modelCreditRequirement } from "@/features/team/credit-balance";
 import { useTeamStore } from "@/features/team/stores/use-team-store";
 import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import { hasPositiveTextBillingRate, type TokenUsageSummary } from "@/shared/lib/token-billing";
@@ -65,6 +68,9 @@ import { applyCanvasNodeConfig, centeredNodeFrame, generationNodeSize, videoSour
 import { canComposeVideo, readVideoCompositionConnectionError, synchronizeVideoCompositionInputs } from "../domain/video-composition";
 import { arrangeCanvasLayout } from "../domain/canvas-layout";
 import { canvasNodeContainsPoint, isBatchConnectionSourceNode, planBatchNodesToVideoConnections, readCanvasNodesBounds } from "../domain/canvas-batch-connection";
+import { analyzeCanvasSelection, collectBatchMissingReferences, formatBatchDownloadSize, indexUploadedAudioReferences, isBatchVideoPromptSatisfied, resolveUploadedAudioReference, type CanvasBatchExecutableNode } from "../domain/canvas-selection-batch";
+import { executeCanvasBatchDownload } from "../services/canvas-batch-download";
+import { CanvasSelectionToolbarHost } from "../components/canvas-selection-toolbar";
 import { createFirstLastFrameVideoTemplate } from "../domain/canvas-first-last-frame-template";
 import { CanvasChatPanel } from "../components/canvas-chat-panel";
 import { getAgentSessionSkills, getCanvasAgentState, updateAgentSessionSkills, type AgentTimelineItem, type AgentWorkspaceDoc, type SuspendedQuestionPayload } from "../../../services/api/canvas-agent";
@@ -138,6 +144,22 @@ type CanvasMediaUploadScope = {
     messageKeys: Set<string>;
     replacingNodeIds: Set<string>;
 };
+
+type BatchDownloadScope = {
+    controller: AbortController;
+    messageKey: string;
+};
+
+type PreparedBatchReferences = {
+    referenceImages: ReferenceImage[];
+    referenceAudios: ReferenceAudio[];
+};
+
+const BATCH_DOWNLOAD_MESSAGE_KEY = "canvas-batch-download";
+
+function readBatchReferenceImageKey(image: ReferenceImage): string {
+    return image.objectStorage?.url || image.url || image.storageKey || image.dataUrl || image.id;
+}
 
 /** 从选区左右圆点拖出的批量连线状态。 */
 type GroupConnectDrag = {
@@ -215,6 +237,7 @@ function CanvasWorkspacePage() {
     const containerRef = useRef<HTMLDivElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const mediaUploadScopeRef = useRef<CanvasMediaUploadScope | null>(null);
+    const batchDownloadScopeRef = useRef<BatchDownloadScope | null>(null);
     const uploadTargetRef = useRef<{ nodeId?: string; position: CanvasPoint; scope: CanvasMediaUploadScope; agentUploadKind?: "image" | "video" } | null>(null);
     useLayoutEffect(() => {
         const scope: CanvasMediaUploadScope = { controller: new AbortController(), messageKeys: new Set(), replacingNodeIds: new Set() };
@@ -226,6 +249,12 @@ function CanvasWorkspacePage() {
             scope.replacingNodeIds.forEach((nodeId) => useCanvasUiStore.getState().finishNodeUpload(nodeId));
             scope.messageKeys.clear();
             scope.replacingNodeIds.clear();
+            if (batchDownloadScopeRef.current) {
+                const { controller, messageKey } = batchDownloadScopeRef.current;
+                controller.abort();
+                queueMicrotask(() => message.destroy(messageKey));
+                batchDownloadScopeRef.current = null;
+            }
             uploadTargetRef.current = null;
             mediaUploadScopeRef.current = null;
         };
@@ -351,6 +380,7 @@ function CanvasWorkspacePage() {
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const creditBalance = useUserStore((state) => state.user?.creditBalance);
     const setCreditBalance = useUserStore((state) => state.setCreditBalance);
+    const { data: myImagePass } = useMyImagePass();
     const showMissingAiConfig = useCallback(
         (_mode: CanvasNodeGenerationMode) => {
             message.warning(translate("settings.contactAdministratorForModel"));
@@ -580,6 +610,28 @@ function CanvasWorkspacePage() {
     const [openingBatchIds, setOpeningBatchIds] = useState<Set<string>>(new Set());
     const batchTransitionIdsRef = useRef<Set<string>>(new Set());
     const [isNodeDragging, setIsNodeDragging] = useState(false);
+    const [isBoxSelecting, setIsBoxSelecting] = useState(false);
+    const [isConnectingEdge, setIsConnectingEdge] = useState(false);
+    const [batchExecuting, setBatchExecuting] = useState(false);
+    const [batchDownloading, setBatchDownloading] = useState(false);
+    const [batchPendingNodeIds, setBatchPendingNodeIds] = useState<Set<string>>(() => new Set());
+    const batchExecutingRef = useRef(false);
+    const batchDownloadingRef = useRef(false);
+    const batchPendingNodeIdsRef = useRef<Set<string>>(new Set());
+    const uploadingNodeIds = useCanvasUiStore((state) => state.uploadingNodeIds);
+
+    useEffect(() => {
+        setIsNodeDragging(false);
+        setIsBoxSelecting(false);
+        setIsConnectingEdge(false);
+        nodeDraggingRef.current = false;
+        batchExecutingRef.current = false;
+        batchDownloadingRef.current = false;
+        batchPendingNodeIdsRef.current = new Set();
+        setBatchExecuting(false);
+        setBatchDownloading(false);
+        setBatchPendingNodeIds(new Set());
+    }, [projectId]);
     const [storyboardWorkspaceNodeId, setStoryboardWorkspaceNodeId] = useState<string | null>(null);
     const [directorDeskWorkspaceNodeId, setDirectorDeskWorkspaceNodeId] = useState<string | null>(null);
     const [openedAssetCardNodeId, setOpenedAssetCardNodeId] = useState<string | null>(null);
@@ -2914,6 +2966,7 @@ function CanvasWorkspacePage() {
         backgroundDragRef.current = null;
         flowHandleRef.current?.setLinkedMovingNodes(null);
         nodeDraggingRef.current = true;
+        setIsNodeDragging(true);
         useCanvasUiStore.getState().setToolbarNodeId(null);
     }, []);
 
@@ -2959,6 +3012,7 @@ function CanvasWorkspacePage() {
 
     const handleBackgroundNodeDragStop = useCallback((_event: MouseEvent | TouchEvent, node: { id: string; position: { x: number; y: number } }) => {
         nodeDraggingRef.current = false;
+        setIsNodeDragging(false);
         if (backgroundDragFrameRef.current !== null) {
             cancelAnimationFrame(backgroundDragFrameRef.current);
             backgroundDragFrameRef.current = null;
@@ -2990,11 +3044,13 @@ function CanvasWorkspacePage() {
 
     const handleSelectionDragStart = useCallback(() => {
         nodeDraggingRef.current = true;
+        setIsNodeDragging(true);
         useCanvasUiStore.getState().setToolbarNodeId(null);
     }, []);
 
     const handleSelectionDragStop = useCallback(() => {
         nodeDraggingRef.current = false;
+        setIsNodeDragging(false);
     }, []);
 
     const handleBackgroundTitleChange = useCallback((node: CanvasBackgroundNode, title: string) => {
@@ -5665,7 +5721,23 @@ function CanvasWorkspacePage() {
     }, []);
 
     const handleGenerateNode = useCallback(
-        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, recovery = false, externalSignal?: AbortSignal, styleContext?: { ids?: number[]; snapshots?: GenerationStyleSnapshot[] }, generationOptions?: { imageCount?: number; requestPrompt?: string; editSource?: Pick<UploadedImage, "url" | "storageKey" | "mimeType" | "objectStorage"> & { name?: string } }): Promise<CanvasAgentToolResult> => {
+        async (
+            nodeId: string,
+            mode: CanvasNodeGenerationMode,
+            prompt: string,
+            recovery = false,
+            externalSignal?: AbortSignal,
+            styleContext?: { ids?: number[]; snapshots?: GenerationStyleSnapshot[] },
+            generationOptions?: {
+                imageCount?: number;
+                requestPrompt?: string;
+                editSource?: Pick<UploadedImage, "url" | "storageKey" | "mimeType" | "objectStorage"> & { name?: string };
+                preserveSelectionAndViewport?: boolean;
+                skipReferenceUploadPrompt?: boolean;
+                preparedReferences?: PreparedBatchReferences;
+                silentValidationToast?: boolean;
+            },
+        ): Promise<CanvasAgentToolResult> => {
             if (recovery) {
                 const retryNode = nodesRef.current.find((node) => node.id === nodeId);
                 if (!retryNode) return failedCanvasGenerationResult(nodeId, canvasError("invalid_parameter", translate("canvas.generationNodeNotFound", { value0: nodeId }), "nodeId"));
@@ -5683,7 +5755,7 @@ function CanvasWorkspacePage() {
             }
             let generationConfig = buildGenerationConfig(canvasEffectiveConfig, sourceNode, mode);
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
-                showMissingAiConfig(mode);
+                if (!generationOptions?.silentValidationToast) showMissingAiConfig(mode);
                 return failedCanvasGenerationResult(nodeId, canvasError("configuration", translate("canvas.incompleteModelConfiguration")));
             }
 
@@ -5705,14 +5777,14 @@ function CanvasWorkspacePage() {
             }
             if (externalSignal?.aborted) return canceledCanvasGenerationResult();
             if (mode !== "video" && generationContext.referenceAudios.length) {
-                message.error(translate("canvas.audioInputRequiresAVideoNode"));
+                if (!generationOptions?.silentValidationToast) message.error(translate("canvas.audioInputRequiresAVideoNode"));
                 return failedCanvasGenerationResult(nodeId, canvasError("configuration", translate("canvas.audioInputRequiresAVideoNode")));
             }
             // 合并视频节点上手动上传/上次生成持久化的参考素材（与连线引用按地址去重）
             if (mode === "video" && sourceNode && isVideoNode(sourceNode)) {
                 const savedReferences = await resolveVideoGenerationReferences(sourceNode.generation);
                 if (savedReferences?.incomplete) {
-                    message.error(translate("canvas.failedToRestoreReferenceUploadAgain"));
+                    if (!generationOptions?.silentValidationToast) message.error(translate("canvas.failedToRestoreReferenceUploadAgain"));
                     return failedCanvasGenerationResult(nodeId, canvasError("configuration", translate("canvas.failedToRestoreReferenceUploadAgain")));
                 }
                 if (savedReferences) {
@@ -5736,7 +5808,7 @@ function CanvasWorkspacePage() {
                 if (isSingleVideoMode(generationConfig.videoGenerationMode) && generationContext.referenceVideos.length === 1) {
                     const detectedSeconds = await probeVideoDurationSeconds(generationContext.referenceVideos[0]);
                     if (detectedSeconds === null && generationConfig.videoGenerationMode === "deep-motion-capture") {
-                        message.error(translate("generation.motionCaptureDuration"));
+                        if (!generationOptions?.silentValidationToast) message.error(translate("generation.motionCaptureDuration"));
                         return failedCanvasGenerationResult(nodeId, canvasError("configuration", translate("generation.motionCaptureDuration")));
                     }
                     if (detectedSeconds !== null) {
@@ -5755,7 +5827,7 @@ function CanvasWorkspacePage() {
                     taskCount: normalizeVideoGenerationCount(generationConfig.count),
                 });
                 if (!videoQuote.available) {
-                    message.error(videoQuote.reason);
+                    if (!generationOptions?.silentValidationToast) message.error(videoQuote.reason);
                     return failedCanvasGenerationResult(nodeId, canvasError("configuration", videoQuote.reason));
                 }
             }
@@ -5771,10 +5843,10 @@ function CanvasWorkspacePage() {
                         referenceCount: mjReferenceCount,
                     });
                     if (mjValidation.errors.length) {
-                        message.error(mjValidation.errors[0]);
+                        if (!generationOptions?.silentValidationToast) message.error(mjValidation.errors[0]);
                         return failedCanvasGenerationResult(nodeId, canvasError("invalid_parameter", mjValidation.errors[0], "midjourney"));
                     }
-                    if (mjValidation.warnings.length) {
+                    if (mjValidation.warnings.length && !generationOptions?.silentValidationToast) {
                         message.warning(mjValidation.warnings[0]);
                     }
                 }
@@ -5929,11 +6001,15 @@ function CanvasWorkspacePage() {
                         ...(reuseImageNode ? [] : [rootNode]),
                         ...childNodes,
                     ]);
-                    requestFocusNodes(reuseImageNode ? [nodeId] : [rootId, ...childIds]);
+                    if (!generationOptions?.preserveSelectionAndViewport) {
+                        requestFocusNodes(reuseImageNode ? [nodeId] : [rootId, ...childIds]);
+                    }
                     updateConnections((prev) => [...prev, ...batchConnections]);
-                    setSelectedNodeIds(new Set([nodeId]));
-                    setSelectedConnectionId(null);
-                    setDialogNodeId(nodeId);
+                    if (!generationOptions?.preserveSelectionAndViewport) {
+                        setSelectedNodeIds(new Set([nodeId]));
+                        setSelectedConnectionId(null);
+                        setDialogNodeId(nodeId);
+                    }
 
                     const controller = runController;
                     targetIds.forEach((targetId) => startGenerationRequest(targetId, nodeId, nodeId, controller));
@@ -6127,15 +6203,31 @@ function CanvasWorkspacePage() {
 
                 if (mode === "video") {
                     const count = normalizeVideoGenerationCount(generationConfig.count);
-                    const referenceImages = await ensureVideoReferenceImagesObjectStorage(generationContext.referenceImages);
-                    if (!referenceImages) {
-                        if (markSourceStatus) updateNodes((prev) => prev.map((node) => (node.id === nodeId ? updateCanvasNodeExecution(node, { phase: "idle", errorMessage: "" }) : node)));
-                        return canceledCanvasGenerationResult();
-                    }
-                    const referenceAudios = await ensureVideoReferenceAudiosObjectStorage(generationContext.referenceAudios);
-                    if (!referenceAudios) {
-                        if (markSourceStatus) updateNodes((prev) => prev.map((node) => (node.id === nodeId ? updateCanvasNodeExecution(node, { phase: "idle", errorMessage: "" }) : node)));
-                        return canceledCanvasGenerationResult();
+                    let referenceImages: ReferenceImage[] | null;
+                    let referenceAudios: ReferenceAudio[] | null;
+                    if (generationOptions?.preparedReferences) {
+                        referenceImages = generationOptions.preparedReferences.referenceImages;
+                        referenceAudios = generationOptions.preparedReferences.referenceAudios;
+                    } else if (generationOptions?.skipReferenceUploadPrompt) {
+                        const hasMissingImages = findMissingReferenceObjectStorageImages(generationContext.referenceImages).length > 0;
+                        const hasMissingAudios = findMissingReferenceObjectStorageAudios(generationContext.referenceAudios).length > 0;
+                        if (hasMissingImages || hasMissingAudios) {
+                            if (markSourceStatus) updateNodes((prev) => prev.map((node) => (node.id === nodeId ? updateCanvasNodeExecution(node, { phase: "idle", errorMessage: "" }) : node)));
+                            return failedCanvasGenerationResult(nodeId, canvasError("configuration", translate("canvas.batchExecuteSkippedReferenceNotReady")));
+                        }
+                        referenceImages = generationContext.referenceImages;
+                        referenceAudios = generationContext.referenceAudios;
+                    } else {
+                        referenceImages = await ensureVideoReferenceImagesObjectStorage(generationContext.referenceImages);
+                        if (!referenceImages) {
+                            if (markSourceStatus) updateNodes((prev) => prev.map((node) => (node.id === nodeId ? updateCanvasNodeExecution(node, { phase: "idle", errorMessage: "" }) : node)));
+                            return canceledCanvasGenerationResult();
+                        }
+                        referenceAudios = await ensureVideoReferenceAudiosObjectStorage(generationContext.referenceAudios);
+                        if (!referenceAudios) {
+                            if (markSourceStatus) updateNodes((prev) => prev.map((node) => (node.id === nodeId ? updateCanvasNodeExecution(node, { phase: "idle", errorMessage: "" }) : node)));
+                            return canceledCanvasGenerationResult();
+                        }
                     }
                     if (runController.signal.aborted) return canceledCanvasGenerationResult();
                     const videoGenerationContext = { ...generationContext, referenceImages, referenceAudios };
@@ -6189,7 +6281,7 @@ function CanvasWorkspacePage() {
                     });
                     pendingChildIds = isEmptyVideoNode ? videoIds.slice(1) : videoIds;
                     updateNodes((prev) => [...prev.map((node) => (node.id === nodeId ? (isEmptyVideoNode ? videoNodes[0] : updateCanvasNodeExecution(node, { phase: "succeeded" })) : node)), ...videoNodes.slice(isEmptyVideoNode ? 1 : 0)]);
-                    requestFocusNodes(videoIds);
+                    if (!generationOptions?.preserveSelectionAndViewport) requestFocusNodes(videoIds);
                     const connectionTargets = isEmptyVideoNode ? videoIds.slice(1) : videoIds;
                     if (connectionTargets.length) updateConnections((prev) => [...prev, ...connectionTargets.map((videoId) => createRightToLeftConnection(nodeId, videoId))]);
                     videoIds.filter((videoId) => videoId !== nodeId).forEach((videoId) => startGenerationRequest(videoId, nodeId, nodeId, runController));
@@ -6289,7 +6381,7 @@ function CanvasWorkspacePage() {
                         ),
                     );
                     updateNodes((prev) => [...prev, ...childNodes]);
-                    requestFocusNodes(childIds);
+                    if (!generationOptions?.preserveSelectionAndViewport) requestFocusNodes(childIds);
                     updateConnections((prev) => [...prev, ...childIds.map((childId) => createRightToLeftConnection(nodeId, childId))]);
                 }
 
@@ -7083,11 +7175,29 @@ function CanvasWorkspacePage() {
         if (selectedSourceNodes.length < 2) return null;
         return readCanvasNodesBounds(selectedSourceNodes);
     }, [selectedSourceNodes]);
+    const isNodeBusyForSelection = useCallback(
+        (nodeId: string) => isGenerationRunning(nodeId) || batchPendingNodeIds.has(nodeId),
+        [batchPendingNodeIds, isGenerationRunning],
+    );
+    const selectionSummary = useMemo(
+        () =>
+            analyzeCanvasSelection({
+                selectedNodeIds,
+                allNodes: nodes,
+                hiddenBatchNodeIds,
+                uploadingNodeIds,
+                isNodeBusy: isNodeBusyForSelection,
+            }),
+        [hiddenBatchNodeIds, isNodeBusyForSelection, nodes, selectedNodeIds, uploadingNodeIds],
+    );
 
-    // 多选图片/视频/音频进入批量连线状态时收起节点提示面板，避免面板挡住选区左右两侧的圆点。
+    // 多选至少 2 个可见节点时收起单节点提示面板和悬停工具栏，避免与多选浮动工具栏冲突。
     useEffect(() => {
-        if (selectedSourceNodes.length >= 2) setDialogNodeId(null);
-    }, [selectedSourceNodes.length]);
+        if (selectionSummary.visibleSelectedNodes.length >= 2) {
+            setDialogNodeId(null);
+            useCanvasUiStore.getState().setToolbarNodeId(null);
+        }
+    }, [selectionSummary.visibleSelectedNodes.length]);
 
     const findVideoNodeAtClientPoint = useCallback((clientX: number, clientY: number) => {
         const world = screenToCanvas(clientX, clientY);
@@ -7276,28 +7386,53 @@ function CanvasWorkspacePage() {
     const onEdgesChange = useMemo(() => createEdgesChangeHandler(setConnections), [translate.locale]);
     const onConnect = useMemo(() => createConnectHandler(setConnections, connectionsRef, nodesRef, (errorMessage) => message.warning(errorMessage)), [message, translate.locale]);
 
-    const handleGenerateAudio = useCallback((node: CanvasAudioNode, prompt: string) => {
-        const text = prompt.trim();
-        if (!text) {
-            message.warning(translate("canvas.speechPromptPlaceholder"));
-            return;
-        }
-        const model = node.content.model || effectiveConfig.audioModel;
-        if (!model || !isAiConfigReady(effectiveConfig, model)) {
-            message.warning(translate("canvas.selectAudioModel"));
-            return;
-        }
-        if (isGenerationRunning(node.id)) return;
-        const speed = clampSpeechSpeed(node.content.speed);
-        const pitch = clampSpeechPitch(node.content.pitch);
-        const volume = clampSpeechVolume(node.content.volume);
-        const language = clampSpeechLanguage(node.content.language);
-        const speechContext = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, text, { assets: useAssetStore.getState().assets });
-        void (async () => {
-            const referenceImages = await ensureVideoReferenceImagesObjectStorage(speechContext.referenceImages);
-            if (!referenceImages) return;
-            const referenceAudios = await ensureVideoReferenceAudiosObjectStorage(speechContext.referenceAudios);
-            if (!referenceAudios) return;
+    const handleGenerateAudio = useCallback(
+        async (
+            node: CanvasAudioNode,
+            prompt: string,
+            options?: {
+                skipReferenceUploadPrompt?: boolean;
+                preparedReferences?: PreparedBatchReferences;
+                silentValidationToast?: boolean;
+            },
+        ): Promise<CanvasAgentToolResult> => {
+            const text = prompt.trim();
+            if (!text) {
+                if (!options?.silentValidationToast) message.warning(translate("canvas.speechPromptPlaceholder"));
+                return failedCanvasGenerationResult(node.id, canvasError("invalid_parameter", translate("canvas.speechPromptPlaceholder"), "prompt"));
+            }
+            const model = node.content.model || effectiveConfig.audioModel;
+            if (!model || !isAiConfigReady(effectiveConfig, model)) {
+                if (!options?.silentValidationToast) message.warning(translate("canvas.selectAudioModel"));
+                return failedCanvasGenerationResult(node.id, canvasError("configuration", translate("canvas.selectAudioModel")));
+            }
+            if (isGenerationRunning(node.id)) {
+                return failedCanvasGenerationResult(node.id, canvasError("configuration", translate("canvas.nodeIsGeneratingWaitForCompletion")));
+            }
+            const speed = clampSpeechSpeed(node.content.speed);
+            const pitch = clampSpeechPitch(node.content.pitch);
+            const volume = clampSpeechVolume(node.content.volume);
+            const language = clampSpeechLanguage(node.content.language);
+            const speechContext = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, text, { assets: useAssetStore.getState().assets });
+            let referenceImages: ReferenceImage[] | null;
+            let referenceAudios: ReferenceAudio[] | null;
+            if (options?.preparedReferences) {
+                referenceImages = options.preparedReferences.referenceImages;
+                referenceAudios = options.preparedReferences.referenceAudios;
+            } else if (options?.skipReferenceUploadPrompt) {
+                const hasMissingImages = findMissingReferenceObjectStorageImages(speechContext.referenceImages).length > 0;
+                const hasMissingAudios = findMissingReferenceObjectStorageAudios(speechContext.referenceAudios).length > 0;
+                if (hasMissingImages || hasMissingAudios) {
+                    return failedCanvasGenerationResult(node.id, canvasError("configuration", translate("canvas.batchExecuteSkippedReferenceNotReady")));
+                }
+                referenceImages = speechContext.referenceImages;
+                referenceAudios = speechContext.referenceAudios;
+            } else {
+                referenceImages = await ensureVideoReferenceImagesObjectStorage(speechContext.referenceImages);
+                if (!referenceImages) return canceledCanvasGenerationResult();
+                referenceAudios = await ensureVideoReferenceAudiosObjectStorage(speechContext.referenceAudios);
+                if (!referenceAudios) return canceledCanvasGenerationResult();
+            }
             const controller = startGenerationRequest(node.id, node.id, node.id);
             setRunningNodeId(node.id);
             setNodes((prev) => prev.map((item) => (item.id === node.id ? applyCanvasNodeAttributes(item, { status: NODE_STATUS_LOADING, errorDetails: "", prompt: text, model, speed, pitch, volume, language }) : item)));
@@ -7327,7 +7462,7 @@ function CanvasWorkspacePage() {
                 });
                 if (controller.signal.aborted) {
                     void cancelAiTask(task.id).catch(() => {});
-                    return;
+                    return canceledCanvasGenerationResult();
                 }
                 setNodes((prev) => prev.map((item) => (item.id === node.id ? updateCanvasNodeExecution(item, { taskId: task.id }) : item)));
                 const completed = await waitAiTask(task.id, { signal: controller.signal });
@@ -7342,18 +7477,502 @@ function CanvasWorkspacePage() {
                     delete content.trimEndMilliseconds;
                     return { ...current, title: current.title || text.slice(0, 32), execution: { phase: "succeeded", progress: 100, taskId: task.id }, content };
                 }));
+                return canvasGenerationResult([node.id], [], { mode: "audio", model, prompt: text });
             } catch (error) {
-                if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
-                if (isInsufficientCreditsError(error)) return;
+                if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return canceledCanvasGenerationResult();
                 const details = readAiTaskError(error);
+                if (isInsufficientCreditsError(error)) return failedCanvasGenerationResult(node.id, details);
                 setNodes((prev) => prev.map((item) => (item.id === node.id ? applyCanvasNodeAttributes(item, { status: "error", errorDetails: details.message }) : item)));
                 message.error(details.message);
+                return failedCanvasGenerationResult(node.id, details);
             } finally {
                 finishGenerationRequest(node.id, controller);
                 setRunningNodeId((current) => (current === node.id ? null : current));
             }
-        })();
-    }, [effectiveConfig, ensureVideoReferenceAudiosObjectStorage, ensureVideoReferenceImagesObjectStorage, finishGenerationRequest, isAiConfigReady, isGenerationRunning, message, startGenerationRequest, translate]);
+        },
+        [effectiveConfig, ensureVideoReferenceAudiosObjectStorage, ensureVideoReferenceImagesObjectStorage, finishGenerationRequest, isAiConfigReady, isGenerationRunning, message, startGenerationRequest, translate],
+    );
+
+    const handleBatchExecuteSelection = useCallback(
+        async (targetNodeIds?: string[]) => {
+            if (batchExecutingRef.current) return;
+            const summary = analyzeCanvasSelection({
+                selectedNodeIds: targetNodeIds ?? selectedNodeIdsRef.current,
+                allNodes: nodesRef.current,
+                hiddenBatchNodeIds,
+                uploadingNodeIds: useCanvasUiStore.getState().uploadingNodeIds,
+                isNodeBusy: (nodeId) => isGenerationRunning(nodeId) || batchPendingNodeIdsRef.current.has(nodeId),
+            });
+            if (!summary.executableNodes.length) {
+                message.info(translate("canvas.noPendingNodesToExecute"));
+                return;
+            }
+
+            batchExecutingRef.current = true;
+            setBatchExecuting(true);
+            try {
+                type BatchPlan = {
+                    node: CanvasBatchExecutableNode;
+                    mode: "image" | "video" | "audio";
+                    prompt: string;
+                    styleIds?: number[];
+                    styleSnapshots?: GenerationStyleSnapshot[];
+                    referenceImages: ReferenceImage[];
+                    referenceAudios: ReferenceAudio[];
+                    preparedReferences?: PreparedBatchReferences;
+                };
+                const plans: BatchPlan[] = [];
+                const skipped: Array<{ title: string; reason: string }> = [];
+                const charges: Array<{ model?: string | null; credits?: string | number | null }> = [];
+                const liveAssets = useAssetStore.getState().assets;
+                const isTeam = Boolean(useTeamStore.getState().team);
+                let remainingPassQuota = myImagePass?.hasActivePass && !isTeam ? myImagePass.remainingToday : 0;
+
+                for (const node of summary.executableNodes) {
+                    const nodeLabel = node.title || node.id;
+                    if (isAudioNode(node)) {
+                        const prompt = (node.content.prompt || "").trim();
+                        if (!prompt) {
+                            skipped.push({ title: nodeLabel, reason: translate("canvas.batchExecuteSkippedMissingPrompt") });
+                            continue;
+                        }
+                        const model = node.content.model || effectiveConfig.audioModel;
+                        if (!model || !isAiConfigReady(effectiveConfig, model)) {
+                            skipped.push({ title: nodeLabel, reason: translate("canvas.batchExecuteSkippedMissingModel") });
+                            continue;
+                        }
+                        const ctx = buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, prompt, { assets: liveAssets });
+                        const credits = requestCreditCost({ modelCosts: effectiveConfig.modelCosts, model, taskType: "audio", count: 1 });
+                        charges.push({ model, credits });
+                        plans.push({
+                            node,
+                            mode: "audio",
+                            prompt,
+                            referenceImages: ctx.referenceImages,
+                            referenceAudios: ctx.referenceAudios,
+                        });
+                        continue;
+                    }
+
+                    const mode: "image" | "video" = isImageNode(node) ? "image" : "video";
+                    let generationConfig = buildGenerationConfig(canvasEffectiveConfig, node, mode);
+                    if (!isAiConfigReady(generationConfig, generationConfig.model)) {
+                        skipped.push({ title: nodeLabel, reason: translate("canvas.batchExecuteSkippedMissingModel") });
+                        continue;
+                    }
+                    const rawPrompt = readCanvasNodePrompt(node);
+                    let generationContext: Awaited<ReturnType<typeof hydrateNodeGenerationContext>>;
+                    try {
+                        generationContext = await hydrateNodeGenerationContext(
+                            buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, rawPrompt, {
+                                assets: liveAssets,
+                                supportsAudioInput: videoNodeSupportsAudio(node),
+                            }),
+                            mode,
+                        );
+                    } catch {
+                        skipped.push({ title: nodeLabel, reason: translate("canvas.batchExecuteSkippedReferenceNotReady") });
+                        continue;
+                    }
+
+                    if (mode === "image") {
+                        if (generationContext.referenceAudios.length > 0) {
+                            skipped.push({ title: nodeLabel, reason: translate("canvas.audioInputRequiresAVideoNode") });
+                            continue;
+                        }
+                        const effectivePrompt = generationContext.prompt.trim();
+                        if (!effectivePrompt) {
+                            skipped.push({ title: nodeLabel, reason: translate("canvas.batchExecuteSkippedMissingPrompt") });
+                            continue;
+                        }
+                        const mjVersion = resolveEvolinkMidjourneyVersion(generationConfig, generationConfig.imageModel || generationConfig.model);
+                        if (mjVersion) {
+                            const mjValidation = validateMidjourneyParams(mjVersion, generationConfig.midjourney, {
+                                prompt: effectivePrompt,
+                                referenceCount: generationContext.referenceImages.length,
+                            });
+                            if (mjValidation.errors.length > 0) {
+                                skipped.push({ title: nodeLabel, reason: mjValidation.errors[0] });
+                                continue;
+                            }
+                        }
+                        const count = mjVersion ? 1 : normalizeImageGenerationCount(generationConfig.count);
+                        const simulatedPass = myImagePass
+                            ? { ...myImagePass, remainingToday: remainingPassQuota }
+                            : null;
+                        const coveredByPass = isImagePassCoveringRequest(simulatedPass, {
+                            model: generationConfig.model,
+                            resolution: generationConfig.imageResolution,
+                            count,
+                            isTeam,
+                        });
+                        if (coveredByPass) {
+                            remainingPassQuota = Math.max(0, remainingPassQuota - count);
+                        } else {
+                            const credits = requestCreditCost({
+                                modelCosts: canvasEffectiveConfig.modelCosts,
+                                model: generationConfig.model,
+                                taskType: "image",
+                                count,
+                                resolution: generationConfig.imageResolution,
+                                referenceImageCount: generationContext.referenceImages.length,
+                                promptLength: effectivePrompt.length,
+                            });
+                            charges.push({ model: generationConfig.model, credits });
+                        }
+                        plans.push({
+                            node,
+                            mode: "image",
+                            prompt: rawPrompt,
+                            styleIds: node.generation.generationStyleIds,
+                            styleSnapshots: node.generation.generationStyleSnapshots,
+                            referenceImages: generationContext.referenceImages,
+                            referenceAudios: [],
+                        });
+                        continue;
+                    }
+
+                    // video 节点预检
+                    if (!isVideoNode(node)) continue;
+                    const savedReferences = await resolveVideoGenerationReferences(node.generation);
+                    if (savedReferences?.incomplete) {
+                        skipped.push({ title: nodeLabel, reason: translate("canvas.batchExecuteSkippedReferenceNotReady") });
+                        continue;
+                    }
+                    if (savedReferences) {
+                        generationContext = {
+                            ...generationContext,
+                            referenceImages: mergeUniqueReferences(generationContext.referenceImages, savedReferences.referenceImages),
+                            referenceVideos: mergeUniqueReferences(generationContext.referenceVideos, savedReferences.referenceVideos),
+                            referenceAudios: generationContext.referenceAudios.length ? generationContext.referenceAudios : savedReferences.referenceAudios,
+                        };
+                    }
+                    const referenceMode = resolveVideoGenerationMode(generationConfig.videoGenerationMode || "text-to-video", {
+                        image: generationContext.referenceImages.length,
+                        video: generationContext.referenceVideos.length,
+                        audio: generationContext.referenceAudios.length,
+                    });
+                    if (referenceMode !== generationConfig.videoGenerationMode) {
+                        generationConfig = { ...generationConfig, videoGenerationMode: referenceMode };
+                    }
+                    if (isSingleVideoMode(generationConfig.videoGenerationMode) && generationContext.referenceVideos.length === 1) {
+                        const detectedSeconds = await probeVideoDurationSeconds(generationContext.referenceVideos[0]);
+                        if (detectedSeconds === null && generationConfig.videoGenerationMode === "deep-motion-capture") {
+                            skipped.push({ title: nodeLabel, reason: translate("generation.motionCaptureDuration") });
+                            continue;
+                        }
+                        if (detectedSeconds !== null) {
+                            generationConfig = { ...generationConfig, videoSeconds: String(detectedSeconds) };
+                        }
+                    }
+                    if (!isBatchVideoPromptSatisfied(generationContext.prompt, generationConfig.videoGenerationMode)) {
+                        skipped.push({ title: nodeLabel, reason: translate("canvas.batchExecuteSkippedMissingPrompt") });
+                        continue;
+                    }
+                    const videoQuote = quoteVideoGeneration({
+                        config: generationConfig,
+                        model: generationConfig.model,
+                        mode: generationConfig.videoGenerationMode,
+                        resolution: generationConfig.vquality,
+                        seconds: generationConfig.videoSeconds,
+                        imageReferenceCount: generationContext.referenceImages.length,
+                        videoReferenceCount: generationContext.referenceVideos.length,
+                        audioReferenceCount: generationContext.referenceAudios.length,
+                        taskCount: normalizeVideoGenerationCount(generationConfig.count),
+                    });
+                    if (!videoQuote.available) {
+                        skipped.push({ title: nodeLabel, reason: videoQuote.reason });
+                        continue;
+                    }
+                    charges.push({ model: generationConfig.model, credits: videoQuote.credits });
+                    plans.push({
+                        node,
+                        mode: "video",
+                        prompt: rawPrompt,
+                        styleIds: node.generation.generationStyleIds,
+                        styleSnapshots: node.generation.generationStyleSnapshots,
+                        referenceImages: generationContext.referenceImages,
+                        referenceAudios: generationContext.referenceAudios,
+                    });
+                }
+
+                const formatSkippedSummary = () => {
+                    const preview = skipped.slice(0, 3).map((item) => `${item.title}（${item.reason}）`).join("、");
+                    if (skipped.length <= 3) return preview;
+                    return `${preview} ${translate("canvas.batchExecuteSkippedSummaryMore", { value0: skipped.length - 3 })}`;
+                };
+
+                if (!plans.length) {
+                    message.warning(translate("canvas.batchExecuteAllSkipped", { value0: skipped.length, value1: formatSkippedSummary() }));
+                    return;
+                }
+
+                // 阶段 3：整组积分预检（个人空间已覆盖的畅享卡图片节点不计入 charges）
+                if (charges.length > 0) {
+                    const requirement = modelCreditRequirement(charges);
+                    if (
+                        requirement.requiredCredits !== undefined &&
+                        creditAmount(requirement.requiredCredits).gt(0) &&
+                        hasInsufficientCredits(requirement.requiredCredits, requirement.availableCredits)
+                    ) {
+                        showInsufficientCredits(
+                            translate("canvas.insufficientCreditsAssetsNeedAvailable", {
+                                value0: plans.length,
+                                value1: requirement.requiredCredits,
+                                value2: requirement.availableCredits ?? 0,
+                            }),
+                        );
+                        return;
+                    }
+                }
+
+                // 阶段 4：跨 video/audio 计划去重并最多弹窗 1 次统一上传缺失参考素材
+                const uploadPlans = plans.filter((plan) => plan.mode === "video" || plan.mode === "audio");
+                const { missingImages, missingAudios } = collectBatchMissingReferences(uploadPlans);
+                if (missingImages.length > 0 || missingAudios.length > 0) {
+                    const confirmed = await new Promise<boolean>((resolve) => {
+                        const title =
+                            missingImages.length > 0 && missingAudios.length > 0
+                                ? translate("canvas.uploadReferenceToCloudStorage")
+                                : missingImages.length > 0
+                                  ? translate("canvas.uploadReferenceToCloudStorage")
+                                  : translate("canvas.uploadReferenceAudioToCloudStorage");
+                        const content =
+                            missingImages.length > 0 && missingAudios.length > 0
+                                ? translate("canvas.referenceMediaHaveNotBeenUploadedToCloudStorage", { value0: missingImages.length, value1: missingAudios.length })
+                                : missingImages.length > 0
+                                  ? translate("canvas.referenceImagesHaveNotBeenUploadedToCloudStorage", { value0: missingImages.length })
+                                  : translate("canvas.referenceAudioClipsHaveNotBeenUploadedToCloud", { value0: missingAudios.length });
+                        modal.confirm({
+                            title,
+                            content,
+                            okText: translate("canvas.uploadAndGenerate"),
+                            cancelText: translate("canvas.cancel"),
+                            onOk: () => resolve(true),
+                            onCancel: () => resolve(false),
+                        });
+                    });
+                    if (!confirmed) return;
+
+                    const uploadMessageKey = "canvas-batch-reference-upload";
+                    message.open({
+                        key: uploadMessageKey,
+                        type: "loading",
+                        content:
+                            missingImages.length > 0
+                                ? translate("canvas.uploadingReferenceImagesToCloudStoragePleaseWait", { value0: missingImages.length })
+                                : translate("canvas.uploadingReferenceAudioClipsToCloudStoragePleaseWait", { value0: missingAudios.length }),
+                        duration: 0,
+                    });
+                    try {
+                        const [uploadedImages, uploadedAudios] = await Promise.all([
+                            missingImages.length > 0 ? uploadMissingReferenceImagesToObjectStorage(missingImages) : Promise.resolve([] as ReferenceImage[]),
+                            missingAudios.length > 0 ? uploadMissingReferenceAudiosToObjectStorage(missingAudios) : Promise.resolve([] as ReferenceAudio[]),
+                        ]);
+                        const uploadedImageByKey = new Map<string, ReferenceImage>();
+                        const imageObjectStorageByNodeId = new Map<string, ReferenceImage["objectStorage"]>();
+                        missingImages.forEach((orig, index) => {
+                            const next = uploadedImages[index];
+                            if (!next) return;
+                            uploadedImageByKey.set(readBatchReferenceImageKey(orig), next);
+                            if (next.objectStorage?.url) imageObjectStorageByNodeId.set(orig.id, next.objectStorage);
+                        });
+
+                        const uploadedAudioByKey = indexUploadedAudioReferences(missingAudios, uploadedAudios);
+                        const audioObjectStorageByNodeId = new Map<string, ReferenceAudio["objectStorage"]>();
+                        missingAudios.forEach((orig, index) => {
+                            const next = uploadedAudios[index];
+                            if (!next) return;
+                            if (next.objectStorage?.url && orig.trimStartMs === undefined && orig.trimEndMs === undefined) {
+                                audioObjectStorageByNodeId.set(orig.id, next.objectStorage);
+                            }
+                        });
+
+                        if (imageObjectStorageByNodeId.size > 0 || audioObjectStorageByNodeId.size > 0) {
+                            setNodes((prev) =>
+                                prev.map((node) => {
+                                    const imgStorage = imageObjectStorageByNodeId.get(node.id);
+                                    if (imgStorage?.url) return applyCanvasNodeAttributes(node, { objectStorage: imgStorage });
+                                    const audioStorage = audioObjectStorageByNodeId.get(node.id);
+                                    if (audioStorage?.url) return applyCanvasNodeAttributes(node, { objectStorage: audioStorage });
+                                    return node;
+                                }),
+                            );
+                        }
+
+                        for (const plan of uploadPlans) {
+                            plan.preparedReferences = {
+                                referenceImages: plan.referenceImages.map((img) => uploadedImageByKey.get(readBatchReferenceImageKey(img)) || img),
+                                referenceAudios: plan.referenceAudios.map((audio) => resolveUploadedAudioReference(audio, uploadedAudioByKey)),
+                            };
+                        }
+                        message.success({ key: uploadMessageKey, content: translate("canvas.referenceImagesUploadedToCloudStorage"), duration: 2 });
+                    } catch (error) {
+                        message.error({
+                            key: uploadMessageKey,
+                            content: error instanceof Error ? error.message : translate("canvas.failedToUploadReference"),
+                            duration: 4,
+                        });
+                        return;
+                    }
+                } else {
+                    for (const plan of uploadPlans) {
+                        plan.preparedReferences = {
+                            referenceImages: plan.referenceImages,
+                            referenceAudios: plan.referenceAudios,
+                        };
+                    }
+                }
+
+                // 阶段 5：同步标记 batchPendingNodeIds，汇总反馈后并发启动所有计划，单节点 finally 移除 pending 态
+                const startedIds = plans.map((plan) => plan.node.id);
+                const nextPending = new Set(batchPendingNodeIdsRef.current);
+                startedIds.forEach((id) => nextPending.add(id));
+                batchPendingNodeIdsRef.current = nextPending;
+                setBatchPendingNodeIds(new Set(nextPending));
+
+                if (skipped.length > 0) {
+                    message.warning(translate("canvas.batchExecuteStartedWithSkipped", { value0: plans.length, value1: skipped.length, value2: formatSkippedSummary() }));
+                } else {
+                    message.success(translate("canvas.batchExecuteStarted", { value0: plans.length }));
+                }
+
+                void Promise.allSettled(
+                    plans.map(async (plan) => {
+                        try {
+                            if (plan.mode === "audio" && isAudioNode(plan.node)) {
+                                await handleGenerateAudio(plan.node, plan.prompt, {
+                                    skipReferenceUploadPrompt: true,
+                                    preparedReferences: plan.preparedReferences,
+                                    silentValidationToast: true,
+                                });
+                                return;
+                            }
+                            await handleGenerateNode(
+                                plan.node.id,
+                                plan.mode,
+                                plan.prompt,
+                                false,
+                                undefined,
+                                { ids: plan.styleIds, snapshots: plan.styleSnapshots },
+                                {
+                                    preserveSelectionAndViewport: true,
+                                    skipReferenceUploadPrompt: true,
+                                    preparedReferences: plan.preparedReferences,
+                                    silentValidationToast: true,
+                                },
+                            );
+                        } finally {
+                            const updated = new Set(batchPendingNodeIdsRef.current);
+                            updated.delete(plan.node.id);
+                            batchPendingNodeIdsRef.current = updated;
+                            setBatchPendingNodeIds(new Set(updated));
+                        }
+                    }),
+                );
+            } finally {
+                batchExecutingRef.current = false;
+                setBatchExecuting(false);
+            }
+        },
+        [canvasEffectiveConfig, effectiveConfig, handleGenerateAudio, handleGenerateNode, hiddenBatchNodeIds, isAiConfigReady, isGenerationRunning, message, modal, myImagePass, translate, videoNodeSupportsAudio],
+    );
+
+    const handleBatchDownloadSelection = useCallback(
+        async (targetNodeIds?: string[]) => {
+            if (batchDownloadingRef.current) return;
+            const summary = analyzeCanvasSelection({
+                selectedNodeIds: targetNodeIds ?? selectedNodeIdsRef.current,
+                allNodes: nodesRef.current,
+                hiddenBatchNodeIds,
+            });
+            if (!summary.downloadableNodes.length) {
+                message.info(translate("canvas.noDownloadableNodesSelected"));
+                return;
+            }
+
+            const controller = new AbortController();
+            const messageKey = BATCH_DOWNLOAD_MESSAGE_KEY;
+            batchDownloadScopeRef.current = { controller, messageKey };
+            batchDownloadingRef.current = true;
+            setBatchDownloading(true);
+            message.open({ key: messageKey, type: "loading", content: translate("canvas.batchDownloadPreparing"), duration: 0 });
+
+            try {
+                const result = await executeCanvasBatchDownload({
+                    nodes: summary.downloadableNodes,
+                    canvasTitle: currentDocumentTitle,
+                    defaultCanvasTitle: translate("canvas.untitledCanvas"),
+                    archiveSuffix: translate("canvas.batchDownloadArchiveSuffix"),
+                    defaultFileNames: {
+                        text: translate("canvas.defaultTextFileName"),
+                        script: translate("canvas.defaultScriptFileName"),
+                        image: translate("canvas.defaultImageFileName"),
+                        video: translate("canvas.defaultVideoFileName"),
+                        audio: translate("canvas.defaultAudioFileName"),
+                    },
+                    signal: controller.signal,
+                    onProgress: (progress) => {
+                        if (controller.signal.aborted) return;
+                        const content =
+                            progress.phase === "preparing"
+                                ? translate("canvas.batchDownloadPreparing")
+                                : progress.phase === "packing"
+                                  ? translate("canvas.batchDownloadPacking")
+                                  : translate("canvas.batchDownloadProgress", { value0: progress.completed, value1: progress.total });
+                        message.open({ key: messageKey, type: "loading", content, duration: 0 });
+                    },
+                });
+                if (controller.signal.aborted || result.status === "aborted") {
+                    message.destroy(messageKey);
+                    return;
+                }
+                if (result.status === "empty") {
+                    message.info({ key: messageKey, content: translate("canvas.noDownloadableNodesSelected"), duration: 3 });
+                    return;
+                }
+                if (result.status === "size_limit_exceeded") {
+                    const content =
+                        result.stage === "estimate"
+                            ? translate("canvas.batchDownloadEstimateExceeded", {
+                                  value0: formatBatchDownloadSize(result.actualBytes),
+                                  value1: formatBatchDownloadSize(result.maxBytes),
+                              })
+                            : translate("canvas.batchDownloadStreamExceeded", {
+                                  value0: formatBatchDownloadSize(result.maxBytes),
+                              });
+                    message.warning({ key: messageKey, content, duration: 5 });
+                    return;
+                }
+                if (result.succeededCount === 0) {
+                    message.error({ key: messageKey, content: translate("canvas.batchDownloadFailed"), duration: 4 });
+                    return;
+                }
+                if (result.failedItems.length > 0) {
+                    message.warning({
+                        key: messageKey,
+                        content: translate("canvas.batchDownloadPartialSuccess", { value0: result.succeededCount, value1: result.failedItems.length }),
+                        duration: 4,
+                    });
+                    return;
+                }
+                message.success({ key: messageKey, content: translate("canvas.batchDownloadSuccess", { value0: result.succeededCount }), duration: 3 });
+            } catch (error) {
+                if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) {
+                    message.destroy(messageKey);
+                    return;
+                }
+                message.error({ key: messageKey, content: error instanceof Error ? error.message : translate("canvas.batchDownloadFailed"), duration: 4 });
+            } finally {
+                if (batchDownloadScopeRef.current?.controller === controller) {
+                    batchDownloadScopeRef.current = null;
+                }
+                batchDownloadingRef.current = false;
+                setBatchDownloading(false);
+            }
+        },
+        [currentDocumentTitle, hiddenBatchNodeIds, message, translate],
+    );
 
     nodeActionsImplRef.current = {
         onInfo: (n) => setInfoNodeId(n.id),
@@ -7580,24 +8199,32 @@ function CanvasWorkspacePage() {
         setEdgeDeletePopover(null);
         setPendingConnectionCreate(null);
     }, []);
-    const handleNodeContextMenu = useCallback((event: ReactMouseEvent, nodeId: string) => {
-        setEdgeDeletePopover(null);
-        const selectedNodeIds = selectedNodeIdsRef.current;
-        const targetNode = nodesRef.current.find((node) => node.id === nodeId);
-        setContextMenu(
-            selectedNodeIds.size > 1 && selectedNodeIds.has(nodeId)
-                ? { type: "selection", x: event.clientX, y: event.clientY, nodeIds: [...selectedNodeIds] }
-                : { type: "node", x: event.clientX, y: event.clientY, nodeId, nodeKind: targetNode?.kind || "text", canUpscale: Boolean(targetNode && isVideoNode(targetNode) && targetNode.content.source) },
-        );
-    }, []);
-    const handleSelectionContextMenu = useCallback((event: ReactMouseEvent, nodeIds: string[]) => {
-        if (!nodeIds.length) return;
-        setSelectedConnectionId(null);
-        setEdgeDeletePopover(null);
-        setPendingConnectionCreate(null);
-        setDialogNodeId(null);
-        setContextMenu({ type: "selection", x: event.clientX, y: event.clientY, nodeIds });
-    }, []);
+    const handleNodeContextMenu = useCallback(
+        (event: ReactMouseEvent, nodeId: string) => {
+            setEdgeDeletePopover(null);
+            const selectedNodeIds = selectedNodeIdsRef.current;
+            const visibleSelectedNodeIds = [...selectedNodeIds].filter((id) => !hiddenBatchNodeIds.has(id));
+            const targetNode = nodesRef.current.find((node) => node.id === nodeId);
+            setContextMenu(
+                visibleSelectedNodeIds.length > 1 && visibleSelectedNodeIds.includes(nodeId)
+                    ? { type: "selection", x: event.clientX, y: event.clientY, nodeIds: visibleSelectedNodeIds }
+                    : { type: "node", x: event.clientX, y: event.clientY, nodeId, nodeKind: targetNode?.kind || "text", canUpscale: Boolean(targetNode && isVideoNode(targetNode) && targetNode.content.source) },
+            );
+        },
+        [hiddenBatchNodeIds],
+    );
+    const handleSelectionContextMenu = useCallback(
+        (event: ReactMouseEvent, nodeIds: string[]) => {
+            const visibleNodeIds = nodeIds.filter((id) => !hiddenBatchNodeIds.has(id));
+            if (!visibleNodeIds.length) return;
+            setSelectedConnectionId(null);
+            setEdgeDeletePopover(null);
+            setPendingConnectionCreate(null);
+            setDialogNodeId(null);
+            setContextMenu({ type: "selection", x: event.clientX, y: event.clientY, nodeIds: visibleNodeIds });
+        },
+        [hiddenBatchNodeIds],
+    );
     const handleEdgeClick = useCallback((event: ReactMouseEvent, edgeId: string) => {
         const rect = containerRef.current?.getBoundingClientRect();
         setSelectedNodeIds(new Set());
@@ -7635,14 +8262,15 @@ function CanvasWorkspacePage() {
             setPendingConnectionCreate(null);
             setDialogNodeId(null);
             const selectedNodeIds = selectedNodeIdsRef.current;
-            if (selectedNodeIds.size) {
-                setContextMenu({ type: "selection", x: event.clientX, y: event.clientY, nodeIds: [...selectedNodeIds], position: screenToCanvas(event.clientX, event.clientY) });
+            const visibleSelectedNodeIds = [...selectedNodeIds].filter((id) => !hiddenBatchNodeIds.has(id));
+            if (visibleSelectedNodeIds.length > 1) {
+                setContextMenu({ type: "selection", x: event.clientX, y: event.clientY, nodeIds: visibleSelectedNodeIds, position: screenToCanvas(event.clientX, event.clientY) });
                 return;
             }
             setSelectedNodeIds(new Set());
             setContextMenu({ type: "canvas", x: event.clientX, y: event.clientY, position: screenToCanvas(event.clientX, event.clientY) });
         },
-        [screenToCanvas],
+        [hiddenBatchNodeIds, screenToCanvas],
     );
     const handleCanvasRootPointerDownCapture = useCallback((event: ReactPointerEvent<HTMLElement>) => {
         const target = event.target;
@@ -7653,6 +8281,7 @@ function CanvasWorkspacePage() {
     const handleReactFlowConnectStart = useCallback(
         (_event: MouseEvent | TouchEvent, params: OnConnectStartParams) => {
             reactFlowConnectionStartRef.current = getReactFlowConnectionHandle(params);
+            setIsConnectingEdge(true);
             setPendingConnectionCreate(null);
             setContextMenu(null);
             setEdgeDeletePopover(null);
@@ -7661,6 +8290,7 @@ function CanvasWorkspacePage() {
     );
     const handleReactFlowConnectEnd = useCallback<OnConnectEnd>(
         (event, connectionState) => {
+            setIsConnectingEdge(false);
             const startedConnection = reactFlowConnectionStartRef.current;
             reactFlowConnectionStartRef.current = null;
             if (!startedConnection) return;
@@ -7822,6 +8452,8 @@ function CanvasWorkspacePage() {
                         onNodeClick={handleNodeClick}
                         onNodeDoubleClick={(_event, nodeId) => focusCanvasNodes([nodeId], true)}
                         onSelectionChange={handleSelectionChange}
+                        onSelectionStart={() => setIsBoxSelecting(true)}
+                        onSelectionEnd={() => setIsBoxSelecting(false)}
                         onNodeContextMenu={handleNodeContextMenu}
                         onSelectionContextMenu={handleSelectionContextMenu}
                         onEdgeClick={handleEdgeClick}
@@ -7842,6 +8474,31 @@ function CanvasWorkspacePage() {
                         moveGroupConnect={moveGroupConnect}
                         finishGroupConnect={finishGroupConnect}
                         cancelGroupConnect={cancelGroupConnect}
+                    />
+                ) : null}
+
+                {selectionSummary.visibleSelectedNodes.length >= 2 &&
+                !isBoxSelecting &&
+                !selectionBox &&
+                !isNodeDragging &&
+                !connectingParams &&
+                !pendingConnectionCreate &&
+                !groupConnectDrag &&
+                !isConnectingEdge &&
+                !contextMenu ? (
+                    <CanvasSelectionToolbarHost
+                        worldBounds={selectionSummary.worldBounds}
+                        containerRef={containerRef}
+                        executableCount={selectionSummary.executableNodes.length}
+                        downloadableCount={selectionSummary.downloadableNodes.length}
+                        canAddToBackground={selectionSummary.canAddToBackground}
+                        batchExecuting={batchExecuting}
+                        batchDownloading={batchDownloading}
+                        onBatchExecute={() => void handleBatchExecuteSelection()}
+                        onBatchDownload={() => void handleBatchDownloadSelection()}
+                        onAddToBackground={() => addToBackgroundBoard(selectionSummary.visibleSelectedNodeIds)}
+                        onArrange={() => arrangeCanvas(selectionSummary.visibleSelectedNodeIds)}
+                        onDelete={() => confirmDeleteNodes(new Set(selectionSummary.visibleSelectedNodeIds))}
                     />
                 ) : null}
 
@@ -7979,7 +8636,7 @@ function CanvasWorkspacePage() {
                 ) : null}
 
                 <CanvasHoverToolbarHost
-                    hidden={isNodeDragging || nodeImageSettingsOpen || selectedSourceNodes.length >= 2 || Boolean(repaintImageNode)}
+                    hidden={isNodeDragging || nodeImageSettingsOpen || selectionSummary.visibleSelectedNodes.length >= 2 || Boolean(repaintImageNode)}
                     nodeById={nodeById}
                     onCaptureFrame={captureVideoFrame}
                     onKeep={keepNodeToolbar}
@@ -8082,6 +8739,28 @@ function CanvasWorkspacePage() {
 
                 <CanvasWorkspaceOverlays
                     contextMenu={contextMenu}
+                    selectionBatch={
+                        contextMenu?.type === "selection" && contextMenu.nodeIds.length >= 2
+                            ? (() => {
+                                  const menuSummary = analyzeCanvasSelection({
+                                      selectedNodeIds: contextMenu.nodeIds,
+                                      allNodes: nodes,
+                                      hiddenBatchNodeIds,
+                                      uploadingNodeIds,
+                                      isNodeBusy: isNodeBusyForSelection,
+                                  });
+                                  return {
+                                      executableCount: menuSummary.executableNodes.length,
+                                      downloadableCount: menuSummary.downloadableNodes.length,
+                                      canAddToBackground: menuSummary.canAddToBackground,
+                                      batchExecuting,
+                                      batchDownloading,
+                                      onBatchExecute: () => void handleBatchExecuteSelection(contextMenu.nodeIds),
+                                      onBatchDownload: () => void handleBatchDownloadSelection(contextMenu.nodeIds),
+                                  };
+                              })()
+                            : undefined
+                    }
                     imageInputRef={imageInputRef}
                     scriptInputRef={scriptInputRef}
                     infoNode={infoNode}

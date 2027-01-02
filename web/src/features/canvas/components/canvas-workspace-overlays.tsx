@@ -14,7 +14,7 @@ import { isAudioNode, isImageNode, isTextNode, isVideoNode } from "../domain/can
 import type { CanvasNode, CanvasNodeKind, CanvasPoint, ContextMenuState } from "../types";
 import { TextNodeMarkdown } from "../node-types/text-node";
 import type { CanvasNavigationStoryboardAsset } from "./canvas-navigation-panel";
-import { CanvasNodeContextMenu } from "./canvas-context-menu";
+import { CanvasNodeContextMenu, type CanvasContextMenuSelectionBatch } from "./canvas-context-menu";
 import { CanvasNodeCropDialog, type CanvasImageCropRect } from "./canvas-node-crop-dialog";
 import { CanvasNodeInfoModal } from "./canvas-node-hover-toolbar";
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "./canvas-node-split-dialog";
@@ -24,6 +24,7 @@ import { useCanvasTheme } from "./canvas-theme-provider";
 
 type CanvasWorkspaceOverlaysProps = {
     contextMenu: ContextMenuState | null;
+    selectionBatch?: CanvasContextMenuSelectionBatch;
     imageInputRef: RefObject<HTMLInputElement | null>;
     scriptInputRef?: RefObject<HTMLInputElement | null>;
     infoNode: CanvasNode | null;
@@ -122,6 +123,21 @@ export const CanvasWorkspaceOverlays = memo(function CanvasWorkspaceOverlays(pro
             {props.contextMenu ? (
                 <CanvasNodeContextMenu
                     menu={props.contextMenu}
+                    selectionBatch={
+                        props.selectionBatch
+                            ? {
+                                  ...props.selectionBatch,
+                                  onBatchExecute: () => {
+                                      props.selectionBatch?.onBatchExecute();
+                                      props.onCloseContextMenu();
+                                  },
+                                  onBatchDownload: () => {
+                                      props.selectionBatch?.onBatchDownload();
+                                      props.onCloseContextMenu();
+                                  },
+                              }
+                            : undefined
+                    }
                     onClose={props.onCloseContextMenu}
                     onCreateNode={(kind) => {
                         if (props.contextMenu?.type === "canvas") props.onCreateNode(kind, props.contextMenu.position);

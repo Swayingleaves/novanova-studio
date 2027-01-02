@@ -148,7 +148,77 @@ export function saveServerVideoCover(videoStorageKey: string, file: Blob) {
     return serverFetch<boolean>("/media/saveVideoCover", { method: "POST", body: formData });
 }
 
-export async function downloadServerMedia(storageKey: string, signal?: AbortSignal) {
+/** 媒体流式下载超过允许上限时抛出的错误。 */
+export class MediaSizeLimitError extends Error {
+    readonly maxBytes: number;
+    readonly actualBytes: number;
+
+    constructor(maxBytes: number, actualBytes: number, message?: string) {
+        super(message || `下载文件大小超出上限（${actualBytes} / ${maxBytes} 字节）`);
+        this.name = "MediaSizeLimitError";
+        this.maxBytes = maxBytes;
+        this.actualBytes = actualBytes;
+    }
+}
+
+/** 按字节上限流式读取响应体，支持在响应头或分块读取阶段立即中止。 */
+export async function readResponseBlobWithLimit(response: Response, maxBytes?: number, signal?: AbortSignal): Promise<Blob> {
+    if (signal?.aborted) {
+        throw new DOMException("下载已取消", "AbortError");
+    }
+    const limit = typeof maxBytes === "number" && Number.isFinite(maxBytes) ? Math.max(0, maxBytes) : undefined;
+    if (limit !== undefined) {
+        const contentLengthHeader = response.headers.get("content-length");
+        const contentLength = contentLengthHeader ? Number(contentLengthHeader) : Number.NaN;
+        if (Number.isFinite(contentLength) && contentLength > limit) {
+            void response.body?.cancel();
+            throw new MediaSizeLimitError(limit, contentLength);
+        }
+    }
+    if (!response.body) {
+        const blob = await response.blob();
+        if (signal?.aborted) {
+            throw new DOMException("下载已取消", "AbortError");
+        }
+        if (limit !== undefined && blob.size > limit) {
+            throw new MediaSizeLimitError(limit, blob.size);
+        }
+        return blob;
+    }
+    const reader = response.body.getReader();
+    const cancelOnAbort = () => {
+        void reader.cancel().catch(() => undefined);
+    };
+    signal?.addEventListener("abort", cancelOnAbort, { once: true });
+    const chunks: BlobPart[] = [];
+    let totalBytes = 0;
+    try {
+        while (true) {
+            if (signal?.aborted) {
+                await reader.cancel().catch(() => undefined);
+                throw new DOMException("下载已取消", "AbortError");
+            }
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            totalBytes += value.byteLength;
+            if (limit !== undefined && totalBytes > limit) {
+                await reader.cancel().catch(() => undefined);
+                throw new MediaSizeLimitError(limit, totalBytes);
+            }
+            chunks.push(value.slice());
+        }
+    } finally {
+        signal?.removeEventListener("abort", cancelOnAbort);
+    }
+    if (signal?.aborted) {
+        throw new DOMException("下载已取消", "AbortError");
+    }
+    const contentType = response.headers.get("content-type") || undefined;
+    return new Blob(chunks, contentType ? { type: contentType } : undefined);
+}
+
+export async function downloadServerMedia(storageKey: string, signal?: AbortSignal, options?: { maxBytes?: number }) {
     const response = await requestServer("/media/downloadMedia", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -162,11 +232,7 @@ export async function downloadServerMedia(storageKey: string, signal?: AbortSign
         const payload = (await response.json().catch(() => null)) as ApiResponse<never> | null;
         throw new Error(payload?.msg || translate("common.downloadFailed", { value0: response.status }));
     }
-    const blob = await response.blob();
-    if (signal?.aborted) {
-        throw new DOMException("下载已取消", "AbortError");
-    }
-    return blob;
+    return readResponseBlobWithLimit(response, options?.maxBytes, signal);
 }
 
 /** 流式读取已完成的分镜导出视频。 */
