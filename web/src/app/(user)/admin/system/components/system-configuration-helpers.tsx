@@ -2,6 +2,7 @@
 
 import { creditText } from "@/shared/lib/credit-amounts";
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
+import { normalizeAudioBillingConfiguration, resolveAudioBillingUnit } from "@/features/generation/lib/audio-billing";
 import { createTextBillingConfiguration, formatTextBillingRate, normalizeTextBillingConfiguration } from "@/shared/lib/token-billing";
 import { currentLanguageTag } from "@/features/locale/translate";
 import { translateMessage as translate } from "@/features/locale/translate";
@@ -38,6 +39,7 @@ export function cloneModelConfig(config: ServerModelConfig): ServerModelConfig {
         imageSizeMappings: config.modelType === "image" ? cloneImageSizeMappings(config.imageSizeMappings) : null,
         videoBillingConfiguration: config.modelType === "video" ? cloneVideoBillingConfiguration(config.videoBillingConfiguration || createVideoBillingConfiguration()) : null,
         imageBillingConfiguration: config.modelType === "image" && config.imageBillingConfiguration ? { ...config.imageBillingConfiguration, resolutionPrices: { ...(config.imageBillingConfiguration.resolutionPrices || {}) } } : null,
+        audioBillingConfiguration: config.modelType === "audio" && config.audioBillingConfiguration ? { ...config.audioBillingConfiguration } : null,
         textBillingConfiguration: config.modelType === "text" ? normalizeTextBillingConfiguration(config.textBillingConfiguration) || createTextBillingConfiguration() : null,
     };
 }
@@ -122,13 +124,25 @@ export function normalizeModelConfigForSave(config: ServerModelConfig): ServerMo
           )
         : {};
     const normalizedImageBilling = config.modelType === "image" ? normalizeImageBillingConfiguration(config.imageBillingConfiguration) : null;
+    const normalizedAudioBilling = config.modelType === "audio" ? normalizeAudioBillingConfiguration(config.audioBillingConfiguration, config.creditUnit) : null;
+    const normalizedCreditUnit =
+        config.modelType === "text"
+            ? "token"
+            : config.modelType === "audio"
+              ? resolveAudioBillingUnit(config.audioBillingConfiguration, config.creditUnit)
+              : normalizedImageBilling?.billingUnit === "token"
+                ? "token"
+                : config.modelType === "image"
+                  ? "generation"
+                  : config.creditUnit;
     return {
         ...config,
         capabilities,
         creditCost: config.modelType === "text" ? "0" : config.creditCost,
-        creditUnit: config.modelType === "text" ? "token" : normalizedImageBilling?.billingUnit === "token" ? "token" : config.modelType === "image" ? "generation" : config.creditUnit,
+        creditUnit: normalizedCreditUnit,
         videoBillingConfiguration,
         imageBillingConfiguration: normalizedImageBilling,
+        audioBillingConfiguration: normalizedAudioBilling,
         textBillingConfiguration: config.modelType === "text" ? (normalizeTextBillingConfiguration(config.textBillingConfiguration) || createTextBillingConfiguration()) : null,
         isCustomModel: config.isCustomModel && config.modelType !== "text",
         convertImageSizeToPixels: config.modelType === "image" && Boolean(config.convertImageSizeToPixels),
@@ -190,13 +204,14 @@ export function createDraftModelConfig(channelId: string, modelName: string, mod
         creditUnit: modelType === "text" ? "token" : "generation",
         thinkingEnabled: true,
         reasoningEffort: DEFAULT_REASONING_EFFORT,
-        requestConcurrency: 1,
+        requestConcurrency: modelType === "video" ? 10 : 1,
         convertImageSizeToPixels: false,
         evolinkQualityAsResolution: false,
         imageSizeMappings: modelType === "image" ? cloneImageSizeMappings() : null,
         customBodyParameters: {},
         videoBillingConfiguration: modelType === "video" ? createVideoBillingConfiguration() : null,
         imageBillingConfiguration: null,
+        audioBillingConfiguration: null,
         textBillingConfiguration: modelType === "text" ? createTextBillingConfiguration() : null,
         displayName: null,
         modelIcon: null,
@@ -259,6 +274,20 @@ export function formatModelBillingSummary(config: ServerModelConfig, translator:
             }
         }
     }
+    if (config.modelType === "audio") {
+        const audioUnit = resolveAudioBillingUnit(config.audioBillingConfiguration, config.creditUnit);
+        if (audioUnit === "second") {
+            return `${translator("appShell.perSecond")} · ${creditText(config.audioBillingConfiguration?.creditsPerSecond ?? 0)} ${translator("appShell.creditsPerSecondUnit")}`;
+        }
+        if (audioUnit === "token") {
+            const inText = creditText(config.audioBillingConfiguration?.inputCreditsPerMillion ?? 0);
+            const outText = creditText(config.audioBillingConfiguration?.outputCreditsPerMillion ?? 0);
+            return `${translator("appShell.perToken")} · 入${inText}/出${outText}`;
+        }
+        if (audioUnit === "character") {
+            return `${translator("appShell.perTenThousandChars")} · ${creditText(config.audioBillingConfiguration?.creditsPerTenThousandCharacters ?? 0)} ${translator("appShell.creditsPerTenThousandCharsUnit")}`;
+        }
+    }
     const cost = creditText(config.creditCost || 0);
     return `${cost} ${translator("appShell.creditsRun")}`;
 }
@@ -285,6 +314,7 @@ export function sameModelConfigForUpdate(first: ServerModelConfig, second: Serve
         sameValue(first.customModelConfig, second.customModelConfig) &&
         sameValue(first.videoBillingConfiguration, second.videoBillingConfiguration) &&
         sameValue(first.imageBillingConfiguration, second.imageBillingConfiguration) &&
+        sameValue(first.audioBillingConfiguration || null, second.audioBillingConfiguration || null) &&
         sameValue(first.textBillingConfiguration || null, second.textBillingConfiguration || null) &&
         Boolean(first.followOfficialSync) === Boolean(second.followOfficialSync)
     );

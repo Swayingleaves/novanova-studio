@@ -585,4 +585,45 @@ class CreditServiceTest {
                 .assertNext(list -> Assertions.assertEquals(0L, list.total()))
                 .verifyComplete();
     }
+
+    /**
+     * 音频按秒结算应支持多退少补并在缺失时长时保留预扣不变。
+     */
+    @Test
+    void shouldRefundAndKeepPreChargeForAudioDurationSettlement() {
+        java.math.BigDecimal preCharged = new java.math.BigDecimal("10.000000");
+        java.math.BigDecimal actualRefund = new java.math.BigDecimal("6.000000");
+        java.math.BigDecimal expectedRefund = new java.math.BigDecimal("4.000000");
+
+        when(creditRepository.getTaskChargeAmount("task-audio-dur-1")).thenReturn(Mono.just(preCharged));
+        when(creditRepository.originalWallet("task-audio-dur-1", 8L, "")).thenReturn(Mono.just(0L));
+        when(creditRepository.claimTaskTokenSettlementTransaction(
+                org.mockito.ArgumentMatchers.eq(8L),
+                org.mockito.ArgumentMatchers.eq("task-audio-dur-1"),
+                org.mockito.ArgumentMatchers.eq(CreditService.TRANSACTION_TASK_TOKEN_REFUND),
+                org.mockito.ArgumentMatchers.eq(expectedRefund),
+                org.mockito.ArgumentMatchers.eq("音频生成任务按秒结算退款"),
+                org.mockito.ArgumentMatchers.eq("canvas"),
+                org.mockito.ArgumentMatchers.eq("seed-audio-1.5"),
+                org.mockito.ArgumentMatchers.eq(0L),
+                org.mockito.ArgumentMatchers.eq(0L),
+                org.mockito.ArgumentMatchers.eq(false)))
+                .thenReturn(Mono.just(301L));
+        when(creditRepository.changeBalance(8L, expectedRefund)).thenReturn(Mono.just(new java.math.BigDecimal("14.000000")));
+        when(creditRepository.updateTransactionBalance(301L, new java.math.BigDecimal("14.000000"))).thenReturn(Mono.empty());
+
+        StepVerifier.create(creditService.settleMediaTaskDurationUsage(
+                        8L, "task-audio-dur-1", "audio", "canvas", "seed-audio-1.5",
+                        preCharged, actualRefund, false))
+                .assertNext(settled -> Assertions.assertEquals(0, actualRefund.compareTo(settled)))
+                .verifyComplete();
+
+        StepVerifier.create(creditService.settleMediaTaskDurationUsage(
+                        8L, "task-audio-dur-est", "audio", "canvas", "seed-audio-1.5",
+                        preCharged, preCharged, true))
+                .assertNext(settled -> Assertions.assertEquals(0, preCharged.compareTo(settled)))
+                .verifyComplete();
+
+        verify(creditRepository).changeBalance(8L, expectedRefund);
+    }
 }

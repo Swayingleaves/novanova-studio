@@ -33,3 +33,35 @@ test("空字符串档位价格按未配置处理，不会让 Decimal 报错", ()
 test("文本模型不计积分", () => {
     assert.equal(requestCreditCost({ modelCosts, model: "text-model", taskType: "text", count: 4 }), 0);
 });
+
+test("音频模型支持按次、按秒、按 Token、按万字符四维计费", () => {
+    const audioCosts = [
+        { model: "audio-gen", taskType: "audio" as const, credits: "4", unit: "generation" as const },
+        {
+            model: "audio-sec",
+            taskType: "audio" as const,
+            credits: "0",
+            unit: "second" as const,
+            audioBillingConfiguration: { billingUnit: "second" as const, creditsPerSecond: "1.5", minimumPreChargeCredits: "3" },
+        },
+        {
+            model: "audio-token",
+            taskType: "audio" as const,
+            credits: "0",
+            unit: "token" as const,
+            audioBillingConfiguration: { billingUnit: "token" as const, inputCreditsPerMillion: "100", outputCreditsPerMillion: "400" },
+        },
+        {
+            model: "audio-char",
+            taskType: "audio" as const,
+            credits: "0",
+            unit: "character" as const,
+            audioBillingConfiguration: { billingUnit: "character" as const, creditsPerTenThousandCharacters: "50", minimumPreChargeCredits: "0.01" },
+        },
+    ];
+    assert.equal(requestCreditCost({ modelCosts: audioCosts, model: "audio-gen", taskType: "audio" }), "4");
+    assert.equal(requestCreditCost({ modelCosts: audioCosts, model: "audio-sec", taskType: "audio", sourceDurationSeconds: 1.2 }), "3");
+    assert.equal(requestCreditCost({ modelCosts: audioCosts, model: "audio-sec", taskType: "audio", sourceDurationSeconds: 5.1 }), "9");
+    assert.equal(requestCreditCost({ modelCosts: audioCosts, model: "audio-token", taskType: "audio", promptLength: 500 }), "0.45");
+    assert.equal(requestCreditCost({ modelCosts: audioCosts, model: "audio-char", taskType: "audio", prompt: "你好🌍✨" }), "0.02");
+});

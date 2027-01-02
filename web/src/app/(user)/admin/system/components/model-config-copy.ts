@@ -61,6 +61,7 @@ export function copyModelConfig(target: ServerModelConfig, source: ServerModelCo
             capabilities: source.capabilities,
             videoBillingConfiguration: source.videoBillingConfiguration,
             imageBillingConfiguration: source.imageBillingConfiguration,
+            audioBillingConfiguration: source.audioBillingConfiguration,
             textBillingConfiguration: source.textBillingConfiguration,
             convertImageSizeToPixels: source.convertImageSizeToPixels,
             evolinkQualityAsResolution: source.evolinkQualityAsResolution,

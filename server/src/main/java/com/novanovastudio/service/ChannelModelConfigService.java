@@ -21,6 +21,7 @@ import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
+import com.novanovastudio.dto.AudioBillingConfiguration;
 import com.novanovastudio.dto.ImageBillingConfiguration;
 import com.novanovastudio.dto.PersistenceDtos;
 import com.novanovastudio.dto.StoryBibleDtos;
@@ -78,8 +79,17 @@ public class ChannelModelConfigService {
     /** 按百万Token计费单位。 */
     private static final String CREDIT_UNIT_TOKEN = "token";
 
+    /** 按万字符计费单位（仅音频模型支持）。 */
+    private static final String CREDIT_UNIT_CHARACTER = "character";
+
     /** 服务端虚拟渠道ID */
     private static final String SERVER_CHANNEL_ID = "server";
+
+    /** 非视频模型默认同时并发数。 */
+    private static final int DEFAULT_REQUEST_CONCURRENCY = 1;
+
+    /** 视频模型默认同时并发数。 */
+    private static final int DEFAULT_VIDEO_REQUEST_CONCURRENCY = 10;
 
     /** 业务仓储 */
     private final PersistenceRepository repository;
@@ -282,6 +292,8 @@ public class ChannelModelConfigService {
                             request.modelType(), request.imageBillingConfiguration());
                     TextBillingConfiguration textBillingConfiguration = normalizeTextBillingConfiguration(
                             request.modelType(), request.textBillingConfiguration());
+                    AudioBillingConfiguration audioBillingConfiguration = normalizeAudioBillingConfiguration(
+                            request.modelType(), request.audioBillingConfiguration());
                     record.setCapabilities(JSON.toJSONString(capabilities));
                     AudioInputSupport.validateCapability(request.modelType(), capabilities);
                     record.setDefaultModel(false);
@@ -289,14 +301,11 @@ public class ChannelModelConfigService {
                     record.setSortOrder(request.sortOrder() == null ? 0 : request.sortOrder());
                     record.setCreditCost(("video".equals(request.modelType()) || "text".equals(request.modelType()))
                             ? BigDecimal.ZERO : request.creditCost() == null ? BigDecimal.ZERO : request.creditCost());
-                    record.setCreditUnit(videoBillingConfiguration != null
-                            ? videoBillingConfiguration.billingUnit()
-                            : (imageBillingConfiguration != null && imageBillingConfiguration.isTokenBilling()
-                                    ? CREDIT_UNIT_TOKEN
-                                    : normalizeCreditUnit(request.modelType(), request.creditUnit())));
+                    record.setCreditUnit(resolveModelCreditUnit(request.modelType(), request.creditUnit(),
+                            videoBillingConfiguration, imageBillingConfiguration, audioBillingConfiguration));
                     record.setThinkingEnabled(thinkingEnabled(request.thinkingEnabled()));
                     record.setReasoningEffort(reasoningEffort(request.reasoningEffort()));
-                    record.setRequestConcurrency(normalizeRequestConcurrency(request.requestConcurrency()));
+                    record.setRequestConcurrency(normalizeRequestConcurrency(request.modelType(), request.requestConcurrency()));
                     record.setConvertImageSizeToPixels("image".equals(request.modelType()) && Boolean.TRUE.equals(request.convertImageSizeToPixels()));
                     record.setEvolinkQualityAsResolution("image".equals(request.modelType()) && Boolean.TRUE.equals(request.evolinkQualityAsResolution()));
                     record.setImageSizeMappings("image".equals(request.modelType())
@@ -308,6 +317,7 @@ public class ChannelModelConfigService {
                     record.setVideoBillingConfiguration(videoBillingConfiguration == null ? null : JSON.toJSONString(videoBillingConfiguration));
                     record.setImageBillingConfiguration(imageBillingConfiguration == null ? null : JSON.toJSONString(imageBillingConfiguration));
                     record.setTextBillingConfiguration(textBillingConfiguration == null ? null : JSON.toJSONString(textBillingConfiguration));
+                    record.setAudioBillingConfiguration(audioBillingConfiguration == null ? null : JSON.toJSONString(audioBillingConfiguration));
                     record.setIsCustomModel(isCustomModel);
                     record.setCustomModelConfig(JSON.toJSONString(normalizeCustomModelConfig(request.modelType(), isCustomModel, capabilities, request.customModelConfig())));
                     record.setDisplayName(normalizeDisplayName(request.displayName(), request.modelName()));
@@ -384,6 +394,8 @@ public class ChannelModelConfigService {
                             request.modelType(), request.imageBillingConfiguration());
                     TextBillingConfiguration textBillingConfiguration = normalizeTextBillingConfiguration(
                             request.modelType(), request.textBillingConfiguration());
+                    AudioBillingConfiguration audioBillingConfiguration = normalizeAudioBillingConfiguration(
+                            request.modelType(), request.audioBillingConfiguration());
                     AudioInputSupport.validateCapability(request.modelType(), capabilities);
                     record.setModelType(request.modelType());
                     record.setCapabilities(JSON.toJSONString(capabilities));
@@ -391,14 +403,12 @@ public class ChannelModelConfigService {
                     record.setEnabled(enabled);
                     record.setCreditCost(("video".equals(request.modelType()) || "text".equals(request.modelType()))
                             ? BigDecimal.ZERO : request.creditCost() == null ? BigDecimal.ZERO : request.creditCost());
-                    record.setCreditUnit(videoBillingConfiguration != null
-                            ? videoBillingConfiguration.billingUnit()
-                            : (imageBillingConfiguration != null && imageBillingConfiguration.isTokenBilling()
-                                    ? CREDIT_UNIT_TOKEN
-                                    : normalizeCreditUnit(request.modelType(), request.creditUnit())));
+                    record.setCreditUnit(resolveModelCreditUnit(request.modelType(), request.creditUnit(),
+                            videoBillingConfiguration, imageBillingConfiguration, audioBillingConfiguration));
                     record.setThinkingEnabled(thinkingEnabled(request.thinkingEnabled()));
                     record.setReasoningEffort(reasoningEffort(request.reasoningEffort()));
                     record.setRequestConcurrency(normalizeRequestConcurrency(
+                            request.modelType(),
                             request.requestConcurrency() == null ? record.getRequestConcurrency() : request.requestConcurrency()));
                     record.setConvertImageSizeToPixels("image".equals(request.modelType()) && Boolean.TRUE.equals(request.convertImageSizeToPixels()));
                     record.setEvolinkQualityAsResolution("image".equals(request.modelType()) && Boolean.TRUE.equals(request.evolinkQualityAsResolution()));
@@ -411,6 +421,7 @@ public class ChannelModelConfigService {
                     record.setVideoBillingConfiguration(videoBillingConfiguration == null ? null : JSON.toJSONString(videoBillingConfiguration));
                     record.setImageBillingConfiguration(imageBillingConfiguration == null ? null : JSON.toJSONString(imageBillingConfiguration));
                     record.setTextBillingConfiguration(textBillingConfiguration == null ? null : JSON.toJSONString(textBillingConfiguration));
+                    record.setAudioBillingConfiguration(audioBillingConfiguration == null ? null : JSON.toJSONString(audioBillingConfiguration));
                     record.setIsCustomModel(isCustomModel);
                     record.setCustomModelConfig(JSON.toJSONString(normalizeCustomModelConfig(request.modelType(), isCustomModel, capabilities, request.customModelConfig())));
                     record.setDisplayName(normalizeDisplayName(request.displayName(), record.getModelName()));
@@ -646,7 +657,7 @@ public class ChannelModelConfigService {
         return new PersistenceDtos.ModelConfig(record.getModelConfigId(), record.getChannelId(), record.getModelName(), record.getModelType(),
                 parseStringList(record.getCapabilities()), Boolean.TRUE.equals(record.getDefaultModel()), record.getSortOrder(), record.getCreditCost(),
                 thinkingEnabled(record.getThinkingEnabled()), reasoningEffort(record.getReasoningEffort()),
-                normalizeCreditUnit(record.getModelType(), record.getCreditUnit()), normalizeRequestConcurrency(record.getRequestConcurrency()),
+                normalizeCreditUnit(record.getModelType(), record.getCreditUnit()), normalizeRequestConcurrency(record.getModelType(), record.getRequestConcurrency()),
                 normalizeCustomBodyParameters(record.getCustomBodyParameters()),
                 parseVideoBillingConfiguration(record.getVideoBillingConfiguration()),
                 record.getDisplayName(),
@@ -665,7 +676,8 @@ public class ChannelModelConfigService {
                 Boolean.TRUE.equals(record.getFollowOfficialSync()),
                 StringUtils.hasText(record.getOfficialSyncStatus()) ? record.getOfficialSyncStatus() : "manual",
                 record.getOfficialSyncedAt() == null ? null : record.getOfficialSyncedAt().toString(),
-                "image".equals(record.getModelType()) && Boolean.TRUE.equals(record.getEvolinkQualityAsResolution()));
+                "image".equals(record.getModelType()) && Boolean.TRUE.equals(record.getEvolinkQualityAsResolution()),
+                "audio".equals(record.getModelType()) ? parseAudioBillingConfiguration(record.getAudioBillingConfiguration()) : null);
     }
 
     /**
@@ -1496,23 +1508,115 @@ public class ChannelModelConfigService {
     }
 
     /**
+     * 解析数据库保存的音频多维计费配置。
+     *
+     * @param value String JSON配置文本
+     * @return AudioBillingConfiguration 解析后的配置，未配置时返回null
+     */
+    private AudioBillingConfiguration parseAudioBillingConfiguration(String value) {
+        if (!StringUtils.hasText(value) || "null".equals(value.trim())) return null;
+        try {
+            return JSON.parseObject(value, AudioBillingConfiguration.class);
+        } catch (Exception exception) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "音频模型计费配置格式无效");
+        }
+    }
+
+    /**
+     * 规范化音频模型的多维计费配置（按次/按秒/按百万Token/按万字符及最低预扣）。
+     *
+     * @param modelType String 模型类型
+     * @param configuration AudioBillingConfiguration 请求配置
+     * @return AudioBillingConfiguration 规范化结果；非音频模型返回 null；纯按次且无扩展字段时返回 null
+     */
+    private AudioBillingConfiguration normalizeAudioBillingConfiguration(String modelType, AudioBillingConfiguration configuration) {
+        if (!"audio".equals(modelType)) {
+            if (configuration != null) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "只有音频模型支持配置多维音频计费规则");
+            }
+            return null;
+        }
+        if (configuration == null) {
+            return null;
+        }
+        String billingUnit = configuration.effectiveBillingUnit();
+        if (!Set.of(CREDIT_UNIT_GENERATION, CREDIT_UNIT_SECOND, CREDIT_UNIT_TOKEN, CREDIT_UNIT_CHARACTER).contains(billingUnit)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "音频计费方式仅支持按次、按秒、按 Token 或按万字符");
+        }
+        for (BigDecimal amount : Arrays.asList(
+                configuration.creditsPerSecond(),
+                configuration.inputCreditsPerMillion(),
+                configuration.outputCreditsPerMillion(),
+                configuration.creditsPerTenThousandCharacters(),
+                configuration.minimumPreChargeCredits())) {
+            if (amount != null && amount.signum() < 0) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "音频计费单价和最低预扣积分不能小于 0");
+            }
+        }
+        boolean hasExtraFields = configuration.creditsPerSecond() != null
+                || configuration.inputCreditsPerMillion() != null
+                || configuration.outputCreditsPerMillion() != null
+                || configuration.creditsPerTenThousandCharacters() != null
+                || configuration.minimumPreChargeCredits() != null;
+        if (CREDIT_UNIT_GENERATION.equals(billingUnit) && !hasExtraFields) {
+            return null;
+        }
+        return new AudioBillingConfiguration(
+                billingUnit,
+                CREDIT_UNIT_SECOND.equals(billingUnit) ? configuration.effectiveCreditsPerSecond() : null,
+                CREDIT_UNIT_TOKEN.equals(billingUnit) ? configuration.effectiveInputCreditsPerMillion() : null,
+                CREDIT_UNIT_TOKEN.equals(billingUnit) ? configuration.effectiveOutputCreditsPerMillion() : null,
+                CREDIT_UNIT_CHARACTER.equals(billingUnit) ? configuration.effectiveCreditsPerTenThousandCharacters() : null,
+                CREDIT_UNIT_GENERATION.equals(billingUnit) ? null : configuration.minimumPreChargeCredits());
+    }
+
+    /**
+     * 决定落库时生效的模型 {@code credit_unit} 字段。
+     *
+     * @param modelType String 模型类型
+     * @param requestedCreditUnit String 请求计费单位
+     * @param videoBillingConfiguration VideoBillingConfiguration 规范化后的视频计费配置
+     * @param imageBillingConfiguration ImageBillingConfiguration 规范化后的图片计费配置
+     * @param audioBillingConfiguration AudioBillingConfiguration 规范化后的音频计费配置
+     * @return String 生效计费单位
+     */
+    private String resolveModelCreditUnit(String modelType, String requestedCreditUnit,
+                                          VideoBillingConfiguration videoBillingConfiguration,
+                                          ImageBillingConfiguration imageBillingConfiguration,
+                                          AudioBillingConfiguration audioBillingConfiguration) {
+        if (videoBillingConfiguration != null) {
+            return videoBillingConfiguration.billingUnit();
+        }
+        if (imageBillingConfiguration != null && imageBillingConfiguration.isTokenBilling()) {
+            return CREDIT_UNIT_TOKEN;
+        }
+        if (audioBillingConfiguration != null) {
+            return audioBillingConfiguration.effectiveBillingUnit();
+        }
+        return normalizeCreditUnit(modelType, requestedCreditUnit);
+    }
+
+    /**
      * 规范化模型计费单位。
      *
      * @param modelType String 模型类型
      * @param creditUnit String 请求中的计费单位
      * @return String 规范化后的计费单位
-     * @throws BusinessException 计费单位不支持或非视频模型尝试按秒计费时抛出
+     * @throws BusinessException 计费单位不支持或模型类型与计费单位不匹配时抛出
      */
     private String normalizeCreditUnit(String modelType, String creditUnit) {
         if ("text".equals(modelType)) {
             return CREDIT_UNIT_TOKEN;
         }
         String value = StringUtils.hasText(creditUnit) ? creditUnit : CREDIT_UNIT_GENERATION;
-        if (!Set.of(CREDIT_UNIT_GENERATION, CREDIT_UNIT_SECOND, CREDIT_UNIT_TOKEN).contains(value)) {
+        if (!Set.of(CREDIT_UNIT_GENERATION, CREDIT_UNIT_SECOND, CREDIT_UNIT_TOKEN, CREDIT_UNIT_CHARACTER).contains(value)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.billingUnitMustBeGenerationOrSecond"));
         }
-        if (!"video".equals(modelType) && CREDIT_UNIT_SECOND.equals(value)) {
+        if (CREDIT_UNIT_SECOND.equals(value) && !"video".equals(modelType) && !"audio".equals(modelType)) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.onlyVideoModelsSupportPerSecondBilling"));
+        }
+        if (CREDIT_UNIT_CHARACTER.equals(value) && !"audio".equals(modelType)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "只有音频模型支持按万字符计费");
         }
         return value;
     }
@@ -1520,11 +1624,13 @@ public class ChannelModelConfigService {
     /**
      * 规范化模型同时并发数。
      *
+     * @param modelType String 模型类型
      * @param requestConcurrency Integer 请求中的模型同时并发数
-     * @return int 至少为1的模型同时并发数
+     * @return int 至少为1的模型同时并发数；视频模型缺省为10，其他模型缺省为1
      */
-    private int normalizeRequestConcurrency(Integer requestConcurrency) {
-        int value = requestConcurrency == null ? 1 : requestConcurrency;
+    private int normalizeRequestConcurrency(String modelType, Integer requestConcurrency) {
+        int defaultValue = "video".equals(modelType) ? DEFAULT_VIDEO_REQUEST_CONCURRENCY : DEFAULT_REQUEST_CONCURRENCY;
+        int value = requestConcurrency == null ? defaultValue : requestConcurrency;
         if (value < 1) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, SystemMessage.of("business.modelConcurrencyMustBeAtLeast1"));
         }

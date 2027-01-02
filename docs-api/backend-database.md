@@ -395,6 +395,7 @@ flowchart TB
 | `video_billing_configuration` | `JSONB` | 视频模型分档计费配置，包含唯一计费方式、最短生成秒数，以及文生视频、图生视频、全能参考三个模式各自的 `Auto/480p/720p/768p/1080p/2k/4k` 单价；空价格表示该模式和分辨率不可用。 |
 | `image_billing_configuration` | `JSONB` | 图片模型的分辨率价目表，形如 `{"resolutionPrices":{"1K":1,"2K":4,"4K":9}}`，接口字段为 `imageBillingConfiguration`。配置后按请求 `parameters.resolution`（缺省或 `auto` 按 `2K`）取价，请求档位未配置时直接报错；整列为空表示沿用模型 `credit_cost` 单价。文本、视频模型不使用。 |
 | `text_billing_configuration` | `JSONB` | 文本模型按 Token 计费配置、可选知识库切批容量覆写及高级分时段计费（`inputCreditsPerMillion`、`outputCreditsPerMillion`、`cachedInputCreditsPerMillion`、`cacheWriteCreditsPerMillion`、`storyBibleCapacity`、`offPeakPricing`），接口字段为 `textBillingConfiguration`。文本模型 `credit_unit` 固定为 `token`，`credit_cost` 固定为 `0`（企业版 V138 / 社区版 V139；缓存写入见企业版 V145 / 社区版 V146）。 |
+| `audio_billing_configuration` | `JSONB` | 音频模型多维计费配置（`billingUnit` 支持 `generation` 按次、`second` 按秒、`token` 按百万 Token、`character` 按万字符，含 `creditsPerSecond`、`inputCreditsPerMillion`、`outputCreditsPerMillion`、`creditsPerTenThousandCharacters`、`minimumPreChargeCredits`），接口字段为 `audioBillingConfiguration`。整列为空等价于按次计费，沿用模型 `credit_cost` 单价（企业版 V189 / 社区版 V190）。 |
 | `is_enabled` | `BOOLEAN` | 模型是否开启，默认 `true`，接口字段为 `enabled`。关闭后该模型不出现在用户的模型下拉选择中；默认模型不能关闭，必须先切换该类型的默认模型。关闭只影响模型目录，已进入队列的任务仍按原模型执行。 |
 | `display_name` | `VARCHAR(255)` | 模型展示名称，为空或与真实模型名相同时展示真实模型名，仅影响展示不影响调用。 |
 | `model_icon` | `VARCHAR(64)` | 模型展示图标标识，为空时按模型名或渠道自动匹配，仅影响展示不影响调用。 |

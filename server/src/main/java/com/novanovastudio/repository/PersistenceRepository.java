@@ -225,7 +225,7 @@ public class PersistenceRepository {
                 SELECT id, team_id, NULL::BIGINT AS user_id, model_config_id, channel_id, model_name, model_type,
                        capabilities::text AS capabilities, is_default, is_enabled, sort_order, credit_cost, credit_unit,
                        thinking_enabled, reasoning_effort, request_concurrency, convert_image_size_to_pixels, evolink_quality_as_resolution, image_size_mappings::text AS image_size_mappings, custom_body_parameters::text AS custom_body_parameters,
-                       video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, text_billing_configuration::text AS text_billing_configuration, display_name, model_icon, description,
+                       video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, text_billing_configuration::text AS text_billing_configuration, audio_billing_configuration::text AS audio_billing_configuration, display_name, model_icon, description,
                        is_custom_model, custom_model_config::text AS custom_model_config,
                        follow_official_sync, official_sync_status, official_synced_at,
                        created_at, updated_at
@@ -245,7 +245,7 @@ public class PersistenceRepository {
                 SELECT id, team_id, NULL::BIGINT AS user_id, model_config_id, channel_id, model_name, model_type,
                        capabilities::text AS capabilities, is_default, is_enabled, sort_order, credit_cost, credit_unit,
                        thinking_enabled, reasoning_effort, request_concurrency, convert_image_size_to_pixels, evolink_quality_as_resolution, image_size_mappings::text AS image_size_mappings, custom_body_parameters::text AS custom_body_parameters,
-                       video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, text_billing_configuration::text AS text_billing_configuration, display_name, model_icon, description,
+                       video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, text_billing_configuration::text AS text_billing_configuration, audio_billing_configuration::text AS audio_billing_configuration, display_name, model_icon, description,
                        is_custom_model, custom_model_config::text AS custom_model_config,
                        follow_official_sync, official_sync_status, official_synced_at,
                        created_at, updated_at
@@ -266,7 +266,7 @@ public class PersistenceRepository {
                 SELECT id, team_id, NULL::BIGINT AS user_id, model_config_id, channel_id, model_name, model_type,
                        capabilities::text AS capabilities, is_default, is_enabled, sort_order, credit_cost, credit_unit,
                        thinking_enabled, reasoning_effort, request_concurrency, convert_image_size_to_pixels, evolink_quality_as_resolution, image_size_mappings::text AS image_size_mappings, custom_body_parameters::text AS custom_body_parameters,
-                       video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, text_billing_configuration::text AS text_billing_configuration, display_name, model_icon, description,
+                       video_billing_configuration::text AS video_billing_configuration, image_billing_configuration::text AS image_billing_configuration, text_billing_configuration::text AS text_billing_configuration, audio_billing_configuration::text AS audio_billing_configuration, display_name, model_icon, description,
                        is_custom_model, custom_model_config::text AS custom_model_config,
                        follow_official_sync, official_sync_status, official_synced_at,
                        created_at, updated_at
@@ -317,11 +317,11 @@ public class PersistenceRepository {
         DatabaseClient.GenericExecuteSpec spec = databaseClient.sql("""
                 INSERT INTO platform_ai_model_configs(model_config_id, channel_id, model_name, model_type, capabilities, is_default, is_enabled, sort_order,
                                                       credit_cost, credit_unit, thinking_enabled, reasoning_effort, request_concurrency, custom_body_parameters,
-                                                      video_billing_configuration, image_billing_configuration, text_billing_configuration, display_name, model_icon, description, is_custom_model, custom_model_config, convert_image_size_to_pixels, evolink_quality_as_resolution, image_size_mappings,
+                                                      video_billing_configuration, image_billing_configuration, text_billing_configuration, audio_billing_configuration, display_name, model_icon, description, is_custom_model, custom_model_config, convert_image_size_to_pixels, evolink_quality_as_resolution, image_size_mappings,
                                                       follow_official_sync, official_sync_status, official_synced_at)
                 VALUES (:modelConfigId, :channelId, :modelName, :modelType, CAST(:capabilities AS jsonb), :isDefault, :isEnabled, :sortOrder,
                         :creditCost, :creditUnit, :thinkingEnabled, :reasoningEffort, :requestConcurrency, CAST(:customBodyParameters AS jsonb),
-                        CAST(:videoBillingConfiguration AS jsonb), CAST(:imageBillingConfiguration AS jsonb), CAST(:textBillingConfiguration AS jsonb), :displayName, :modelIcon, :description, :isCustomModel, CAST(:customModelConfig AS jsonb), :convertImageSizeToPixels, :evolinkQualityAsResolution, CAST(:imageSizeMappings AS jsonb),
+                        CAST(:videoBillingConfiguration AS jsonb), CAST(:imageBillingConfiguration AS jsonb), CAST(:textBillingConfiguration AS jsonb), CAST(:audioBillingConfiguration AS jsonb), :displayName, :modelIcon, :description, :isCustomModel, CAST(:customModelConfig AS jsonb), :convertImageSizeToPixels, :evolinkQualityAsResolution, CAST(:imageSizeMappings AS jsonb),
                         :followOfficialSync, :officialSyncStatus, :officialSyncedAt)
                 """).bind("modelConfigId", record.getModelConfigId()).bind("channelId", record.getChannelId())
                 .bind("modelName", record.getModelName()).bind("modelType", record.getModelType())
@@ -335,6 +335,7 @@ public class PersistenceRepository {
                 .bind("videoBillingConfiguration", record.getVideoBillingConfiguration() == null ? "null" : record.getVideoBillingConfiguration())
                 .bind("imageBillingConfiguration", record.getImageBillingConfiguration() == null ? "null" : record.getImageBillingConfiguration())
                 .bind("textBillingConfiguration", record.getTextBillingConfiguration() == null ? "null" : record.getTextBillingConfiguration())
+                .bind("audioBillingConfiguration", record.getAudioBillingConfiguration() == null ? "null" : record.getAudioBillingConfiguration())
                 .bind("isCustomModel", Boolean.TRUE.equals(record.getIsCustomModel()))
                 .bind("convertImageSizeToPixels", Boolean.TRUE.equals(record.getConvertImageSizeToPixels()))
                 .bind("evolinkQualityAsResolution", Boolean.TRUE.equals(record.getEvolinkQualityAsResolution()))
@@ -362,7 +363,7 @@ public class PersistenceRepository {
                 UPDATE platform_ai_model_configs
                 SET model_type = :modelType, capabilities = CAST(:capabilities AS jsonb), is_enabled = :isEnabled, sort_order = :sortOrder, credit_cost = :creditCost,
                     credit_unit = :creditUnit, request_concurrency = :requestConcurrency, custom_body_parameters = CAST(:customBodyParameters AS jsonb),
-                    video_billing_configuration = CAST(:videoBillingConfiguration AS jsonb), image_billing_configuration = CAST(:imageBillingConfiguration AS jsonb), text_billing_configuration = CAST(:textBillingConfiguration AS jsonb), display_name = :displayName, model_icon = :modelIcon, description = :description,
+                    video_billing_configuration = CAST(:videoBillingConfiguration AS jsonb), image_billing_configuration = CAST(:imageBillingConfiguration AS jsonb), text_billing_configuration = CAST(:textBillingConfiguration AS jsonb), audio_billing_configuration = CAST(:audioBillingConfiguration AS jsonb), display_name = :displayName, model_icon = :modelIcon, description = :description,
                     thinking_enabled = :thinkingEnabled, reasoning_effort = :reasoningEffort,
                     is_custom_model = :isCustomModel, custom_model_config = CAST(:customModelConfig AS jsonb), convert_image_size_to_pixels = :convertImageSizeToPixels,
                     evolink_quality_as_resolution = :evolinkQualityAsResolution,
@@ -378,6 +379,7 @@ public class PersistenceRepository {
                 .bind("videoBillingConfiguration", record.getVideoBillingConfiguration() == null ? "null" : record.getVideoBillingConfiguration())
                 .bind("imageBillingConfiguration", record.getImageBillingConfiguration() == null ? "null" : record.getImageBillingConfiguration())
                 .bind("textBillingConfiguration", record.getTextBillingConfiguration() == null ? "null" : record.getTextBillingConfiguration())
+                .bind("audioBillingConfiguration", record.getAudioBillingConfiguration() == null ? "null" : record.getAudioBillingConfiguration())
                 .bind("thinkingEnabled", record.getThinkingEnabled() == null || Boolean.TRUE.equals(record.getThinkingEnabled()))
                 .bind("reasoningEffort", record.getReasoningEffort() == null ? "high" : record.getReasoningEffort())
                 .bind("isCustomModel", Boolean.TRUE.equals(record.getIsCustomModel()))

@@ -1,11 +1,12 @@
 import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
+import { normalizeAudioBillingConfiguration, resolveAudioBillingUnit } from "@/features/generation/lib/audio-billing";
 import { IMAGE_RESOLUTIONS } from "@/features/generation/lib/image-size-mappings";
 import type { ImageResolution, ImageSizeMappings } from "@/features/generation/lib/image-size-mappings";
 import { VIDEO_ASPECT_RATIOS } from "@/features/generation/lib/video-generation-constraints";
 import { UNLIMITED_VIDEO_DURATION_SECONDS, VIDEO_RESOLUTION_OPTIONS, createVideoBillingConfiguration } from "@/features/generation/lib/video-billing";
 import { MODEL_ICON_OPTIONS } from "@/features/settings/components/model-icon";
-import type { CustomModelGroupConfig, ImageBillingConfiguration, ModelCreditUnit, VideoBillingConfiguration, VideoGenerationConstraints, VideoGenerationMode, VideoResolution } from "@/features/settings/stores/use-config-store";
+import type { AudioBillingConfiguration, CustomModelGroupConfig, ImageBillingConfiguration, ModelCreditUnit, VideoBillingConfiguration, VideoGenerationConstraints, VideoGenerationMode, VideoResolution } from "@/features/settings/stores/use-config-store";
 import type { ServerModelConfig } from "@/services/api/server-channels";
 
 import { countCustomGroupFields } from "./model-config-copy";
@@ -16,6 +17,7 @@ export const CUSTOM_MODEL_TRANSFER_KIND = "novanova-custom-model";
 export const CUSTOM_MODEL_TRANSFER_VERSION = 1;
 
 const IMAGE_MODES = ["text-to-image", "image-to-image"] as const;
+const AUDIO_MODES = ["text-to-speech", "audio-generation", "video-to-audio", "video-dubbing", "audio-separation"] as const;
 const VIDEO_MODES: readonly VideoGenerationMode[] = ["text-to-video", "image-to-video", "reference-to-video", "first-last-frame-to-video", "video-upscale", "deep-motion-capture"];
 const VIDEO_AUDIO_CAPABILITY = "audio-input";
 const DURATION_FIELDS = ["minimumDurationSeconds", "maximumDurationSeconds"] as const;
@@ -26,7 +28,7 @@ const MODEL_ICON_VALUES = new Set(MODEL_ICON_OPTIONS.map((option) => option.valu
 export type CustomModelTransferPayload = {
     kind: string;
     version: number;
-    modelType: "image" | "video";
+    modelType: "image" | "video" | "audio";
     displayName: string | null;
     modelIcon: string | null;
     description?: string | null;
@@ -38,6 +40,7 @@ export type CustomModelTransferPayload = {
     customModelConfig: Record<string, CustomModelGroupConfig>;
     videoBillingConfiguration?: VideoBillingConfiguration | null;
     imageBillingConfiguration?: ImageBillingConfiguration | null;
+    audioBillingConfiguration?: AudioBillingConfiguration | null;
     convertImageSizeToPixels?: boolean;
     evolinkQualityAsResolution?: boolean;
     imageSizeMappings?: ImageSizeMappings | null;
@@ -48,7 +51,7 @@ export type CustomModelTransferIssue = "empty" | "invalid-json" | "invalid-paylo
 
 /** 导入前的摘要，用于在弹窗里确认识别到的内容。 */
 export type CustomModelTransferSummary = {
-    modelType: "image" | "video";
+    modelType: "image" | "video" | "audio";
     displayName: string | null;
     capabilityCount: number;
     customModeCount: number;
@@ -69,13 +72,13 @@ export function buildCustomModelTransferJson(config: ServerModelConfig): string 
     const payload: CustomModelTransferPayload = {
         kind: CUSTOM_MODEL_TRANSFER_KIND,
         version: CUSTOM_MODEL_TRANSFER_VERSION,
-        modelType: config.modelType === "image" ? "image" : "video",
+        modelType: config.modelType === "image" ? "image" : config.modelType === "audio" ? "audio" : "video",
         displayName: config.displayName || null,
         modelIcon: config.modelIcon || null,
         description: config.description?.trim() || null,
         creditCost: amountText(config.creditCost),
-        creditUnit: config.creditUnit === "token" ? "token" : config.creditUnit === "second" ? "second" : "generation",
-        requestConcurrency: Math.max(1, Math.floor(config.requestConcurrency || 1)),
+        creditUnit: config.creditUnit === "token" ? "token" : config.creditUnit === "second" ? "second" : config.creditUnit === "character" ? "character" : "generation",
+        requestConcurrency: Math.max(1, Math.floor(config.requestConcurrency || (config.modelType === "video" ? 10 : 1))),
         capabilities: [...config.capabilities],
         customBodyParameters: structuredClone(config.customBodyParameters || {}),
         customModelConfig: structuredClone(config.customModelConfig || {}),
@@ -85,6 +88,8 @@ export function buildCustomModelTransferJson(config: ServerModelConfig): string 
         payload.evolinkQualityAsResolution = Boolean(config.evolinkQualityAsResolution);
         payload.imageSizeMappings = config.imageSizeMappings ? structuredClone(config.imageSizeMappings) : null;
         payload.imageBillingConfiguration = normalizeImageBilling(config.imageBillingConfiguration);
+    } else if (config.modelType === "audio") {
+        payload.audioBillingConfiguration = normalizeAudioBillingConfiguration(config.audioBillingConfiguration, config.creditUnit);
     } else {
         payload.videoBillingConfiguration = normalizeVideoBilling(config.videoBillingConfiguration || createVideoBillingConfiguration());
     }
@@ -109,7 +114,7 @@ export function parseCustomModelTransfer(text: string, targetModelType: ServerMo
     if (!isRecord(raw)) return { ok: false, issue: "invalid-payload" };
     if (raw.kind !== undefined && raw.kind !== CUSTOM_MODEL_TRANSFER_KIND) return { ok: false, issue: "invalid-payload" };
     const modelType = raw.modelType;
-    if (modelType !== "image" && modelType !== "video") return { ok: false, issue: "invalid-payload" };
+    if (modelType !== "image" && modelType !== "video" && modelType !== "audio") return { ok: false, issue: "invalid-payload" };
     if (modelType !== targetModelType) return { ok: false, issue: "model-type-mismatch", actualType: modelType };
     if (!Array.isArray(raw.capabilities) || !isRecord(raw.customModelConfig)) return { ok: false, issue: "invalid-payload" };
     const rawCapabilities = new Set(raw.capabilities.filter((capability): capability is string => typeof capability === "string"));
@@ -120,19 +125,19 @@ export function parseCustomModelTransfer(text: string, targetModelType: ServerMo
     if (!capabilities.length) return { ok: false, issue: "invalid-payload" };
     const creditCost = raw.creditCost === undefined ? "0" : readCreditValue(raw.creditCost);
     if (creditCost === null) return { ok: false, issue: "invalid-payload" };
-    const requestConcurrency = raw.requestConcurrency === undefined ? 1 : readInteger(raw.requestConcurrency, 1);
+    const requestConcurrency = raw.requestConcurrency === undefined ? (modelType === "video" ? 10 : 1) : readInteger(raw.requestConcurrency, 1);
     if (requestConcurrency === null) return { ok: false, issue: "invalid-payload" };
     const customBodyParameters = raw.customBodyParameters === undefined ? {} : raw.customBodyParameters;
     if (!isRecord(customBodyParameters)) return { ok: false, issue: "invalid-payload" };
 
-    const modes = modelType === "image" ? IMAGE_MODES : VIDEO_MODES;
+    const modes = modelType === "image" ? IMAGE_MODES : modelType === "audio" ? AUDIO_MODES : VIDEO_MODES;
     const customModelConfig: Record<string, CustomModelGroupConfig> = {};
     for (const mode of modes) {
         if (!capabilities.includes(mode)) continue;
         const group = rawCustomModelConfig[mode];
         if (group === undefined) continue;
         if (!isRecord(group)) return { ok: false, issue: "invalid-payload" };
-        customModelConfig[mode] = parseGroup(group, modelType === "video");
+        customModelConfig[mode] = parseGroup(group, modelType === "video", modelType === "audio");
     }
 
     const patch: Partial<ServerModelConfig> = {
@@ -158,14 +163,32 @@ export function parseCustomModelTransfer(text: string, targetModelType: ServerMo
         patch.evolinkQualityAsResolution = raw.evolinkQualityAsResolution === true;
         patch.imageSizeMappings = imageSizeMappings;
         patch.imageBillingConfiguration = imageBilling;
+        patch.audioBillingConfiguration = null;
         patch.videoBillingConfiguration = null;
         priceCount = Object.keys(imageBilling?.resolutionPrices || {}).length;
+    } else if (modelType === "audio") {
+        const parsedAudioBilling = parseAudioBilling(raw.audioBillingConfiguration, raw.creditUnit);
+        if (parsedAudioBilling === undefined) return { ok: false, issue: "invalid-payload" };
+        const fallbackUnit: ModelCreditUnit =
+            raw.creditUnit === "second" || raw.creditUnit === "token" || raw.creditUnit === "character"
+                ? raw.creditUnit
+                : "generation";
+        const audioBilling = normalizeAudioBillingConfiguration(parsedAudioBilling, fallbackUnit);
+        patch.creditUnit = resolveAudioBillingUnit(audioBilling, fallbackUnit);
+        patch.audioBillingConfiguration = audioBilling;
+        patch.videoBillingConfiguration = null;
+        patch.imageBillingConfiguration = null;
+        patch.convertImageSizeToPixels = false;
+        patch.evolinkQualityAsResolution = false;
+        patch.imageSizeMappings = null;
+        priceCount = audioBilling ? 1 : 0;
     } else {
         const videoBilling = parseVideoBilling(raw.videoBillingConfiguration, capabilities);
         if (videoBilling === undefined) return { ok: false, issue: "invalid-payload" };
         patch.creditUnit = videoBilling.billingUnit;
         patch.videoBillingConfiguration = videoBilling;
         patch.imageBillingConfiguration = null;
+        patch.audioBillingConfiguration = null;
         patch.convertImageSizeToPixels = false;
         patch.evolinkQualityAsResolution = false;
         patch.imageSizeMappings = null;
@@ -188,12 +211,13 @@ export function parseCustomModelTransfer(text: string, targetModelType: ServerMo
 }
 
 /** 模型类型支持的能力，顺序固定，导入后与界面勾选顺序一致。 */
-function capabilitiesFor(modelType: "image" | "video"): string[] {
+function capabilitiesFor(modelType: "image" | "video" | "audio"): string[] {
+    if (modelType === "audio") return [...AUDIO_MODES];
     return modelType === "image" ? [...IMAGE_MODES] : [...VIDEO_MODES, VIDEO_AUDIO_CAPABILITY];
 }
 
 /** 解析单个能力的请求与查询配置，缺失字段按编辑器默认值补齐。 */
-function parseGroup(raw: Record<string, unknown>, video: boolean): CustomModelGroupConfig {
+function parseGroup(raw: Record<string, unknown>, video: boolean, audio = false): CustomModelGroupConfig {
     const group: CustomModelGroupConfig = {
         requestPath: readText(raw.requestPath),
         requestMethod: raw.requestMethod === "GET" ? "GET" : "POST",
@@ -218,8 +242,47 @@ function parseGroup(raw: Record<string, unknown>, video: boolean): CustomModelGr
     const usagePath = readText(raw.usagePath);
     if (usagePath) group.usagePath = usagePath;
     if (typeof raw.asyncQuery === "boolean") group.asyncQuery = raw.asyncQuery;
+    if (audio) {
+        if (raw.audioResponseFormat === "mp3" || raw.audioResponseFormat === "pcm" || raw.audioResponseFormat === "wav") {
+            group.audioResponseFormat = raw.audioResponseFormat;
+        }
+        if (raw.audioResultDelivery === "binary" || raw.audioResultDelivery === "json") {
+            group.audioResultDelivery = raw.audioResultDelivery;
+        }
+    }
     if (video) group.videoGenerationConstraints = parseConstraints(raw.videoGenerationConstraints);
     return group;
+}
+
+/** 解析音频多维计费配置，结构非法返回 undefined，空值归一为 null。 */
+function parseAudioBilling(value: unknown, fallbackUnit: unknown): AudioBillingConfiguration | null | undefined {
+    if (value === undefined || value === null) return null;
+    if (!isRecord(value)) return undefined;
+    const rawUnit = value.billingUnit ?? fallbackUnit;
+    const billingUnit: AudioBillingConfiguration["billingUnit"] =
+        rawUnit === "second" || rawUnit === "token" || rawUnit === "character" ? rawUnit : "generation";
+    if (billingUnit === "generation") return null;
+    const minimumPreChargeCredits = readCreditValue(value.minimumPreChargeCredits);
+    if (billingUnit === "second") {
+        return {
+            billingUnit: "second",
+            creditsPerSecond: readCreditValue(value.creditsPerSecond) ?? "0",
+            minimumPreChargeCredits,
+        };
+    }
+    if (billingUnit === "token") {
+        return {
+            billingUnit: "token",
+            inputCreditsPerMillion: readCreditValue(value.inputCreditsPerMillion) ?? "0",
+            outputCreditsPerMillion: readCreditValue(value.outputCreditsPerMillion) ?? "0",
+            minimumPreChargeCredits,
+        };
+    }
+    return {
+        billingUnit: "character",
+        creditsPerTenThousandCharacters: readCreditValue(value.creditsPerTenThousandCharacters) ?? "0",
+        minimumPreChargeCredits,
+    };
 }
 
 /** 解析自定义请求头对象，过滤空白键或非字符串项，空对象返回 undefined。 */

@@ -1,7 +1,8 @@
 import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import type { CreditAmount } from "@/shared/lib/credit-amounts";
-import type { ImageBillingConfiguration, ModelCreditUnit } from "@/features/settings/stores/use-config-store";
+import type { AudioBillingConfiguration, ImageBillingConfiguration, ModelCreditUnit } from "@/features/settings/stores/use-config-store";
 import type { ImageResolution } from "@/features/generation/lib/image-size-mappings";
+import { estimateAudioCreditCost } from "@/features/generation/lib/audio-billing";
 import { estimateImageTokenPreCharge } from "@/features/generation/lib/media-token-billing";
 
 /** 单个模型的积分消耗定义。 */
@@ -14,6 +15,8 @@ export interface ModelCreditCost {
     resolutionPrices?: Partial<Record<ImageResolution, CreditAmount>>;
     /** 图片模型按 Token 计费配置。 */
     imageBillingConfiguration?: ImageBillingConfiguration | null;
+    /** 音频模型多维计费配置（按次 / 按秒 / 按 Token / 按万字符）。 */
+    audioBillingConfiguration?: AudioBillingConfiguration | null;
     /** 是否开启按实际费用结算（提交预扣，完成后多退少补）。 */
     actualCostSettlement?: boolean;
 }
@@ -32,8 +35,12 @@ export interface CreditCostOptions {
     resolution?: string;
     /** 参考图片数量（图片按 Token 预扣估算用）。 */
     referenceImageCount?: number;
-    /** 提示词长度（图片按 Token 预扣估算用）。 */
+    /** 提示词长度（图片/音频按 Token 预扣估算用）。 */
     promptLength?: number;
+    /** 提示词原文（音频按万字符计费及按 Token 回退估算用）。 */
+    prompt?: string;
+    /** 参考视频/音频时长（秒，音频按秒预扣估算用）。 */
+    sourceDurationSeconds?: number;
 }
 
 /** 查询单个模型的积分单价，未配置时为0；图片模型优先按清晰度取价。 */
@@ -66,6 +73,16 @@ export function requestCreditCost(options: CreditCostOptions): CreditAmount {
                 promptLength: options.promptLength,
             });
         }
+    }
+    if (options.taskType === "audio") {
+        const cost = options.modelCosts.find((item) => item.model === options.model && item.taskType === "audio");
+        return estimateAudioCreditCost(cost?.audioBillingConfiguration, cost?.credits ?? 0, {
+            prompt: options.prompt,
+            promptLength: options.promptLength,
+            sourceDurationSeconds: options.sourceDurationSeconds,
+            count,
+            fallbackUnit: cost?.unit,
+        });
     }
     const credits = unitCost(options.modelCosts, options.model, options.taskType, options.resolution);
     return creditText(creditAmount(credits).times(count));

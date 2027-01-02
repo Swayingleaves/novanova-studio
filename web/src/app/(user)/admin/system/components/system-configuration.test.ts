@@ -11,7 +11,7 @@ test("图像和视频模型显示最小为1的整数同时并发数输入", () =
     assert.match(source, /editingModelConfig\.modelType === "image" \|\| editingModelConfig\.modelType === "video"/);
     assert.match(source, /min=\{1\}/);
     assert.match(source, /precision=\{0\}/);
-    assert.match(source, /requestConcurrency:\s*1/);
+    assert.match(source, /requestConcurrency:\s*modelType === "video" \? 10 : 1/);
 });
 
 test("模型配置创建和更新请求都携带同时并发数", () => {

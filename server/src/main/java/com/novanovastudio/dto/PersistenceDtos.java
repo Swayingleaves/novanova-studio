@@ -234,6 +234,7 @@ public final class PersistenceDtos {
      * @param description String 模型说明，为空时不展示
      * @param successRateStats ModelSuccessRateStats 最近统计窗口内的模型调用成功率，无调用记录时为null
      * @param evolinkQualityAsResolution Boolean Evolink图片模型是否将quality直接作为分辨率档位传递且不发送resolution，默认关闭
+     * @param audioBillingConfiguration AudioBillingConfiguration 音频模型多维计费配置，null等价于按次计费
      */
     public record ModelConfig(String id, String channelId, String modelName, String modelType,
                               List<String> capabilities, Boolean defaultModel, Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal creditCost,
@@ -245,7 +246,26 @@ public final class PersistenceDtos {
                               ModelStatsDtos.ModelSuccessRateStats successRateStats,
                               TextBillingConfiguration textBillingConfiguration,
                               Boolean followOfficialSync, String officialSyncStatus, String officialSyncedAt,
-                              Boolean evolinkQualityAsResolution) {
+                              Boolean evolinkQualityAsResolution,
+                              AudioBillingConfiguration audioBillingConfiguration) {
+        /** 保持旧调用方不显式传 audioBillingConfiguration。 */
+        public ModelConfig(String id, String channelId, String modelName, String modelType,
+                           List<String> capabilities, Boolean defaultModel, Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost,
+                           Boolean thinkingEnabled, String reasoningEffort, String creditUnit, Integer requestConcurrency,
+                           JSONObject customBodyParameters, VideoBillingConfiguration videoBillingConfiguration, String displayName,
+                           String modelIcon, Boolean isCustomModel, Map<String, CustomModelGroupConfig> customModelConfig, Long ownerTeamId,
+                           Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                           ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
+                           ModelStatsDtos.ModelSuccessRateStats successRateStats,
+                           TextBillingConfiguration textBillingConfiguration,
+                           Boolean followOfficialSync, String officialSyncStatus, String officialSyncedAt,
+                           Boolean evolinkQualityAsResolution) {
+            this(id, channelId, modelName, modelType, capabilities, defaultModel, sortOrder, creditCost, thinkingEnabled,
+                    reasoningEffort, creditUnit, requestConcurrency, customBodyParameters, videoBillingConfiguration, displayName,
+                    modelIcon, isCustomModel, customModelConfig, ownerTeamId, convertImageSizeToPixels, imageSizeMappings,
+                    imageBillingConfiguration, enabled, description, successRateStats, textBillingConfiguration,
+                    followOfficialSync, officialSyncStatus, officialSyncedAt, evolinkQualityAsResolution, null);
+        }
         /** 保持旧调用方不显式传 evolinkQualityAsResolution。 */
         public ModelConfig(String id, String channelId, String modelName, String modelType,
                            List<String> capabilities, Boolean defaultModel, Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost,
@@ -410,7 +430,7 @@ public final class PersistenceDtos {
                                            @Min(value = 0, message = "business.modelCreditsMustNotBeNegative") @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal creditCost,
                                            Boolean thinkingEnabled,
                                            @Pattern(regexp = "default|low|medium|high|max", message = "business.thinkingIntensityMustBeHighOrMax") String reasoningEffort,
-                                           @Pattern(regexp = "generation|second|token", message = "business.billingUnitMustBeGenerationOrSecond") String creditUnit,
+                                           @Pattern(regexp = "generation|second|token|character", message = "business.billingUnitMustBeGenerationOrSecond") String creditUnit,
                                            @Min(value = 1, message = "business.modelConcurrencyMustBeAtLeast1") Integer requestConcurrency,
                                            JSONObject customBodyParameters,
                                            VideoBillingConfiguration videoBillingConfiguration,
@@ -422,7 +442,24 @@ public final class PersistenceDtos {
                                            ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
                                            TextBillingConfiguration textBillingConfiguration,
                                            Boolean followOfficialSync,
-                                           Boolean evolinkQualityAsResolution) {
+                                           Boolean evolinkQualityAsResolution,
+                                           AudioBillingConfiguration audioBillingConfiguration) {
+        /** 保持旧调用方不显式传 audioBillingConfiguration。 */
+        public CreateModelConfigRequest(String channelId, String modelName, String modelType, List<String> capabilities,
+                                        Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort,
+                                        String creditUnit, Integer requestConcurrency, JSONObject customBodyParameters,
+                                        VideoBillingConfiguration videoBillingConfiguration, String displayName, String modelIcon,
+                                        Boolean isCustomModel, Map<String, CustomModelGroupConfig> customModelConfig,
+                                        Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                                        ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
+                                        TextBillingConfiguration textBillingConfiguration,
+                                        Boolean followOfficialSync,
+                                        Boolean evolinkQualityAsResolution) {
+            this(channelId, modelName, modelType, capabilities, sortOrder, creditCost, thinkingEnabled, reasoningEffort,
+                    creditUnit, requestConcurrency, customBodyParameters, videoBillingConfiguration, displayName, modelIcon,
+                    isCustomModel, customModelConfig, convertImageSizeToPixels, imageSizeMappings, imageBillingConfiguration,
+                    enabled, description, textBillingConfiguration, followOfficialSync, evolinkQualityAsResolution, null);
+        }
         /** 保持旧调用方不显式传 evolinkQualityAsResolution。 */
         public CreateModelConfigRequest(String channelId, String modelName, String modelType, List<String> capabilities,
                                         Integer sortOrder, @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort,
@@ -532,7 +569,7 @@ public final class PersistenceDtos {
                                            @Min(value = 0, message = "business.modelCreditsMustNotBeNegative") @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) @JSONField(serializeUsing = CreditAmountWriter.class) BigDecimal creditCost,
                                            Boolean thinkingEnabled,
                                            @Pattern(regexp = "default|low|medium|high|max", message = "business.thinkingIntensityMustBeHighOrMax") String reasoningEffort,
-                                           @Pattern(regexp = "generation|second|token", message = "business.billingUnitMustBeGenerationOrSecond") String creditUnit,
+                                           @Pattern(regexp = "generation|second|token|character", message = "business.billingUnitMustBeGenerationOrSecond") String creditUnit,
                                            @Min(value = 1, message = "business.modelConcurrencyMustBeAtLeast1") Integer requestConcurrency,
                                            JSONObject customBodyParameters,
                                            VideoBillingConfiguration videoBillingConfiguration,
@@ -544,7 +581,23 @@ public final class PersistenceDtos {
                                            ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
                                            TextBillingConfiguration textBillingConfiguration,
                                            Boolean followOfficialSync,
-                                           Boolean evolinkQualityAsResolution) {
+                                           Boolean evolinkQualityAsResolution,
+                                           AudioBillingConfiguration audioBillingConfiguration) {
+        /** 保持旧调用方不显式传 audioBillingConfiguration。 */
+        public UpdateModelConfigRequest(String id, String modelType, List<String> capabilities, Integer sortOrder,
+                                        @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort, String creditUnit,
+                                        Integer requestConcurrency, JSONObject customBodyParameters, VideoBillingConfiguration videoBillingConfiguration,
+                                        String displayName, String modelIcon, Boolean isCustomModel, Map<String, CustomModelGroupConfig> customModelConfig,
+                                        Boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                                        ImageBillingConfiguration imageBillingConfiguration, Boolean enabled, String description,
+                                        TextBillingConfiguration textBillingConfiguration,
+                                        Boolean followOfficialSync,
+                                        Boolean evolinkQualityAsResolution) {
+            this(id, modelType, capabilities, sortOrder, creditCost, thinkingEnabled, reasoningEffort, creditUnit,
+                    requestConcurrency, customBodyParameters, videoBillingConfiguration, displayName, modelIcon, isCustomModel,
+                    customModelConfig, convertImageSizeToPixels, imageSizeMappings, imageBillingConfiguration, enabled,
+                    description, textBillingConfiguration, followOfficialSync, evolinkQualityAsResolution, null);
+        }
         /** 保持旧调用方不显式传 evolinkQualityAsResolution。 */
         public UpdateModelConfigRequest(String id, String modelType, List<String> capabilities, Integer sortOrder,
                                         @jakarta.validation.constraints.Digits(integer = 18, fraction = 6) BigDecimal creditCost, Boolean thinkingEnabled, String reasoningEffort, String creditUnit,

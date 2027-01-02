@@ -16,10 +16,16 @@ type ModelConfigImportModalProps = {
 };
 
 /** 把失败原因转换为界面文案。 */
+function modelTypeLabel(translate: ReturnType<typeof useTranslation>, modelType?: string) {
+    if (modelType === "image") return translate("appShell.imageModel");
+    if (modelType === "audio") return translate("appShell.audioModel");
+    return translate("appShell.videoModel");
+}
+
 function issueMessage(translate: ReturnType<typeof useTranslation>, issue: CustomModelTransferIssue, actualType?: string) {
     if (issue === "invalid-json") return translate("appShell.importConfigInvalidJson");
     if (issue === "invalid-payload") return translate("appShell.importConfigInvalidPayload");
-    if (issue === "model-type-mismatch") return translate("appShell.importConfigTypeMismatch", { value0: actualType === "image" ? translate("appShell.imageModel") : translate("appShell.videoModel") });
+    if (issue === "model-type-mismatch") return translate("appShell.importConfigTypeMismatch", { value0: modelTypeLabel(translate, actualType) });
     return "";
 }
 
@@ -35,7 +41,7 @@ export function ModelConfigImportModal({ target, onCancel, onImport }: ModelConf
     const targetModelType = target.modelType;
     const result = useMemo(() => parseCustomModelTransfer(text, targetModelType), [text, targetModelType]);
     const importPatch = result.ok ? result.patch : null;
-    const typeLabel = targetModelType === "image" ? translate("appShell.imageModel") : translate("appShell.videoModel");
+    const typeLabel = modelTypeLabel(translate, targetModelType);
 
     return (
         <Modal

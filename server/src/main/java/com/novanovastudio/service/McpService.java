@@ -156,6 +156,9 @@ public class McpService {
                         if (model.videoBillingConfiguration() != null) {
                             item.put("videoBillingConfiguration", model.videoBillingConfiguration());
                         }
+                        if (model.audioBillingConfiguration() != null) {
+                            item.put("audioBillingConfiguration", model.audioBillingConfiguration());
+                        }
                         if (model.videoGenerationConstraints() != null && !model.videoGenerationConstraints().isEmpty()) {
                             item.put("videoGenerationConstraints", model.videoGenerationConstraints());
                         }

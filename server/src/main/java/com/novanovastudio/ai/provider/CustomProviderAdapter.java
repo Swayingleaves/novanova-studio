@@ -191,7 +191,8 @@ public class CustomProviderAdapter implements AiProviderAdapter {
         }
         AtomicReference<JSONObject> speechResponse = new AtomicReference<>();
         return submitAndResolveResult(context, group, "text-to-speech", AiTaskTypes.AUDIO, List.of(), List.of(), List.of(), speechResponse)
-                .flatMap(result -> registerAudio(context, result, format, speechResponse.get()));
+                .flatMap(result -> registerAudio(context, result, format, speechResponse.get()))
+                .doOnNext(output -> MediaTokenBillingSupport.attachUsageAtPath(output, speechResponse.get(), group.usagePath()));
     }
 
     /**

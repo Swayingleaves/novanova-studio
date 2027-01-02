@@ -194,6 +194,7 @@ public final class RowMappers {
         record.setVideoBillingConfiguration(row.get("video_billing_configuration", String.class));
         record.setImageBillingConfiguration(row.get("image_billing_configuration", String.class));
         record.setTextBillingConfiguration(row.get("text_billing_configuration", String.class));
+        record.setAudioBillingConfiguration(optionalColumn(row, "audio_billing_configuration", String.class));
         record.setDisplayName(row.get("display_name", String.class));
         record.setModelIcon(row.get("model_icon", String.class));
         record.setDescription(row.get("description", String.class));

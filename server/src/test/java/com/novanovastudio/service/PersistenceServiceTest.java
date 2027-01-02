@@ -1740,6 +1740,32 @@ class PersistenceServiceTest {
         Assertions.assertEquals(2, listed.requestConcurrency());
     }
 
+    /** 视频模型未传同时并发数时应默认取10。 */
+    @Test
+    void shouldDefaultVideoModelRequestConcurrencyToTen() {
+        PersistenceRecords.UserAiChannelRecord channel = new PersistenceRecords.UserAiChannelRecord();
+        channel.setModels("[\"video-model\"]");
+        when(repository.getPlatformAiChannel("channel-1")).thenReturn(Mono.just(channel));
+        when(repository.createPlatformAiModelConfig(org.mockito.ArgumentMatchers.any(PersistenceRecords.UserAiModelConfigRecord.class))).thenReturn(Mono.empty());
+
+        JSONObject data = JSONObject.of(
+                "channelId", "channel-1",
+                "modelName", "video-model",
+                "modelType", "video",
+                "capabilities", List.of("text-to-video"),
+                "creditCost", 0,
+                "videoBillingConfiguration", new VideoBillingConfiguration(
+                        "generation", 3, null, java.util.Map.of("text-to-video", java.util.Map.of("720p", java.math.BigDecimal.ONE))));
+        PersistenceDtos.ModelConfig created = channelModelConfigService
+                .createModelConfig(data.to(PersistenceDtos.CreateModelConfigRequest.class)).block();
+
+        Assertions.assertNotNull(created);
+        Assertions.assertEquals(10, created.requestConcurrency());
+        ArgumentCaptor<PersistenceRecords.UserAiModelConfigRecord> captor = ArgumentCaptor.forClass(PersistenceRecords.UserAiModelConfigRecord.class);
+        verify(repository).createPlatformAiModelConfig(captor.capture());
+        Assertions.assertEquals(10, captor.getValue().getRequestConcurrency());
+    }
+
     /** 模型同时并发数小于1时应拒绝创建。 */
     @Test
     void shouldRejectModelRequestConcurrencyBelowOne() {

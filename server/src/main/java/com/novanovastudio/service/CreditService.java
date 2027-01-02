@@ -391,6 +391,29 @@ public class CreditService {
     }
 
     /**
+     * 按实际时长（秒）对音频任务执行多退少补结算。
+     * 复用幂等结算事务类型与原钱包路由，补扣允许扣成负数；未获取到有效时长时保留预扣不变。
+     *
+     * @param userId Long 用户ID
+     * @param taskId String AI任务ID
+     * @param taskType String 任务类型（audio）
+     * @param generationSource String 生成来源
+     * @param modelName String 模型名称
+     * @param preChargedCredits BigDecimal 预扣积分
+     * @param actualCredits BigDecimal 实际应扣积分
+     * @param durationEstimated boolean 是否因缺失实际时长而保留预扣
+     * @return Mono<BigDecimal> 最终结算积分
+     */
+    public Mono<BigDecimal> settleMediaTaskDurationUsage(Long userId, String taskId, String taskType,
+                                                         String generationSource, String modelName,
+                                                         BigDecimal preChargedCredits, BigDecimal actualCredits,
+                                                         boolean durationEstimated) {
+        return settleMediaTaskAdjustment(userId, taskId, taskType, generationSource, modelName,
+                preChargedCredits, actualCredits, 0L, 0L, durationEstimated,
+                "按秒结算退款", "按秒结算补扣");
+    }
+
+    /**
      * 按上游返回的实扣费用（如 EvoLink {@code usage.cost.cny}）对图片/视频任务执行多退少补结算。
      * 复用幂等结算事务类型与原钱包路由，补扣允许扣成负数。
      *

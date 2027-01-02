@@ -11,6 +11,7 @@ import {
     MODEL_ICON_OPTIONS,
     resolveModelIconByKey,
 } from "@/features/settings/components/model-icon";
+import { formatAudioBillingPriceBadge, resolveAudioBillingUnit } from "@/features/generation/lib/audio-billing";
 import { SEEDANCE_REFERENCE_LIMITS } from "@/features/generation/lib/seedance-video";
 import { resolveBillingMaximumDurationSeconds } from "@/features/generation/lib/video-billing";
 import { creditAmount, creditText, type CreditAmount } from "@/shared/lib/credit-amounts";
@@ -65,7 +66,7 @@ export function resolveActiveChannelId(
 
 export type ModelPickerGroupMode = "favorites" | "channel" | "model" | "billing";
 
-export type ModelBillingGroupId = "second" | "generation" | "token" | "other";
+export type ModelBillingGroupId = "second" | "generation" | "token" | "character" | "other";
 
 export type ModelBillingGroup = {
     billingId: ModelBillingGroupId;
@@ -73,12 +74,13 @@ export type ModelBillingGroup = {
     models: string[];
 };
 
-const MODEL_BILLING_GROUP_ORDER: readonly ModelBillingGroupId[] = ["second", "generation", "token", "other"];
+const MODEL_BILLING_GROUP_ORDER: readonly ModelBillingGroupId[] = ["second", "generation", "token", "character", "other"];
 
 const MODEL_BILLING_GROUP_LABELS: Record<ModelBillingGroupId, string> = {
     second: "按秒",
     generation: "按条",
     token: "按 Token",
+    character: "按万字",
     other: "其他",
 };
 
@@ -385,6 +387,15 @@ export function resolveModelBillingGroupId(
         return "other";
     }
 
+    if (effectiveType === "audio") {
+        if (!costEntry) return "other";
+        const unitKey = resolveAudioBillingUnit(costEntry.audioBillingConfiguration, costEntry.unit);
+        if (unitKey === "second") return "second";
+        if (unitKey === "token") return "token";
+        if (unitKey === "character") return "character";
+        return "generation";
+    }
+
     if (costEntry?.unit === "second") return "second";
     if (costEntry?.unit === "token") return "token";
     if (costEntry?.unit === "generation") return "generation";
@@ -520,7 +531,7 @@ export function isModelActualCostSettlement(
 function applyActualCostSettlementBadge(
     badge: ModelOptionPriceBadge | null,
     actualCost: boolean,
-    unit: "次" | "秒" | "1M Token",
+    unit: "次" | "秒" | "1M Token" | "万字",
     isTokenPriced = false,
 ): ModelOptionPriceBadge | null {
     if (!actualCost) return badge;
@@ -680,7 +691,17 @@ export function resolveModelOptionPrice(
         };
     }
 
-    // 4. 普通按次模型
+    // 4. 音频模型：支持按次、按秒、按 Token、按万字符四维计费徽章。
+    if (effectiveType === "audio") {
+        return formatAudioBillingPriceBadge(
+            costEntry?.audioBillingConfiguration,
+            costEntry?.credits,
+            actualCost,
+            costEntry?.unit,
+        );
+    }
+
+    // 5. 普通按次模型
     const unit = costEntry?.unit === "second" ? "秒" : "次";
     const baseAmount = parseValidCreditAmount(costEntry?.credits);
     if (!baseAmount) return applyActualCostSettlementBadge(null, actualCost, unit);
@@ -689,7 +710,7 @@ export function resolveModelOptionPrice(
 
 function buildPriceRangeBadge(
     amounts: Array<ReturnType<typeof creditAmount>>,
-    unit: "次" | "秒" | "1M Token",
+    unit: "次" | "秒" | "1M Token" | "万字",
     customTitle?: string,
 ): ModelOptionPriceBadge {
     let min = amounts[0];

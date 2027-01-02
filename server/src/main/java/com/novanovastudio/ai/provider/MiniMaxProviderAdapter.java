@@ -713,7 +713,8 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
         String trimmed = audio.trim();
         if (trimmed.regionMatches(true, 0, "http", 0, 4)) {
             return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.AUDIO, trimmed, AiMediaSupport.mimeForSpeechFormat(format), null, null, durationMs)
-                    .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
+                    .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)))
+                    .doOnNext(output -> MediaTokenBillingSupport.attachUsage(output, response));
         }
         byte[] bytes;
         try {
@@ -727,7 +728,8 @@ public class MiniMaxProviderAdapter implements AiProviderAdapter {
                 .subscribeOn(Schedulers.boundedElastic())
                 .flatMap(resolvedDuration -> mediaSupport.storeGeneratedMedia(context.task().getUserId(), AiTaskTypes.AUDIO, fileName, binary,
                         null, null, resolvedDuration != null && resolvedDuration < 0 ? null : resolvedDuration))
-                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
+                .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)))
+                .doOnNext(output -> MediaTokenBillingSupport.attachUsage(output, response));
     }
 
     private Integer probeSpeechDuration(byte[] data, String fileName) {

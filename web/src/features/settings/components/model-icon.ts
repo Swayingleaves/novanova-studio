@@ -16,7 +16,7 @@ export function resolveModelIcon(model: string, apiFormat?: ApiCallFormat): stri
     if (apiFormat === "dashscope") return "/icons/qwen.svg";
 
     const name = model.toLowerCase();
-    if (name.includes("qwen") || /(?:^|[^a-z0-9])wan(?:x)?(?=$|[^a-z0-9]|\d)/.test(name)) return "/icons/qwen.svg";
+    if (name.includes("qwen") || name.includes("happywan") || /(?:^|[^a-z0-9])wan(?:x)?(?=$|[^a-z0-9]|\d)/.test(name)) return "/icons/qwen.svg";
     if (name.includes("claude") || name.includes("anthropic")) return "/icons/claude.svg";
     if (name.includes("gemini") || name.includes("google")) return "/icons/gemini.svg";
     if (name.includes("gpt") || name.includes("openai")) return "/icons/openai.svg";

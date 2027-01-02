@@ -2,6 +2,7 @@ package com.novanovastudio.ai;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.dto.AudioBillingConfiguration;
 import com.novanovastudio.dto.ImageBillingConfiguration;
 import com.novanovastudio.dto.VideoBillingConfiguration;
 import java.math.BigDecimal;
@@ -198,5 +199,86 @@ class MediaTokenBillingSupportTest {
         Assertions.assertEquals(0, new BigDecimal("12").compareTo(usage2.getBigDecimal("billedSeconds")));
         Assertions.assertEquals(0, new BigDecimal("2.04").compareTo(usage2.getBigDecimal("creditsUsed")));
         Assertions.assertEquals(0, new BigDecimal("61.2").compareTo(usage2.getBigDecimal("creditsReserved")));
+    }
+
+    @Test
+    void shouldCalculateAudioSecondPreChargeAndBilledSecondsExtraction() {
+        AudioBillingConfiguration cfg = new AudioBillingConfiguration(
+                "second", new BigDecimal("1.5"), null, null, null, new BigDecimal("2"));
+
+        // 无参考时长按 1 秒估算 = 1.5，低于最低预扣 2 -> 2
+        BigDecimal noSource = MediaTokenBillingSupport.estimateAudioSecondPreCharge(cfg, null);
+        Assertions.assertEquals(0, new BigDecimal("2.000000").compareTo(noSource));
+
+        // 参考时长 3.2 秒 -> ceil = 4 秒 -> 6.0
+        BigDecimal withSource = MediaTokenBillingSupport.estimateAudioSecondPreCharge(cfg, 3.2d);
+        Assertions.assertEquals(0, new BigDecimal("6.000000").compareTo(withSource));
+
+        // 优先读取 usage.billedSeconds（保留小数）
+        JSONObject withBilled = JSON.parseObject("""
+                {
+                  "usage": {"billedSeconds": 12.5},
+                  "items": [{"durationMs": 3000}, {"durationMs": 4000}]
+                }
+                """);
+        Assertions.assertEquals(0, new BigDecimal("12.5").compareTo(MediaTokenBillingSupport.extractAudioBilledSeconds(withBilled)));
+        Assertions.assertEquals(0, new BigDecimal("18.750000").compareTo(
+                MediaTokenBillingSupport.calculateAudioSecondActualCredits(cfg, new BigDecimal("12.5"))));
+
+        // 无 billedSeconds 时汇总 items[].durationMs 向上取整整秒（3100 + 4000 = 7100ms -> 8s）
+        JSONObject multiTracks = JSON.parseObject("""
+                {"items": [{"durationMs": 3100}, {"durationMs": 4000}]}
+                """);
+        Assertions.assertEquals(0, new BigDecimal("8").compareTo(MediaTokenBillingSupport.extractAudioBilledSeconds(multiTracks)));
+
+        // 无 items 时读取 item.durationMs（1201ms -> 2s）
+        JSONObject singleItem = JSON.parseObject("""
+                {"item": {"durationMs": 1201}}
+                """);
+        Assertions.assertEquals(0, new BigDecimal("2").compareTo(MediaTokenBillingSupport.extractAudioBilledSeconds(singleItem)));
+
+        // 两者均无有效正值时返回 null，不编造兜底秒数
+        JSONObject missingDuration = JSON.parseObject("""
+                {"item": {"url": "https://example.com/a.mp3"}}
+                """);
+        Assertions.assertNull(MediaTokenBillingSupport.extractAudioBilledSeconds(missingDuration));
+    }
+
+    @Test
+    void shouldCalculateAudioTokenPreChargeActualAndCharacterCredits() {
+        AudioBillingConfiguration tokenCfg = new AudioBillingConfiguration(
+                "token", null, new BigDecimal("100"), new BigDecimal("500"), null, new BigDecimal("0.4"));
+
+        // promptLength=50 -> 预估输入 200, 输出 1000 -> (200*100 + 1000*500)/1_000_000 = 0.52
+        BigDecimal tokenPreCharge = MediaTokenBillingSupport.estimateAudioTokenPreCharge(tokenCfg, 50);
+        Assertions.assertEquals(0, new BigDecimal("0.520000").compareTo(tokenPreCharge));
+
+        // 实算 input+output: (300*100 + 2000*500)/1_000_000 = 1.03
+        MediaTokenBillingSupport.MediaTokenUsage splitUsage = new MediaTokenBillingSupport.MediaTokenUsage(300L, 0L, 0L, 2000L, 2300L);
+        Assertions.assertEquals(0, new BigDecimal("1.030000").compareTo(
+                MediaTokenBillingSupport.calculateAudioTokenActualCredits(tokenCfg, splitUsage)));
+
+        // 仅 totalTokens 时按输出单价计费: 4000*500/1_000_000 = 2.0
+        MediaTokenBillingSupport.MediaTokenUsage totalOnly = new MediaTokenBillingSupport.MediaTokenUsage(0L, 0L, 0L, 0L, 4000L);
+        Assertions.assertEquals(0, new BigDecimal("2.000000").compareTo(
+                MediaTokenBillingSupport.calculateAudioTokenActualCredits(tokenCfg, totalOnly)));
+
+        // 无 usage 返回 0
+        Assertions.assertEquals(0, BigDecimal.ZERO.compareTo(
+                MediaTokenBillingSupport.calculateAudioTokenActualCredits(tokenCfg, MediaTokenBillingSupport.MediaTokenUsage.EMPTY)));
+
+        // 按万字符计费 + Unicode 码点（"你好😀" 共 3 个码点，Java UTF-16 length 为 4）
+        AudioBillingConfiguration charCfg = new AudioBillingConfiguration(
+                "character", null, null, null, new BigDecimal("100"), null);
+        BigDecimal charCredits = MediaTokenBillingSupport.calculateAudioCharacterCredits(charCfg, "  你好😀  ");
+        // 100 * 3 / 10000 = 0.030000
+        Assertions.assertEquals(0, new BigDecimal("0.030000").compareTo(charCredits));
+
+        // 空文本无保底为 0，有保底时取保底
+        Assertions.assertEquals(0, BigDecimal.ZERO.compareTo(MediaTokenBillingSupport.calculateAudioCharacterCredits(charCfg, "   ")));
+        AudioBillingConfiguration charFloorCfg = new AudioBillingConfiguration(
+                "character", null, null, null, new BigDecimal("100"), new BigDecimal("0.5"));
+        Assertions.assertEquals(0, new BigDecimal("0.500000").compareTo(
+                MediaTokenBillingSupport.calculateAudioCharacterCredits(charFloorCfg, "你好😀")));
     }
 }

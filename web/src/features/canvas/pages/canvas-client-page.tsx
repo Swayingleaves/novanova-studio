@@ -10,6 +10,7 @@ import { modelCreditBalance, modelCreditRequirement } from "@/features/team/cred
 import { useTeamStore } from "@/features/team/stores/use-team-store";
 import { creditAmount, creditText } from "@/shared/lib/credit-amounts";
 import { hasPositiveTextBillingRate, type TokenUsageSummary } from "@/shared/lib/token-billing";
+import { countAudioPromptCodePoints, resolveAudioSourceDurationSeconds } from "@/features/generation/lib/audio-billing";
 import { requestCreditCost } from "@/features/generation/constants/credits";
 import { translateMessage as translate } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
@@ -7585,14 +7586,22 @@ function CanvasWorkspacePage() {
                 ),
             );
             try {
+                const sourceDurationSeconds = resolveAudioSourceDurationSeconds(seedAudioMode, referenceVideos, referenceAudios);
                 const taskParameters: Record<string, unknown> = seedAudioMode
                     ? {
                           seedAudio: buildSeedAudioTaskParameters(seedAudioMode, {
                               audioReferenceCount: referenceAudios.length,
                               settings: nextSeedAudioSettings,
                           }),
+                          ...(sourceDurationSeconds !== undefined ? { sourceDurationSeconds } : {}),
                       }
-                    : { speed, pitch, volume, language };
+                    : {
+                          speed,
+                          pitch,
+                          volume,
+                          language,
+                          ...(sourceDurationSeconds !== undefined ? { sourceDurationSeconds } : {}),
+                      };
                 const task = await createAiTask({
                     taskType: "audio",
                     prompt: mergedAudioContext.prompt.trim() || text,
@@ -7739,7 +7748,17 @@ function CanvasWorkspacePage() {
                                 continue;
                             }
                         }
-                        const credits = requestCreditCost({ modelCosts: effectiveConfig.modelCosts, model, taskType: "audio", count: 1 });
+                        const audioPrompt = ctx.prompt.trim() || prompt;
+                        const sourceDurationSeconds = resolveAudioSourceDurationSeconds(seedAudioMode, ctx.referenceVideos, ctx.referenceAudios);
+                        const credits = requestCreditCost({
+                            modelCosts: effectiveConfig.modelCosts,
+                            model,
+                            taskType: "audio",
+                            count: 1,
+                            prompt: audioPrompt,
+                            promptLength: countAudioPromptCodePoints(audioPrompt),
+                            sourceDurationSeconds,
+                        });
                         charges.push({ model, credits });
                         plans.push({
                             node,

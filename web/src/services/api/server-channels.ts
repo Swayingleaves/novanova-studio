@@ -4,7 +4,7 @@ import type { CreditAmount } from "@/shared/lib/credit-amounts";
 import type { ImageSizeMappings } from "@/features/generation/lib/image-size-mappings";
 import type { ObjectStorageConfig, ObjectStorageFile } from "@/shared/types/object-storage";
 import type { ReasoningEffort } from "@/features/settings/lib/model-thinking-configuration";
-import type { ApiCallFormat, CustomModelGroupConfig, ImageBillingConfiguration, ModelCreditUnit, TextBillingConfiguration, VideoBillingConfiguration, VideoGenerationConstraints, VideoGenerationMode } from "@/features/settings/stores/use-config-store";
+import type { ApiCallFormat, AudioBillingConfiguration, CustomModelGroupConfig, ImageBillingConfiguration, ModelCreditUnit, TextBillingConfiguration, VideoBillingConfiguration, VideoGenerationConstraints, VideoGenerationMode } from "@/features/settings/stores/use-config-store";
 import { serverGet, serverPost } from "@/services/api/server-request";
 import { resetRuntimeConfig } from "@/services/api/server-ai-task";
 
@@ -37,6 +37,7 @@ export type ServerAiModelList = {
         isCustomModel: boolean;
         videoGenerationConstraints: Partial<Record<VideoGenerationMode, VideoGenerationConstraints>>;
         imageBillingConfiguration: ImageBillingConfiguration | null;
+        audioBillingConfiguration?: AudioBillingConfiguration | null;
         textBillingConfiguration?: TextBillingConfiguration | null;
         icon: string | null;
         description?: string | null;
@@ -125,6 +126,7 @@ export type ServerModelConfig = {
     customBodyParameters: Record<string, unknown>;
     videoBillingConfiguration: VideoBillingConfiguration | null;
     imageBillingConfiguration: ImageBillingConfiguration | null;
+    audioBillingConfiguration?: AudioBillingConfiguration | null;
     textBillingConfiguration?: TextBillingConfiguration | null;
     displayName: string | null;
     modelIcon: string | null;
@@ -229,6 +231,7 @@ export function updateModelConfig(
         | "customBodyParameters"
         | "videoBillingConfiguration"
         | "imageBillingConfiguration"
+        | "audioBillingConfiguration"
         | "textBillingConfiguration"
         | "displayName"
         | "modelIcon"

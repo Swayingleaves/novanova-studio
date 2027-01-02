@@ -664,13 +664,15 @@ public class SeedanceProviderAdapter implements AiProviderAdapter {
                         .subscribeOn(Schedulers.boundedElastic())
                         .flatMap(resolvedDuration -> mediaSupport.storeGeneratedMedia(context.task().getUserId(), AiTaskTypes.AUDIO, fileName, binary,
                                 null, null, resolvedDuration != null && resolvedDuration < 0 ? null : resolvedDuration))
-                        .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
+                        .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)))
+                        .doOnNext(output -> MediaTokenBillingSupport.attachUsage(output, response));
             }
         }
         String url = response.getString("url");
         if (url != null && url.trim().regionMatches(true, 0, "http", 0, 4)) {
             return mediaSupport.storeGeneratedMediaUrl(context.task().getUserId(), AiTaskTypes.AUDIO, url.trim(), AiMediaSupport.mimeForSpeechFormat(format), null, null, durationMs)
-                    .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
+                    .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)))
+                    .doOnNext(output -> MediaTokenBillingSupport.attachUsage(output, response));
         }
         return Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, SystemMessage.of("business.seedanceSpeechReturnedNoAudio")));
     }

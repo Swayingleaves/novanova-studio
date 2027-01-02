@@ -45,6 +45,7 @@ import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.config.NovanovaProperties;
 import com.novanovastudio.dto.AiTaskDtos;
+import com.novanovastudio.dto.AudioBillingConfiguration;
 import com.novanovastudio.dto.GenerationStyleDtos;
 import com.novanovastudio.dto.ImageBillingConfiguration;
 import com.novanovastudio.dto.PersistenceDtos;
@@ -1376,7 +1377,8 @@ public class AiTaskService {
                                                 StringUtils.hasText(config.displayName()) ? config.displayName() : config.modelName(), config.modelType(), channel.name(), channel.apiFormat(), config.defaultModel(),
                                                 config.creditCost(), config.creditUnit(), config.capabilities(), config.videoBillingConfiguration(), config.modelIcon(), config.ownerTeamId(), config.imageBillingConfiguration(),
                                                 Boolean.TRUE.equals(config.isCustomModel()), VideoGenerationConstraintSupport.constraintsByMode(config.customModelConfig()), config.description(),
-                                                statsByModelConfigId.get(config.id()), config.textBillingConfiguration(), actualCostSettlement);
+                                                statsByModelConfigId.get(config.id()), config.textBillingConfiguration(), actualCostSettlement,
+                                                config.audioBillingConfiguration());
                                     })
                                     .orElse(null))
                             .filter(java.util.Objects::nonNull)
@@ -1839,7 +1841,8 @@ public class AiTaskService {
                             Boolean.TRUE.equals(selectedConfig.isCustomModel()), selectedConfig.customModelConfig(),
                             TYPE_IMAGE.equals(capability) && Boolean.TRUE.equals(selectedConfig.convertImageSizeToPixels()), selectedConfig.imageSizeMappings(),
                             selectedConfig.imageBillingConfiguration(), selectedConfig.textBillingConfiguration(),
-                            TYPE_IMAGE.equals(capability) && Boolean.TRUE.equals(selectedConfig.evolinkQualityAsResolution()));
+                            TYPE_IMAGE.equals(capability) && Boolean.TRUE.equals(selectedConfig.evolinkQualityAsResolution()),
+                            TYPE_AUDIO.equals(capability) ? selectedConfig.audioBillingConfiguration() : null);
                 });
     }
 
@@ -1879,7 +1882,8 @@ public class AiTaskService {
                             Boolean.TRUE.equals(modelConfig.isCustomModel()), modelConfig.customModelConfig(),
                             TYPE_IMAGE.equals(task.getTaskType()) && Boolean.TRUE.equals(modelConfig.convertImageSizeToPixels()), modelConfig.imageSizeMappings(),
                             modelConfig.imageBillingConfiguration(), modelConfig.textBillingConfiguration(),
-                            TYPE_IMAGE.equals(task.getTaskType()) && Boolean.TRUE.equals(modelConfig.evolinkQualityAsResolution()));
+                            TYPE_IMAGE.equals(task.getTaskType()) && Boolean.TRUE.equals(modelConfig.evolinkQualityAsResolution()),
+                            TYPE_AUDIO.equals(task.getTaskType()) ? modelConfig.audioBillingConfiguration() : null);
                 });
     }
 
@@ -2173,6 +2177,25 @@ public class AiTaskService {
         }
         if (TYPE_VIDEO.equals(request.taskType())) {
             return validateVideoTask(request, resolvedModel).chargedCredits();
+        }
+        // 音频模型按多维计费配置（按秒 / 按百万 Token / 按万字符）计算预扣或确定性扣费；未配置或按次时走下方 creditCost 按次逻辑。
+        if (TYPE_AUDIO.equals(request.taskType())) {
+            AudioBillingConfiguration audioBillingConfiguration = resolvedModel.audioBillingConfiguration();
+            if (audioBillingConfiguration != null) {
+                if (audioBillingConfiguration.isSecondBilling()) {
+                    return MediaTokenBillingSupport.estimateAudioSecondPreCharge(
+                            audioBillingConfiguration, resolveAudioSourceDurationSeconds(request.parameters()));
+                }
+                if (audioBillingConfiguration.isTokenBilling()) {
+                    // 与前端 countAudioPromptCodePoints 及按万字符计费保持一致，按 Unicode 码点数统计提示词长度。
+                    String trimmedPrompt = request.prompt() == null ? "" : request.prompt().trim();
+                    int promptLength = trimmedPrompt.codePointCount(0, trimmedPrompt.length());
+                    return MediaTokenBillingSupport.estimateAudioTokenPreCharge(audioBillingConfiguration, promptLength);
+                }
+                if (audioBillingConfiguration.isCharacterBilling()) {
+                    return MediaTokenBillingSupport.calculateAudioCharacterCredits(audioBillingConfiguration, request.prompt());
+                }
+            }
         }
         BigDecimal unitCost = resolvedModel.creditCost();
         // 配置了按 Token 计费的图片模型按张数/分辨率/提示词/参考图估算预扣积分；否则按清晰度或单价按次计费。
@@ -2533,6 +2556,19 @@ public class AiTaskService {
                         channel.apiFormat(), task.getId(), resolvedModel.model());
             }
         }
+        // 音频模型未命中 Evolink 实扣时，按音频计费配置决定是否执行按秒或按 Token 多退少补。
+        if (isAudioTask) {
+            AudioBillingConfiguration audioBilling = resolvedModel == null ? null : resolvedModel.audioBillingConfiguration();
+            if (audioBilling == null) {
+                return Mono.just(result);
+            }
+            if (audioBilling.isSecondBilling()) {
+                return settleAudioDurationBilling(task, request, resolvedModel, audioBilling, result);
+            }
+            if (!audioBilling.isTokenBilling()) {
+                return Mono.just(result);
+            }
+        }
         if (!isMediaTokenBilling(task.getTaskType(), resolvedModel)) {
             return Mono.just(result);
         }
@@ -2544,6 +2580,8 @@ public class AiTaskService {
             actualCredits = preChargedCredits;
         } else if (TYPE_IMAGE.equals(task.getTaskType())) {
             actualCredits = MediaTokenBillingSupport.calculateImageActualCredits(resolvedModel.imageBillingConfiguration(), usage);
+        } else if (isAudioTask) {
+            actualCredits = MediaTokenBillingSupport.calculateAudioTokenActualCredits(resolvedModel.audioBillingConfiguration(), usage);
         } else {
             String mode = VideoGenerationMode.defaultIfBlank(request.videoGenerationMode());
             String resolution = videoResolution(request.parameters());
@@ -2609,6 +2647,64 @@ public class AiTaskService {
         }
     }
 
+    /**
+     * 对按秒计费的音频任务执行完成后多退少补结算，写入 {@code result.durationSettlement}。
+     * <p>
+     * 优先使用 {@code result.usage.billedSeconds}，缺失时汇总输出音轨 {@code durationMs} 向上取整整秒；
+     * 两者均无有效正值时标记 {@code durationEstimated = true} 并保留预扣不变。
+     */
+    private Mono<JSONObject> settleAudioDurationBilling(AiGenerationTask task,
+                                                        AiTaskDtos.CreateAiTaskRequest request,
+                                                        ResolvedModel resolvedModel,
+                                                        AudioBillingConfiguration audioBilling,
+                                                        JSONObject result) {
+        BigDecimal preChargedCredits = readPreChargedCredits(task, request, resolvedModel);
+        BigDecimal billedSeconds = MediaTokenBillingSupport.extractAudioBilledSeconds(result);
+        boolean durationEstimated = billedSeconds == null || billedSeconds.compareTo(BigDecimal.ZERO) <= 0;
+        BigDecimal actualCredits = durationEstimated
+                ? preChargedCredits
+                : MediaTokenBillingSupport.calculateAudioSecondActualCredits(audioBilling, billedSeconds);
+        return creditService.settleMediaTaskDurationUsage(
+                        task.getUserId(), task.getId(), task.getTaskType(),
+                        request.generationSource(), resolvedModel.model(),
+                        preChargedCredits, actualCredits, durationEstimated)
+                .map(settledCredits -> {
+                    Map<String, Object> settlement = new LinkedHashMap<>();
+                    settlement.put("preChargedCredits", CreditAmounts.text(preChargedCredits));
+                    settlement.put("actualCredits", CreditAmounts.text(settledCredits));
+                    settlement.put("deltaCredits", CreditAmounts.text(CreditAmounts.of(settledCredits.subtract(preChargedCredits))));
+                    settlement.put("billedSeconds", durationEstimated ? null : billedSeconds.stripTrailingZeros().toPlainString());
+                    settlement.put("durationEstimated", durationEstimated);
+                    result.put("durationSettlement", settlement);
+                    log.info("音频按秒结算完成: taskId={}, model={}, billedSeconds={}, durationEstimated={}, preCharged={}, settled={}",
+                            task.getId(), resolvedModel.model(), settlement.get("billedSeconds"), durationEstimated, preChargedCredits, settledCredits);
+                    return result;
+                });
+    }
+
+    /**
+     * 从音频任务请求参数中提取可选输入参考时长（秒），用于按秒计费提交预扣。
+     */
+    private static Double resolveAudioSourceDurationSeconds(Map<String, Object> parameters) {
+        if (parameters == null || parameters.isEmpty()) {
+            return null;
+        }
+        Double source = parsePositiveDouble(parameters.get("sourceDurationSeconds"));
+        return source != null ? source : parsePositiveDouble(parameters.get("durationSeconds"));
+    }
+
+    private static Double parsePositiveDouble(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            double parsed = value instanceof Number number ? number.doubleValue() : Double.parseDouble(String.valueOf(value).trim());
+            return Double.isFinite(parsed) && parsed > 0d ? parsed : null;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
     private static boolean isMediaTokenBilling(String taskType, ResolvedModel resolvedModel) {
         if (resolvedModel == null) {
             return false;
@@ -2618,6 +2714,9 @@ public class AiTaskService {
         }
         if (TYPE_VIDEO.equals(taskType)) {
             return resolvedModel.videoBillingConfiguration() != null && resolvedModel.videoBillingConfiguration().isTokenBilling();
+        }
+        if (TYPE_AUDIO.equals(taskType)) {
+            return resolvedModel.audioBillingConfiguration() != null && resolvedModel.audioBillingConfiguration().isTokenBilling();
         }
         return false;
     }
@@ -3203,7 +3302,22 @@ public class AiTaskService {
                                  boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
                                  ImageBillingConfiguration imageBillingConfiguration,
                                  TextBillingConfiguration textBillingConfiguration,
-                                 boolean evolinkQualityAsResolution) {
+                                 boolean evolinkQualityAsResolution,
+                                 AudioBillingConfiguration audioBillingConfiguration) {
+        /** 兼容既有多参数反射调用（未携带 audioBillingConfiguration）。 */
+        ResolvedModel(AiTaskDtos.AiChannelConfig channel, String model, String modelConfigId, BigDecimal creditCost,
+                      String creditUnit, List<String> capabilities, VideoBillingConfiguration videoBillingConfiguration,
+                      boolean thinkingEnabled, String reasoningEffort, JSONObject customBodyParameters,
+                      boolean isCustomModel, Map<String, PersistenceDtos.CustomModelGroupConfig> customModelConfig,
+                      boolean convertImageSizeToPixels, Map<String, Map<String, String>> imageSizeMappings,
+                      ImageBillingConfiguration imageBillingConfiguration,
+                      TextBillingConfiguration textBillingConfiguration,
+                      boolean evolinkQualityAsResolution) {
+            this(channel, model, modelConfigId, creditCost, creditUnit, capabilities, videoBillingConfiguration,
+                    thinkingEnabled, reasoningEffort, customBodyParameters, isCustomModel, customModelConfig,
+                    convertImageSizeToPixels, imageSizeMappings, imageBillingConfiguration, textBillingConfiguration,
+                    evolinkQualityAsResolution, null);
+        }
         /** 兼容既有多参数反射调用（未携带 evolinkQualityAsResolution）。 */
         ResolvedModel(AiTaskDtos.AiChannelConfig channel, String model, String modelConfigId, BigDecimal creditCost,
                       String creditUnit, List<String> capabilities, VideoBillingConfiguration videoBillingConfiguration,

@@ -33,6 +33,9 @@ test("resolveModelIcon 为 Qwen 和 Wan 系列模型显示 Qwen 图标", () => {
     assert.equal(resolveModelIcon("wan2.2-t2v"), "/icons/qwen.svg");
     assert.equal(resolveModelIcon("WanX-v1"), "/icons/qwen.svg");
     assert.equal(resolveModelIcon("my-wan-video-model"), "/icons/qwen.svg");
+    assert.equal(resolveModelIcon("HappyWan-480"), "/icons/qwen.svg");
+    assert.equal(resolveModelIcon("happywan-t-1080"), "/icons/qwen.svg");
+    assert.equal(resolveModelIcon("my-HappyWan-pro"), "/icons/qwen.svg");
     assert.equal(resolveModelIcon("want-video-model"), "");
 });
 

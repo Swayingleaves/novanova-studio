@@ -692,3 +692,53 @@ test("多退少补模式下价格徽章改为预扣语义且 0 积分不显示�
     assert.equal(normal?.label, "2/次");
     assert.equal(normal?.actualCostSettlement, undefined);
 });
+
+test("音频模型支持按秒 / 按条 / 按 Token / 按万字分组与价格徽章", () => {
+    const config = {
+        channels: [{ id: "ch-a", name: "渠道A", baseUrl: "", apiKey: "", apiFormat: "evolink" as const, models: ["a-gen", "a-sec", "a-tok", "a-char"] }],
+        modelCosts: [
+            { model: "ch-a::a-gen", taskType: "audio" as const, credits: "3", unit: "generation" as const },
+            {
+                model: "ch-a::a-sec",
+                taskType: "audio" as const,
+                credits: "0",
+                unit: "second" as const,
+                audioBillingConfiguration: { billingUnit: "second" as const, creditsPerSecond: "0.5" },
+            },
+            {
+                model: "ch-a::a-tok",
+                taskType: "audio" as const,
+                credits: "0",
+                unit: "token" as const,
+                audioBillingConfiguration: { billingUnit: "token" as const, inputCreditsPerMillion: "10", outputCreditsPerMillion: "20" },
+            },
+            {
+                model: "ch-a::a-char",
+                taskType: "audio" as const,
+                credits: "0",
+                unit: "character" as const,
+                audioBillingConfiguration: { billingUnit: "character" as const, creditsPerTenThousandCharacters: "12" },
+            },
+        ],
+        videoModelBillingConfigurations: [],
+    };
+    const groups = groupModelOptionsByBillingUnit(
+        ["ch-a::a-char", "ch-a::a-tok", "ch-a::a-gen", "ch-a::a-sec"],
+        config,
+        "audio",
+        "其他",
+    );
+    assert.deepEqual(
+        groups.map((group) => [group.billingId, group.billingName, group.models]),
+        [
+            ["second", "按秒", ["ch-a::a-sec"]],
+            ["generation", "按条", ["ch-a::a-gen"]],
+            ["token", "按 Token", ["ch-a::a-tok"]],
+            ["character", "按万字", ["ch-a::a-char"]],
+        ],
+    );
+    assert.equal(resolveModelOptionPrice(config, "ch-a::a-gen", "audio")?.label, "3/次");
+    assert.equal(resolveModelOptionPrice(config, "ch-a::a-sec", "audio")?.label, "0.5/秒");
+    assert.equal(resolveModelOptionPrice(config, "ch-a::a-tok", "audio")?.label, "入10/出20 · 1M");
+    assert.equal(resolveModelOptionPrice(config, "ch-a::a-char", "audio")?.label, "12/万字");
+});

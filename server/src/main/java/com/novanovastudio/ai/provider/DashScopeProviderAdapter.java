@@ -732,7 +732,8 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
             String mimeType = "mp3".equals(format) ? "audio/mpeg" : "audio/wav";
             return mediaSupport.storeGeneratedMediaUrl(
                             context.task().getUserId(), AiTaskTypes.AUDIO, audioUrl, mimeType, null, null, null)
-                    .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
+                    .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)))
+                    .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, response));
         }
         String base64 = TextUtils.firstNonEmpty(audio.getString("data"));
         if (StringUtils.hasText(base64)) {
@@ -743,7 +744,8 @@ public class DashScopeProviderAdapter implements AiProviderAdapter {
                     .flatMap(durationMs -> mediaSupport.storeGeneratedMedia(
                             context.task().getUserId(), AiTaskTypes.AUDIO, "speech.wav", binary,
                             null, null, durationMs != null && durationMs < 0 ? null : durationMs))
-                    .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)));
+                    .map(media -> AiJsonUtils.jsonObject(Map.of("item", media)))
+                    .doOnNext(result -> MediaTokenBillingSupport.attachUsage(result, response));
         }
         return Mono.error(AiErrorSupport.malformedResponse("execution"));
     }

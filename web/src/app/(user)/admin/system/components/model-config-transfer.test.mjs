@@ -154,3 +154,68 @@ test("非法 JSON 与错误结构给出明确失败原因", () => {
     assert.equal(parseCustomModelTransfer(JSON.stringify({ modelType: "video", capabilities: [], customModelConfig: {} }), "video").issue, "invalid-payload");
     assert.equal(parseCustomModelTransfer(JSON.stringify({ kind: "other", modelType: "video", capabilities: [], customModelConfig: {} }), "video").issue, "invalid-payload");
 });
+
+test("音频模型支持按秒 / 按 Token / 按万字符配置导出与导入 round-trip", () => {
+    const audioBase = {
+        ...videoConfig(),
+        modelType: "audio",
+        capabilities: ["video-to-audio", "audio-separation"],
+        creditUnit: "second",
+        creditCost: "0",
+        videoBillingConfiguration: null,
+        imageBillingConfiguration: null,
+        audioBillingConfiguration: {
+            billingUnit: "second",
+            creditsPerSecond: "0.8",
+            minimumPreChargeCredits: "2",
+        },
+        customModelConfig: {
+            "video-to-audio": group({ requestPath: "/v1/audio", audioResponseFormat: "wav", audioResultDelivery: "json" }),
+        },
+    };
+    const json = buildCustomModelTransferJson(audioBase);
+    const parsed = JSON.parse(json);
+    assert.equal(parsed.modelType, "audio");
+    assert.equal(parsed.creditUnit, "second");
+
+    const imported = parseCustomModelTransfer(json, "audio");
+    assert.equal(imported.ok, true);
+    assert.equal(imported.summary.modelType, "audio");
+    assert.equal(imported.summary.priceCount, 1);
+    assert.equal(imported.patch.creditUnit, "second");
+    assert.deepEqual(imported.patch.capabilities, ["video-to-audio", "audio-separation"]);
+    assert.deepEqual(imported.patch.audioBillingConfiguration, {
+        billingUnit: "second",
+        creditsPerSecond: "0.8",
+        minimumPreChargeCredits: "2",
+    });
+    assert.equal(imported.patch.customModelConfig["video-to-audio"].audioResponseFormat, "wav");
+    assert.equal(imported.patch.customModelConfig["video-to-audio"].audioResultDelivery, "json");
+    assert.equal(imported.patch.videoBillingConfiguration, null);
+    assert.equal(imported.patch.imageBillingConfiguration, null);
+
+    // 按万字符 round-trip
+    const charJson = buildCustomModelTransferJson({
+        ...audioBase,
+        creditUnit: "character",
+        audioBillingConfiguration: {
+            billingUnit: "character",
+            creditsPerTenThousandCharacters: "15",
+            minimumPreChargeCredits: "0.05",
+        },
+    });
+    const charImported = parseCustomModelTransfer(charJson, "audio");
+    assert.equal(charImported.ok, true);
+    assert.equal(charImported.patch.creditUnit, "character");
+    assert.deepEqual(charImported.patch.audioBillingConfiguration, {
+        billingUnit: "character",
+        creditsPerTenThousandCharacters: "15",
+        minimumPreChargeCredits: "0.05",
+    });
+
+    // 跨类型导入拒绝
+    const mismatch = parseCustomModelTransfer(json, "video");
+    assert.equal(mismatch.ok, false);
+    assert.equal(mismatch.issue, "model-type-mismatch");
+    assert.equal(mismatch.actualType, "audio");
+});

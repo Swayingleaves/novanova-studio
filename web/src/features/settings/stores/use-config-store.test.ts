@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ModelChannel } from "./use-config-store";
-import { configFromModelConfigs, normalizeServerModelConfig, selectableModelsByCapability, useConfigStore } from "./use-config-store";
+import { configFromModelConfigs, normalizeModelRequestConcurrency, normalizeServerModelConfig, selectableModelsByCapability, useConfigStore } from "./use-config-store";
 import type { ServerModelConfig } from "@/services/api/server-channels";
 
 /** 构造模型配置，只声明与用例相关的字段。 */
@@ -118,4 +118,10 @@ test("未显式勾选默认模型时，临时切换图片或视频模型不会�
     assert.equal(updated.videoModel, "channel::vid-b");
     assert.equal(updated.defaultImageModel, "channel::img-a");
     assert.equal(updated.defaultVideoModel, "channel::vid-a");
+});
+
+test("模型同时并发数归一化时视频模型默认10，其余模型默认1", () => {
+    assert.equal(normalizeModelRequestConcurrency(undefined, "video"), 10);
+    assert.equal(normalizeModelRequestConcurrency(undefined, "image"), 1);
+    assert.equal(normalizeModelRequestConcurrency(3, "video"), 3);
 });

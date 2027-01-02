@@ -42,6 +42,7 @@ import { reconcileImageResolutionForModel, resolveSupportedImageResolution } fro
 import { IMAGE_RESOLUTIONS, type ImageResolution } from "@/features/generation/lib/image-size-mappings";
 import { normalizeVideoGenerationCount } from "@/features/generation/components/video-settings-panel";
 import { modelCreditBalance } from "@/features/team/credit-balance";
+import { formatAudioPreChargeTooltip, isAudioPostSettlementBilling, resolveAudioSourceDurationSeconds } from "@/features/generation/lib/audio-billing";
 import { CreditCostDisplay, formatActualCostSettlementTooltip, requestCreditCost } from "@/features/generation/constants/credits";
 import { availableVideoModelsForMode, quoteVideoGeneration, reconcileVideoSettingsForModel } from "@/features/generation/lib/video-billing";
 import { probeVideoDurationSeconds } from "@/features/generation/lib/video-duration";
@@ -313,6 +314,20 @@ export function CanvasNodePromptPanel({
     const spaceBrand = useSpaceBrand();
     const myPassQuery = useMyImagePass();
     const myPass = myPassQuery.data;
+    const audioBillingEntry =
+        mode === "audio"
+            ? config.modelCosts.find((item) => item.model === config.model && item.taskType === "audio")
+            : undefined;
+    const audioSourceDurationSeconds = useMemo(() => {
+        if (mode !== "audio") return undefined;
+        const videos = displayReferences
+            .filter((item) => item.reference.kind === "video")
+            .map((item) => item.reference);
+        const audios = displayReferences
+            .filter((item) => item.reference.kind === "audio")
+            .map((item) => item.reference);
+        return resolveAudioSourceDurationSeconds(seedAudioMode, videos, audios);
+    }, [displayReferences, mode, seedAudioMode]);
     const rawCreditCost =
         mode === "video"
             ? videoQuote?.available
@@ -324,6 +339,9 @@ export function CanvasNodePromptPanel({
                   taskType: mode,
                   count: mode === "image" ? config.count : 1,
                   resolution: mode === "image" ? config.imageResolution : undefined,
+                  prompt: mode === "audio" ? prompt : undefined,
+                  promptLength: mode === "audio" ? Array.from(prompt.trim()).length : undefined,
+                  sourceDurationSeconds: mode === "audio" ? audioSourceDurationSeconds : undefined,
               });
     const imagePassCovered =
         mode === "image" &&
@@ -345,13 +363,21 @@ export function CanvasNodePromptPanel({
             ? `${myPass.productName}生效中 · 今日剩余 ${myPass.remainingToday} / ${myPass.dailyLimit} 张`
             : undefined;
     const activeBillingModel = mode === "video" ? (config.videoModel || config.model) : config.model;
+    const modelActualCostSettlement = isModelActualCostSettlement(config, activeBillingModel, mode);
+    const audioPostSettlement =
+        mode === "audio" &&
+        isAudioPostSettlementBilling(audioBillingEntry?.audioBillingConfiguration, audioBillingEntry?.unit);
     const actualCostSettlement =
         (mode === "image" || mode === "audio" || (mode === "video" && !motionCapture)) &&
         !imagePassCovered &&
         creditCost !== null &&
-        isModelActualCostSettlement(config, activeBillingModel, mode);
+        (modelActualCostSettlement || audioPostSettlement);
     const actualCostTooltip =
-        actualCostSettlement && creditCost !== null ? formatActualCostSettlementTooltip(creditCost) : undefined;
+        actualCostSettlement && creditCost !== null
+            ? mode === "audio"
+                ? formatAudioPreChargeTooltip(creditCost, audioBillingEntry?.audioBillingConfiguration, modelActualCostSettlement, audioBillingEntry?.unit)
+                : formatActualCostSettlementTooltip(creditCost)
+            : undefined;
 
     const balanceCheckEnabled =
         !isRunning && mode !== "text" && !imagePassCovered && config.modelCosts.some((item) => item.model === config.model && item.taskType === mode);

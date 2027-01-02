@@ -25,7 +25,16 @@ export type { OffPeakPricingConfiguration, PeakTimeWindow, StoryBibleCapacityCon
 
 export type ApiCallFormat = "openai" | "pixelrouter" | "martllm" | "openrouter" | "nana" | "newapi" | "evolink" | "imagineart" | "gemini" | "agnes" | "anthropic" | "seedance" | "minimax" | "dashscope" | "loopling" | "custom";
 export type ModelCapability = "image" | "video" | "text" | "audio";
-export type ModelCreditUnit = "generation" | "second" | "token";
+export type ModelCreditUnit = "generation" | "second" | "token" | "character";
+export type AudioBillingUnit = "generation" | "second" | "token" | "character";
+export interface AudioBillingConfiguration {
+    billingUnit: AudioBillingUnit;
+    creditsPerSecond?: CreditAmount | null;
+    inputCreditsPerMillion?: CreditAmount | null;
+    outputCreditsPerMillion?: CreditAmount | null;
+    creditsPerTenThousandCharacters?: CreditAmount | null;
+    minimumPreChargeCredits?: CreditAmount | null;
+}
 export type VideoGenerationMode = "text-to-video" | "image-to-video" | "reference-to-video" | "first-last-frame-to-video" | "video-upscale" | "deep-motion-capture";
 export type VideoResolution = "auto" | "480p" | "720p" | "768p" | "1080p" | "1088p" | "1440p" | "2k" | "4k";
 export type NanaVideoProtocol = "openai" | "seedance" | "dashscope" | "kling";
@@ -196,6 +205,7 @@ export type AiConfig = {
         unit: ModelCreditUnit;
         resolutionPrices?: Partial<Record<ImageResolution, CreditAmount>>;
         imageBillingConfiguration?: ImageBillingConfiguration | null;
+        audioBillingConfiguration?: AudioBillingConfiguration | null;
         textBillingConfiguration?: TextBillingConfiguration | null;
         isCustomModel?: boolean;
         actualCostSettlement?: boolean;
@@ -800,6 +810,7 @@ export function configFromModelConfigs(channels: ModelChannel[], modelConfigs: S
                 unit: normalizeModelCreditUnit(item.creditUnit, item.modelType),
                 resolutionPrices: item.imageBillingConfiguration?.resolutionPrices,
                 imageBillingConfiguration: item.modelType === "image" ? (item.imageBillingConfiguration ?? null) : null,
+                audioBillingConfiguration: item.modelType === "audio" ? (item.audioBillingConfiguration ?? null) : null,
                 textBillingConfiguration: item.modelType === "text" ? (item.textBillingConfiguration ?? null) : null,
                 isCustomModel: Boolean(item.isCustomModel),
                 actualCostSettlement,
@@ -853,6 +864,7 @@ export function configFromServerModels(modelList: ServerAiModelList | null) {
             unit: normalizeModelCreditUnit(model.creditUnit, model.capability as ModelCapability),
             resolutionPrices: model.imageBillingConfiguration?.resolutionPrices,
             imageBillingConfiguration: model.capability === "image" ? (model.imageBillingConfiguration ?? null) : null,
+            audioBillingConfiguration: model.capability === "audio" ? (model.audioBillingConfiguration ?? null) : null,
             textBillingConfiguration: model.capability === "text" ? (model.textBillingConfiguration ?? null) : null,
             isCustomModel: Boolean(model.isCustomModel),
             actualCostSettlement: Boolean(model.actualCostSettlement),
@@ -959,9 +971,13 @@ function normalizeApiFormat(value: unknown): ApiCallFormat {
     return "openai";
 }
 
-/** 归一化模型计费单位：文本固定 token，图片支持 generation/token，视频支持 generation/second/token，其余按次 generation。 */
+/** 归一化模型计费单位：文本固定 token，图片支持 generation/token，视频支持 generation/second/token，音频支持 generation/second/token/character。 */
 export function normalizeModelCreditUnit(value: unknown, modelType: ModelCapability): ModelCreditUnit {
     if (modelType === "text") return "token";
+    if (modelType === "audio") {
+        if (value === "second" || value === "token" || value === "character") return value;
+        return "generation";
+    }
     if (value === "token" && (modelType === "image" || modelType === "video")) return "token";
     return modelType === "video" && value === "second" ? "second" : "generation";
 }
@@ -978,7 +994,7 @@ export function normalizeServerModelConfig(config: ServerModelConfig): ServerMod
         enabled: config.enabled !== false,
         customModelConfig: config.customModelConfig || {},
         creditUnit: normalizeModelCreditUnit(config.creditUnit, config.modelType),
-        requestConcurrency: normalizeModelRequestConcurrency(config.requestConcurrency),
+        requestConcurrency: normalizeModelRequestConcurrency(config.requestConcurrency, config.modelType),
         convertImageSizeToPixels: config.modelType === "image" && Boolean(config.convertImageSizeToPixels),
         evolinkQualityAsResolution: config.modelType === "image" && Boolean(config.evolinkQualityAsResolution),
         imageSizeMappings: config.modelType === "image" ? cloneImageSizeMappings(config.imageSizeMappings) : null,
@@ -988,6 +1004,9 @@ export function normalizeServerModelConfig(config: ServerModelConfig): ServerMod
                   resolutionPrices: { ...(config.imageBillingConfiguration.resolutionPrices || {}) },
               }
             : null,
+        audioBillingConfiguration: config.modelType === "audio" && config.audioBillingConfiguration
+            ? { ...config.audioBillingConfiguration }
+            : null,
         textBillingConfiguration: config.modelType === "text" ? (config.textBillingConfiguration ?? null) : null,
     };
 }
@@ -996,9 +1015,10 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-/** 归一化模型同时并发数，缺省时使用默认值1。 */
-export function normalizeModelRequestConcurrency(value: unknown) {
-    return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : 1;
+/** 归一化模型同时并发数，视频模型缺省使用默认值 10，其余模型使用默认值 1。 */
+export function normalizeModelRequestConcurrency(value: unknown, modelType?: ModelCapability) {
+    const fallback = modelType === "video" ? 10 : 1;
+    return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : fallback;
 }
 
 function normalizeApiBaseUrl(baseUrl: string) {

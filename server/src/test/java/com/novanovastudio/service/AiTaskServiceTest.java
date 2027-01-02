@@ -1208,4 +1208,144 @@ class AiTaskServiceTest {
         Assertions.assertEquals(List.of("audio:1", "video:dub", "subtitle:target", "subtitle:source", "audio:2"), keys);
     }
 
+    /**
+     * 音频多维计费：4 种模式预扣/确定性扣费、按秒多退少补（durationSettlement）、按 Token 结算（tokenSettlement）以及 Evolink cost.cny 最高优先级。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldCalculateAndSettleAllAudioBillingModesWithEvolinkCostPriority() throws Exception {
+        Class<?> resolvedModelClass = Class.forName("com.novanovastudio.service.AiTaskService$ResolvedModel");
+        var ctor = resolvedModelClass.getDeclaredConstructor(
+                AiTaskDtos.AiChannelConfig.class, String.class, String.class, java.math.BigDecimal.class,
+                String.class, List.class, VideoBillingConfiguration.class,
+                boolean.class, String.class, JSONObject.class,
+                boolean.class, Map.class,
+                boolean.class, Map.class,
+                com.novanovastudio.dto.ImageBillingConfiguration.class,
+                com.novanovastudio.dto.TextBillingConfiguration.class,
+                boolean.class,
+                com.novanovastudio.dto.AudioBillingConfiguration.class);
+        ctor.setAccessible(true);
+
+        var calcMethod = AiTaskService.class.getDeclaredMethod(
+                "calculateTaskCredits", AiTaskDtos.CreateAiTaskRequest.class, resolvedModelClass);
+        calcMethod.setAccessible(true);
+
+        var settleMethod = AiTaskService.class.getDeclaredMethod(
+                "settleMediaTokenBillingIfNeeded",
+                AiGenerationTask.class, AiTaskDtos.CreateAiTaskRequest.class, resolvedModelClass, JSONObject.class);
+        settleMethod.setAccessible(true);
+
+        AiTaskDtos.AiChannelConfig evolink = new AiTaskDtos.AiChannelConfig(
+                "evo-ch", "Evolink", "https://api.evolink.ai/v1", "sk-test", "evolink",
+                List.of("seed-audio-1.5"), Map.of(),
+                new java.math.BigDecimal("10"), java.math.BigDecimal.ONE,
+                "round", 2, false, 5, null, null, null, null, null, null, true);
+        AiTaskDtos.AiChannelConfig other = new AiTaskDtos.AiChannelConfig(
+                "mm-ch", "MiniMax", "https://api.minimax.io/v1", "sk-test", "minimax",
+                List.of("speech-02-hd"));
+
+        var secondCfg = new com.novanovastudio.dto.AudioBillingConfiguration(
+                "second", new java.math.BigDecimal("2"), null, null, null, new java.math.BigDecimal("3"));
+        var tokenCfg = new com.novanovastudio.dto.AudioBillingConfiguration(
+                "token", null, new java.math.BigDecimal("100"), new java.math.BigDecimal("500"), null, null);
+        var charCfg = new com.novanovastudio.dto.AudioBillingConfiguration(
+                "character", null, null, null, new java.math.BigDecimal("1000"), null);
+
+        Object genModel = ctor.newInstance(other, "speech-02-hd", "mc-1", new java.math.BigDecimal("5"),
+                "generation", List.of(), null, false, "default", new JSONObject(),
+                false, Map.of(), false, null, null, null, false, null);
+        Object secondModel = ctor.newInstance(evolink, "seed-audio-1.5", "mc-2", java.math.BigDecimal.ZERO,
+                "second", List.of(), null, false, "default", new JSONObject(),
+                false, Map.of(), false, null, null, null, false, secondCfg);
+        Object tokenModel = ctor.newInstance(other, "speech-02-hd", "mc-3", java.math.BigDecimal.ZERO,
+                "token", List.of(), null, false, "default", new JSONObject(),
+                false, Map.of(), false, null, null, null, false, tokenCfg);
+        Object charModel = ctor.newInstance(other, "speech-02-hd", "mc-4", java.math.BigDecimal.ZERO,
+                "character", List.of(), null, false, "default", new JSONObject(),
+                false, Map.of(), false, null, null, null, false, charCfg);
+
+        var genReq = new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.AUDIO, "你好", "mm-ch::speech-02-hd", Map.of(), List.of(), List.of(), AiTaskSources.CANVAS);
+        var secReqWithDur = new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.AUDIO, "你好", "evo-ch::seed-audio-1.5",
+                Map.of("sourceDurationSeconds", 4.1), List.of(), List.of(), AiTaskSources.CANVAS);
+        var secReqNoDur = new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.AUDIO, "你好", "evo-ch::seed-audio-1.5",
+                Map.of(), List.of(), List.of(), AiTaskSources.CANVAS);
+        var charReq = new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.AUDIO, "你好😀", "mm-ch::speech-02-hd",
+                Map.of(), List.of(), List.of(), AiTaskSources.CANVAS);
+
+        // 1. 预扣与确定性扣费验证
+        Assertions.assertEquals(0, new java.math.BigDecimal("5").compareTo((java.math.BigDecimal) calcMethod.invoke(service, genReq, genModel)));
+        Assertions.assertEquals(0, new java.math.BigDecimal("10").compareTo((java.math.BigDecimal) calcMethod.invoke(service, secReqWithDur, secondModel)));
+        Assertions.assertEquals(0, new java.math.BigDecimal("3").compareTo((java.math.BigDecimal) calcMethod.invoke(service, secReqNoDur, secondModel)));
+        Assertions.assertEquals(0, new java.math.BigDecimal("0.52").compareTo((java.math.BigDecimal) calcMethod.invoke(service, genReq, tokenModel)));
+        // 含 Emoji 长文本按 Unicode 码点计数（200 个 'a' + 50 个 '😀' = 250 码点，而非 UTF-16 长度 300）
+        var emojiTokenReq = new AiTaskDtos.CreateAiTaskRequest(AiTaskTypes.AUDIO, " " + "a".repeat(200) + "😀".repeat(50) + " ",
+                "mm-ch::speech-02-hd", Map.of(), List.of(), List.of(), AiTaskSources.CANVAS);
+        Assertions.assertEquals(0, new java.math.BigDecimal("0.525").compareTo((java.math.BigDecimal) calcMethod.invoke(service, emojiTokenReq, tokenModel)));
+        Assertions.assertEquals(0, new java.math.BigDecimal("0.3").compareTo((java.math.BigDecimal) calcMethod.invoke(service, charReq, charModel)));
+
+        // 2. Evolink cost.cny 优先级高于音频按秒结算
+        AiGenerationTask secondTask = new AiGenerationTask();
+        secondTask.setId("task-audio-sec-1");
+        secondTask.setUserId(7L);
+        secondTask.setTaskType(AiTaskTypes.AUDIO);
+        secondTask.setRequestData(JSON.toJSONString(Map.of("chargedCredits", "10")));
+        when(creditService.settleMediaTaskCostUsage(
+                eq(7L), eq("task-audio-sec-1"), eq(AiTaskTypes.AUDIO), eq(AiTaskSources.CANVAS),
+                eq("seed-audio-1.5"), eq(new java.math.BigDecimal("10.000000")), eq(new java.math.BigDecimal("7.500000"))))
+                .thenReturn(Mono.just(new java.math.BigDecimal("7.500000")));
+
+        JSONObject costAndSeconds = JSON.parseObject("""
+                {"usage":{"billedSeconds":12,"cost":{"cny":"0.75"}}}
+                """);
+        JSONObject costSettled = ((Mono<JSONObject>) settleMethod.invoke(service, secondTask, secReqWithDur, secondModel, costAndSeconds)).block();
+        Assertions.assertNotNull(costSettled.getJSONObject("costSettlement"));
+        Assertions.assertNull(costSettled.getJSONObject("durationSettlement"));
+        verify(creditService, never()).settleMediaTaskDurationUsage(anyLong(), anyString(), anyString(), anyString(), anyString(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean());
+
+        // 3. 无 cost.cny 时按秒多退少补（billedSeconds=12 -> 24 积分）
+        when(creditService.settleMediaTaskDurationUsage(
+                eq(7L), eq("task-audio-sec-1"), eq(AiTaskTypes.AUDIO), eq(AiTaskSources.CANVAS),
+                eq("seed-audio-1.5"), eq(new java.math.BigDecimal("10.000000")), eq(new java.math.BigDecimal("24.000000")), eq(false)))
+                .thenReturn(Mono.just(new java.math.BigDecimal("24.000000")));
+        JSONObject onlySeconds = JSON.parseObject("""
+                {"usage":{"billedSeconds":12}}
+                """);
+        JSONObject durSettled = ((Mono<JSONObject>) settleMethod.invoke(service, secondTask, secReqWithDur, secondModel, onlySeconds)).block();
+        JSONObject ds = durSettled.getJSONObject("durationSettlement");
+        Assertions.assertNotNull(ds);
+        Assertions.assertEquals("24", ds.getString("actualCredits"));
+        Assertions.assertEquals("14", ds.getString("deltaCredits"));
+        Assertions.assertEquals("12", ds.getString("billedSeconds"));
+        Assertions.assertEquals(false, ds.getBoolean("durationEstimated"));
+
+        // 4. 缺失时长标记 durationEstimated = true 并保留预扣
+        when(creditService.settleMediaTaskDurationUsage(
+                eq(7L), eq("task-audio-sec-1"), eq(AiTaskTypes.AUDIO), eq(AiTaskSources.CANVAS),
+                eq("seed-audio-1.5"), eq(new java.math.BigDecimal("10.000000")), eq(new java.math.BigDecimal("10.000000")), eq(true)))
+                .thenReturn(Mono.just(new java.math.BigDecimal("10.000000")));
+        JSONObject noDuration = new JSONObject();
+        JSONObject estSettled = ((Mono<JSONObject>) settleMethod.invoke(service, secondTask, secReqWithDur, secondModel, noDuration)).block();
+        Assertions.assertEquals(true, estSettled.getJSONObject("durationSettlement").getBoolean("durationEstimated"));
+        Assertions.assertNull(estSettled.getJSONObject("durationSettlement").get("billedSeconds"));
+
+        // 5. 按 Token 结算写入 tokenSettlement
+        AiGenerationTask tokenTask = new AiGenerationTask();
+        tokenTask.setId("task-audio-tok-1");
+        tokenTask.setUserId(7L);
+        tokenTask.setTaskType(AiTaskTypes.AUDIO);
+        tokenTask.setRequestData(JSON.toJSONString(Map.of("chargedCredits", "0.52")));
+        when(creditService.settleMediaTaskTokenUsage(
+                eq(7L), eq("task-audio-tok-1"), eq(AiTaskTypes.AUDIO), eq(AiTaskSources.CANVAS),
+                eq("speech-02-hd"), eq(new java.math.BigDecimal("0.520000")), eq(new java.math.BigDecimal("1.030000")),
+                eq(300L), eq(2000L), eq(false)))
+                .thenReturn(Mono.just(new java.math.BigDecimal("1.030000")));
+        JSONObject withUsage = JSON.parseObject("""
+                {"usage":{"inputTokens":300,"outputTokens":2000,"totalTokens":2300}}
+                """);
+        JSONObject tokSettled = ((Mono<JSONObject>) settleMethod.invoke(service, tokenTask, genReq, tokenModel, withUsage)).block();
+        Assertions.assertEquals("1.03", tokSettled.getJSONObject("tokenSettlement").getString("actualCredits"));
+        Assertions.assertEquals(false, tokSettled.getJSONObject("tokenSettlement").getBoolean("tokenEstimated"));
+    }
+
 }

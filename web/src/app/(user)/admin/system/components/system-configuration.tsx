@@ -16,7 +16,8 @@ import { canManageCurrentSpace, useTeamStore } from "@/features/team/stores/use-
 import { ModelIcon } from "@/features/settings/components/model-picker";
 import { groupModelOptionsByChannel } from "@/features/settings/lib/model-picker-groups";
 import { MODEL_ICON_MONOCHROME_KEYS, MODEL_ICON_OPTIONS } from "@/features/settings/components/model-icon";
-import { createModelCapabilityOptions, configFromModelConfigs, createModelChannel, createObjectStorageConfig, defaultBaseUrlForApiFormat, MODEL_CAPABILITY_OPTIONS, modelOptionChannel, modelOptionLabelWithRealName, normalizeModelOptionValue, sortModelOptions, useConfigStore, type ApiCallFormat, type ModelCapability, type ModelChannel, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
+import { createModelCapabilityOptions, configFromModelConfigs, createModelChannel, createObjectStorageConfig, defaultBaseUrlForApiFormat, MODEL_CAPABILITY_OPTIONS, modelOptionChannel, modelOptionLabelWithRealName, normalizeModelOptionValue, sortModelOptions, useConfigStore, type ApiCallFormat, type AudioBillingUnit, type ModelCapability, type ModelChannel, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
+import { createAudioBillingConfiguration, resolveAudioBillingUnit } from "@/features/generation/lib/audio-billing";
 import { createVideoGenerationCapabilityOptions, DEFAULT_VIDEO_MINIMUM_DURATION_SECONDS, UNLIMITED_VIDEO_DURATION_SECONDS, VIDEO_GENERATION_CAPABILITY_OPTIONS, VIDEO_RESOLUTION_OPTIONS, createVideoBillingConfiguration } from "@/features/generation/lib/video-billing";
 import { isObjectStorageReady, objectStorageReadyMessage, testObjectStorageUpload } from "@/features/storage/services/object-storage";
 import { isReasoningEffortDisabled, reasoningEffortOptions, supportsThinkingConfiguration, type ReasoningEffort } from "@/features/settings/lib/model-thinking-configuration";
@@ -981,6 +982,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                         customBodyParameters: normalizedConfig.customBodyParameters,
                         videoBillingConfiguration: normalizedConfig.videoBillingConfiguration,
                         imageBillingConfiguration: normalizedConfig.imageBillingConfiguration,
+                        audioBillingConfiguration: normalizedConfig.audioBillingConfiguration,
                         textBillingConfiguration: normalizedConfig.textBillingConfiguration,
                         displayName: normalizedConfig.displayName,
                         modelIcon: normalizedConfig.modelIcon,
@@ -1018,6 +1020,7 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                         customBodyParameters: normalizedConfig.customBodyParameters,
                         videoBillingConfiguration: normalizedConfig.videoBillingConfiguration,
                         imageBillingConfiguration: normalizedConfig.imageBillingConfiguration,
+                        audioBillingConfiguration: normalizedConfig.audioBillingConfiguration,
                         textBillingConfiguration: normalizedConfig.textBillingConfiguration,
                         displayName: normalizedConfig.displayName,
                         modelIcon: normalizedConfig.modelIcon,
@@ -3222,17 +3225,19 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                     <div className="grid gap-4 md:grid-cols-2">
                                         {isImage ? (
                                             <div>
-                                                <div className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold">
-                                                    {translate("appShell.billingMethod")}
-                                                    <Info className="size-3.5 text-[var(--studio-muted)]" />
-                                                </div>
+                                                <label className="mb-1.5 block text-sm font-semibold">
+                                                    <span className="inline-flex items-center gap-1.5">
+                                                        {translate("appShell.billingMethod")}
+                                                        <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                                    </span>
+                                                </label>
                                                 <Select
                                                     value={editingModelConfig.imageBillingConfiguration?.billingUnit === "token" ? "token" : "generation"}
                                                     options={[
                                                         { value: "generation", label: translate("appShell.perRun") },
                                                         { value: "token", label: translate("appShell.perToken") },
                                                     ]}
-                                                    className="w-full"
+                                                    className="w-full!"
                                                     onChange={(billingUnit: "generation" | "token") => {
                                                         const current = editingModelConfig.imageBillingConfiguration || { resolutionPrices: {} };
                                                         updateEditingModelConfig({
@@ -3253,9 +3258,48 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                     }}
                                                 />
                                             </div>
+                                        ) : isAudio ? (
+                                            <div>
+                                                <label className="mb-1.5 block text-sm font-semibold">
+                                                    <span className="inline-flex items-center gap-1.5">
+                                                        {translate("appShell.billingMethod")}
+                                                        <Info className="size-3.5 text-[var(--studio-muted)]" />
+                                                    </span>
+                                                </label>
+                                                <Select
+                                                    value={resolveAudioBillingUnit(editingModelConfig.audioBillingConfiguration, editingModelConfig.creditUnit)}
+                                                    options={[
+                                                        { value: "generation", label: translate("appShell.perRun") },
+                                                        { value: "second", label: translate("appShell.perSecond") },
+                                                        { value: "token", label: translate("appShell.perToken") },
+                                                        { value: "character", label: translate("appShell.perTenThousandChars") },
+                                                    ]}
+                                                    className="w-full!"
+                                                    onChange={(billingUnit: AudioBillingUnit) => {
+                                                        const current = editingModelConfig.audioBillingConfiguration;
+                                                        const defaults = createAudioBillingConfiguration(billingUnit);
+                                                        updateEditingModelConfig({
+                                                            creditUnit: billingUnit,
+                                                            audioBillingConfiguration:
+                                                                billingUnit === "generation"
+                                                                    ? null
+                                                                    : {
+                                                                          ...current,
+                                                                          ...defaults,
+                                                                          billingUnit,
+                                                                          creditsPerSecond: current?.creditsPerSecond ?? defaults.creditsPerSecond,
+                                                                          inputCreditsPerMillion: current?.inputCreditsPerMillion ?? defaults.inputCreditsPerMillion,
+                                                                          outputCreditsPerMillion: current?.outputCreditsPerMillion ?? defaults.outputCreditsPerMillion,
+                                                                          creditsPerTenThousandCharacters: current?.creditsPerTenThousandCharacters ?? defaults.creditsPerTenThousandCharacters,
+                                                                          minimumPreChargeCredits: current?.minimumPreChargeCredits ?? null,
+                                                                      },
+                                                        });
+                                                    }}
+                                                />
+                                            </div>
                                         ) : (
                                             <div>
-                                                <div className="mb-1.5 text-sm font-semibold">{translate("appShell.creditsPerRun")}</div>
+                                                <label className="mb-1.5 block text-sm font-semibold">{translate("appShell.creditsPerRun")}</label>
                                                 <InputNumber<string> min="0" stringMode precision={6} value={String(editingModelConfig.creditCost)} className="w-full!" onChange={(value) => updateEditingModelConfig({ creditCost: creditText(value || "0") })} />
                                             </div>
                                         )}
@@ -3277,9 +3321,10 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                 />
                                             </div>
                                         ) : null}
-                                        {isImage && editingModelConfig.imageBillingConfiguration?.billingUnit !== "token" ? (
+                                        {(isImage && editingModelConfig.imageBillingConfiguration?.billingUnit !== "token") ||
+                                        (isAudio && resolveAudioBillingUnit(editingModelConfig.audioBillingConfiguration, editingModelConfig.creditUnit) === "generation") ? (
                                             <div>
-                                                <div className="mb-1.5 text-sm font-semibold">{translate("appShell.creditsPerRun")}</div>
+                                                <label className="mb-1.5 block text-sm font-semibold">{translate("appShell.creditsPerRun")}</label>
                                                 <InputNumber<string> min="0" stringMode precision={6} value={String(editingModelConfig.creditCost)} className="w-full!" onChange={(value) => updateEditingModelConfig({ creditCost: creditText(value || "0") })} />
                                             </div>
                                         ) : null}
@@ -3432,6 +3477,149 @@ export const SystemConfiguration = forwardRef<SystemConfigurationHandle, { activ
                                                         </label>
                                                     ))}
                                                 </div>
+                                            </div>
+                                        );
+                                    })() : isAudio ? (() => {
+                                        const audioBilling = editingModelConfig.audioBillingConfiguration;
+                                        const audioUnit = resolveAudioBillingUnit(audioBilling, editingModelConfig.creditUnit);
+                                        if (audioUnit === "generation") return null;
+                                        const updateAudioBilling = (patch: Partial<NonNullable<ServerModelConfig["audioBillingConfiguration"]>>) => {
+                                            const defaults = createAudioBillingConfiguration(audioUnit);
+                                            updateEditingModelConfig({
+                                                creditUnit: audioUnit,
+                                                audioBillingConfiguration: {
+                                                    ...defaults,
+                                                    ...(audioBilling || {}),
+                                                    ...patch,
+                                                    billingUnit: audioUnit,
+                                                },
+                                            });
+                                        };
+                                        const minPreChargeValue =
+                                            audioBilling?.minimumPreChargeCredits !== null &&
+                                            audioBilling?.minimumPreChargeCredits !== undefined &&
+                                            String(audioBilling.minimumPreChargeCredits).trim() !== ""
+                                                ? String(audioBilling.minimumPreChargeCredits)
+                                                : undefined;
+                                        if (audioUnit === "second") {
+                                            return (
+                                                <div className="space-y-3 border-t border-[var(--studio-line)] pt-3">
+                                                    <div className="grid gap-4 md:grid-cols-2">
+                                                        <label className="block">
+                                                            <span className="mb-1.5 block text-sm font-semibold">{translate("appShell.creditsPerSecond")}</span>
+                                                            <InputNumber<string>
+                                                                min="0"
+                                                                stringMode
+                                                                precision={6}
+                                                                suffix={translate("appShell.creditsPerSecondUnit")}
+                                                                className="w-full!"
+                                                                value={String(audioBilling?.creditsPerSecond ?? "0")}
+                                                                onChange={(value) => updateAudioBilling({ creditsPerSecond: creditText(value || "0") })}
+                                                            />
+                                                        </label>
+                                                        <label className="block">
+                                                            <span className="mb-1.5 block text-sm font-semibold">{translate("appShell.minimumPreChargeCredits")}</span>
+                                                            <InputNumber<string>
+                                                                min="0"
+                                                                stringMode
+                                                                precision={6}
+                                                                placeholder={translate("appShell.minimumPreChargePlaceholder")}
+                                                                className="w-full!"
+                                                                value={minPreChargeValue}
+                                                                onChange={(value) =>
+                                                                    updateAudioBilling({
+                                                                        minimumPreChargeCredits: value === null || String(value).trim() === "" ? null : creditText(value),
+                                                                    })
+                                                                }
+                                                            />
+                                                        </label>
+                                                    </div>
+                                                    <p className="text-xs text-[var(--studio-muted)]">{translate("appShell.audioSecondBillingHint")}</p>
+                                                </div>
+                                            );
+                                        }
+                                        if (audioUnit === "token") {
+                                            return (
+                                                <div className="space-y-3 border-t border-[var(--studio-line)] pt-3">
+                                                    <div className="grid gap-4 md:grid-cols-2">
+                                                        <label className="block">
+                                                            <span className="mb-1.5 block text-sm font-semibold">{translate("appShell.audioInputPrice")}</span>
+                                                            <InputNumber<string>
+                                                                min="0"
+                                                                stringMode
+                                                                precision={6}
+                                                                suffix={translate("appShell.creditsMillionToken")}
+                                                                className="w-full!"
+                                                                value={String(audioBilling?.inputCreditsPerMillion ?? "0")}
+                                                                onChange={(value) => updateAudioBilling({ inputCreditsPerMillion: creditText(value || "0") })}
+                                                            />
+                                                        </label>
+                                                        <label className="block">
+                                                            <span className="mb-1.5 block text-sm font-semibold">{translate("appShell.audioOutputPrice")}</span>
+                                                            <InputNumber<string>
+                                                                min="0"
+                                                                stringMode
+                                                                precision={6}
+                                                                suffix={translate("appShell.creditsMillionToken")}
+                                                                className="w-full!"
+                                                                value={String(audioBilling?.outputCreditsPerMillion ?? "0")}
+                                                                onChange={(value) => updateAudioBilling({ outputCreditsPerMillion: creditText(value || "0") })}
+                                                            />
+                                                        </label>
+                                                        <label className="block">
+                                                            <span className="mb-1.5 block text-sm font-semibold">{translate("appShell.minimumPreChargeCredits")}</span>
+                                                            <InputNumber<string>
+                                                                min="0"
+                                                                stringMode
+                                                                precision={6}
+                                                                placeholder={translate("appShell.minimumPreChargePlaceholder")}
+                                                                className="w-full!"
+                                                                value={minPreChargeValue}
+                                                                onChange={(value) =>
+                                                                    updateAudioBilling({
+                                                                        minimumPreChargeCredits: value === null || String(value).trim() === "" ? null : creditText(value),
+                                                                    })
+                                                                }
+                                                            />
+                                                        </label>
+                                                    </div>
+                                                    <p className="text-xs text-[var(--studio-muted)]">{translate("appShell.audioTokenBillingHint")}</p>
+                                                </div>
+                                            );
+                                        }
+                                        return (
+                                            <div className="space-y-3 border-t border-[var(--studio-line)] pt-3">
+                                                <div className="grid gap-4 md:grid-cols-2">
+                                                    <label className="block">
+                                                        <span className="mb-1.5 block text-sm font-semibold">{translate("appShell.creditsPerTenThousandChars")}</span>
+                                                        <InputNumber<string>
+                                                            min="0"
+                                                            stringMode
+                                                            precision={6}
+                                                            suffix={translate("appShell.creditsPerTenThousandCharsUnit")}
+                                                            className="w-full!"
+                                                            value={String(audioBilling?.creditsPerTenThousandCharacters ?? "0")}
+                                                            onChange={(value) => updateAudioBilling({ creditsPerTenThousandCharacters: creditText(value || "0") })}
+                                                        />
+                                                    </label>
+                                                    <label className="block">
+                                                        <span className="mb-1.5 block text-sm font-semibold">{translate("appShell.minimumChargeCredits")}</span>
+                                                        <InputNumber<string>
+                                                            min="0"
+                                                            stringMode
+                                                            precision={6}
+                                                            placeholder={translate("appShell.minimumChargePlaceholder")}
+                                                            className="w-full!"
+                                                            value={minPreChargeValue}
+                                                            onChange={(value) =>
+                                                                updateAudioBilling({
+                                                                    minimumPreChargeCredits: value === null || String(value).trim() === "" ? null : creditText(value),
+                                                                })
+                                                            }
+                                                        />
+                                                    </label>
+                                                </div>
+                                                <p className="text-xs text-[var(--studio-muted)]">{translate("appShell.audioCharacterBillingHint")}</p>
                                             </div>
                                         );
                                     })() : null}

@@ -1,8 +1,10 @@
 package com.novanovastudio.ai;
 
+import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.alibaba.fastjson2.JSONPath;
 import com.novanovastudio.common.CreditAmounts;
+import com.novanovastudio.dto.AudioBillingConfiguration;
 import com.novanovastudio.dto.ImageBillingConfiguration;
 import com.novanovastudio.dto.VideoBillingConfiguration;
 import java.math.BigDecimal;
@@ -22,6 +24,9 @@ public final class MediaTokenBillingSupport {
 
     /** 百万 Token 基数。 */
     private static final BigDecimal ONE_MILLION = BigDecimal.valueOf(1_000_000L);
+
+    /** 万字符基数。 */
+    private static final BigDecimal TEN_THOUSAND = BigDecimal.valueOf(10_000L);
 
     /** 工具类禁止实例化。 */
     private MediaTokenBillingSupport() {
@@ -456,6 +461,150 @@ public final class MediaTokenBillingSupport {
         }
         long billedTokens = usage.totalTokens() > 0 ? usage.totalTokens() : usage.outputTokens();
         return rateTimesTokens(ratePerMillion, billedTokens);
+    }
+
+    /**
+     * 估算音频按秒计费任务提交时的预扣积分。
+     * <p>
+     * 若存在有效正数输入参考时长则向上取整为整秒（最小 1 秒），否则按 1 秒预估；
+     * 最终取估算积分与 {@code minimumPreChargeCredits} 的较大值。
+     *
+     * @param cfg AudioBillingConfiguration 音频计费配置
+     * @param sourceDurationSeconds Double 可选输入参考时长（秒）
+     * @return BigDecimal 预扣积分（六位小数）
+     */
+    public static BigDecimal estimateAudioSecondPreCharge(AudioBillingConfiguration cfg, Double sourceDurationSeconds) {
+        if (cfg == null) {
+            return BigDecimal.ZERO;
+        }
+        long estimatedSeconds = (sourceDurationSeconds != null && Double.isFinite(sourceDurationSeconds) && sourceDurationSeconds > 0d)
+                ? Math.max(1L, (long) Math.ceil(sourceDurationSeconds))
+                : 1L;
+        BigDecimal estimated = cfg.effectiveCreditsPerSecond()
+                .multiply(BigDecimal.valueOf(estimatedSeconds))
+                .setScale(CreditAmounts.SCALE, RoundingMode.HALF_UP);
+        return applyMinimumPreCharge(estimated, cfg.minimumPreChargeCredits());
+    }
+
+    /**
+     * 从音频任务结果中提取实际计费秒数。
+     * <p>
+     * 优先读取 {@code result.usage.billedSeconds}（Evolink 分轨已累加，原样保留）；
+     * 缺失时遍历 {@code result.items[].durationMs} 求和（无 {@code items} 时读取 {@code result.item.durationMs}），
+     * 向上取整为整秒（最小 1 秒）。两者均无有效正值时返回 {@code null}。
+     *
+     * @param result JSONObject 音频任务结果对象
+     * @return BigDecimal 计费秒数，缺失时返回 null
+     */
+    public static BigDecimal extractAudioBilledSeconds(JSONObject result) {
+        if (result == null) {
+            return null;
+        }
+        JSONObject usageObj = result.getJSONObject("usage");
+        if (usageObj != null) {
+            BigDecimal billedSeconds = nonNegativeDecimal(usageObj.get("billedSeconds"));
+            if (billedSeconds != null && billedSeconds.compareTo(BigDecimal.ZERO) > 0) {
+                return billedSeconds;
+            }
+        }
+        long totalDurationMs = 0L;
+        JSONArray items = result.getJSONArray("items");
+        if (items != null && !items.isEmpty()) {
+            for (int i = 0; i < items.size(); i++) {
+                JSONObject item = items.getJSONObject(i);
+                if (item != null) {
+                    totalDurationMs += nonNegativeLong(item.get("durationMs"));
+                }
+            }
+        } else {
+            JSONObject item = result.getJSONObject("item");
+            if (item != null) {
+                totalDurationMs = nonNegativeLong(item.get("durationMs"));
+            }
+        }
+        if (totalDurationMs > 0L) {
+            return BigDecimal.valueOf(Math.max(1L, (totalDurationMs + 999L) / 1000L));
+        }
+        return null;
+    }
+
+    /**
+     * 根据实际计费秒数计算音频按秒计费的应扣积分。
+     *
+     * @param cfg AudioBillingConfiguration 音频计费配置
+     * @param billedSeconds BigDecimal 实际计费秒数
+     * @return BigDecimal 应扣积分（六位小数），无有效秒数时返回 0
+     */
+    public static BigDecimal calculateAudioSecondActualCredits(AudioBillingConfiguration cfg, BigDecimal billedSeconds) {
+        if (cfg == null || billedSeconds == null || billedSeconds.compareTo(BigDecimal.ZERO) <= 0) {
+            return BigDecimal.ZERO;
+        }
+        return CreditAmounts.of(cfg.effectiveCreditsPerSecond()
+                .multiply(billedSeconds)
+                .setScale(CreditAmounts.SCALE, RoundingMode.HALF_UP));
+    }
+
+    /**
+     * 估算音频按百万 Token 计费任务提交时的预扣积分。
+     * <p>
+     * 预估输入 = max(200, promptLength)，预估输出 = 1000；
+     * 最终取估算积分与 {@code minimumPreChargeCredits} 的较大值。
+     *
+     * @param cfg AudioBillingConfiguration 音频计费配置
+     * @param promptLength int 提示词/文本长度（字符数）
+     * @return BigDecimal 预扣积分（六位小数）
+     */
+    public static BigDecimal estimateAudioTokenPreCharge(AudioBillingConfiguration cfg, int promptLength) {
+        if (cfg == null) {
+            return BigDecimal.ZERO;
+        }
+        long estimatedInputTokens = Math.max(200L, Math.max(0, promptLength));
+        long estimatedOutputTokens = 1000L;
+        BigDecimal estimated = rateTimesTokens(cfg.effectiveInputCreditsPerMillion(), estimatedInputTokens)
+                .add(rateTimesTokens(cfg.effectiveOutputCreditsPerMillion(), estimatedOutputTokens));
+        return applyMinimumPreCharge(estimated, cfg.minimumPreChargeCredits());
+    }
+
+    /**
+     * 根据实际返回的音频 Token 用量计算应扣积分。
+     *
+     * @param cfg AudioBillingConfiguration 音频计费配置
+     * @param usage MediaTokenUsage 实际 Token 用量
+     * @return BigDecimal 应扣积分（六位小数）
+     */
+    public static BigDecimal calculateAudioTokenActualCredits(AudioBillingConfiguration cfg, MediaTokenUsage usage) {
+        if (cfg == null || usage == null || !usage.hasUsage()) {
+            return BigDecimal.ZERO;
+        }
+        if (usage.inputTokens() > 0 || usage.outputTokens() > 0) {
+            BigDecimal total = rateTimesTokens(cfg.effectiveInputCreditsPerMillion(), usage.inputTokens())
+                    .add(rateTimesTokens(cfg.effectiveOutputCreditsPerMillion(), usage.outputTokens()));
+            return CreditAmounts.of(total);
+        }
+        return CreditAmounts.of(rateTimesTokens(cfg.effectiveOutputCreditsPerMillion(), usage.totalTokens()));
+    }
+
+    /**
+     * 计算音频按万字符计费的确定性扣费积分。
+     * <p>
+     * 按 {@code prompt.trim()} 的 Unicode 码点数统计字符数，支持 emoji 等补充平面字符；
+     * 最终取计算值与 {@code minimumPreChargeCredits} 的较大值。
+     *
+     * @param cfg AudioBillingConfiguration 音频计费配置
+     * @param prompt String 原始提示词/合成文本
+     * @return BigDecimal 应扣积分（六位小数）
+     */
+    public static BigDecimal calculateAudioCharacterCredits(AudioBillingConfiguration cfg, String prompt) {
+        if (cfg == null) {
+            return BigDecimal.ZERO;
+        }
+        String trimmed = prompt == null ? "" : prompt.trim();
+        long charCount = trimmed.isEmpty() ? 0L : trimmed.codePointCount(0, trimmed.length());
+        BigDecimal rate = cfg.effectiveCreditsPerTenThousandCharacters();
+        BigDecimal estimated = (charCount > 0L && rate.compareTo(BigDecimal.ZERO) > 0)
+                ? rate.multiply(BigDecimal.valueOf(charCount)).divide(TEN_THOUSAND, CreditAmounts.SCALE, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO;
+        return applyMinimumPreCharge(estimated, cfg.minimumPreChargeCredits());
     }
 
     private static BigDecimal applyMinimumPreCharge(BigDecimal estimated, BigDecimal minimumPreCharge) {
