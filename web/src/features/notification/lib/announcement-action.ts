@@ -16,6 +16,8 @@ export const ANNOUNCEMENT_TARGET_PAGE_OPTIONS: readonly AnnouncementTargetPageOp
     { value: "/canvas", label: "无限画布 (/canvas)" },
     { value: "/script", label: "剧本创作 (/script)", capability: "text" },
     { value: "/comic-drama", label: "漫剧创作 (/comic-drama)" },
+    { value: "/ecommerce", label: "电商工具箱 (/ecommerce)" },
+    { value: "/viral-clone", label: "爆款复刻 (/viral-clone)" },
     { value: "/skill-market", label: "技能市场 (/skill-market)" },
     { value: "/prompts", label: "提示词库 (/prompts)" },
 ];
