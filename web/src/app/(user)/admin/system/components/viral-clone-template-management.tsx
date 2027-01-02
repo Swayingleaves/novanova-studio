@@ -21,6 +21,8 @@ import {
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import {
+    ArrowDown,
+    ArrowUp,
     Copy,
     ImagePlus,
     Loader2,
@@ -31,6 +33,11 @@ import {
     Video,
 } from "lucide-react";
 import { PromptExpandButton } from "@/features/generation/components/prompt-expand-button";
+import { ReferencePromptInput } from "@/features/generation/components/reference-prompt-input";
+import {
+    reconcileImageMentions,
+    type PromptImageReference,
+} from "@/features/generation/lib/image-reference-mentions";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { uploadImage } from "@/features/storage/services/image-storage";
@@ -46,6 +53,7 @@ import {
     saveViralCloneTemplateSettings,
     type AdminCloneTemplate,
     type TemplateGlobalSettings,
+    type TemplateImageSlot,
     type TemplateModelOverrides,
 } from "@/services/api/viral-clone";
 
@@ -82,6 +90,67 @@ const IMAGE_RES_OPTIONS = [
     { label: "2K", value: "2K" },
     { label: "4K", value: "4K" },
 ];
+
+type EditableImageSlot = {
+    uid: string;
+    label: string;
+    description: string;
+    required: boolean;
+};
+
+function createSlotUid() {
+    return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `slot-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function buildDefaultSlots(maxImages = 1): EditableImageSlot[] {
+    const count = Math.max(1, Math.min(9, maxImages || 1));
+    if (count === 1) {
+        return [{ uid: createSlotUid(), label: "替换人物图", description: "请上传清晰正面人像照片", required: true }];
+    }
+    return Array.from({ length: count }, (_, idx) => ({
+        uid: createSlotUid(),
+        label: `参考图 ${idx + 1}`,
+        description: "",
+        required: idx === 0,
+    }));
+}
+
+function toEditableSlots(template: AdminCloneTemplate | null): EditableImageSlot[] {
+    if (!template) return buildDefaultSlots(1);
+    if (template.imageSlots?.length) {
+        return [...template.imageSlots]
+            .sort((a, b) => a.index - b.index)
+            .map((s) => ({
+                uid: createSlotUid(),
+                label: s.label || "",
+                description: s.description || "",
+                required: Boolean(s.required),
+            }));
+    }
+    return buildDefaultSlots(template.maxImages || 1);
+}
+
+function buildPromptReferences(slots: EditableImageSlot[], videoUrl: string, videoKey: string): PromptImageReference[] {
+    return [
+        {
+            id: "video:source",
+            label: "视频1",
+            name: "原参考视频",
+            kind: "video",
+            previewUrl: videoUrl,
+            storageKey: videoKey || undefined,
+        },
+        ...slots.map((slot, idx) => ({
+            id: slot.uid,
+            label: `图片${idx + 1}`,
+            name: slot.label.trim() || `参考图 ${idx + 1}`,
+            kind: "image" as const,
+            previewUrl: "",
+        })),
+    ];
+}
 
 function formatDuration(ms: number) {
     return `${(ms / 1000).toFixed(1)}s`;
@@ -755,7 +824,7 @@ function TemplateEditDrawer({
     const [title, setTitle] = useState("");
     const [description, setDescription] = useState("");
     const [category, setCategory] = useState("");
-    const [maxImages, setMaxImages] = useState(1);
+    const [slots, setSlots] = useState<EditableImageSlot[]>(() => buildDefaultSlots(1));
     const [sortWeight, setSortWeight] = useState(0);
     const [prompt, setPrompt] = useState("");
     const [framePrompt, setFramePrompt] = useState("");
@@ -782,7 +851,7 @@ function TemplateEditDrawer({
             setTitle(editing.title);
             setDescription(editing.description || "");
             setCategory(editing.category || "");
-            setMaxImages(editing.maxImages || 1);
+            setSlots(toEditableSlots(editing));
             setSortWeight(editing.sortWeight || 0);
             setPrompt(editing.prompt || "");
             setFramePrompt(editing.framePrompt || "");
@@ -802,7 +871,7 @@ function TemplateEditDrawer({
             setTitle("");
             setDescription("");
             setCategory("");
-            setMaxImages(1);
+            setSlots(buildDefaultSlots(1));
             setSortWeight(0);
             setPrompt("");
             setFramePrompt("");
@@ -940,6 +1009,53 @@ function TemplateEditDrawer({
         }
     }
 
+    const promptReferences = useMemo(
+        () => buildPromptReferences(slots, sourceVideoUrl, sourceVideoKey),
+        [slots, sourceVideoUrl, sourceVideoKey],
+    );
+
+    function applySlotsWithReconcile(nextSlots: EditableImageSlot[]) {
+        const prevRefs = buildPromptReferences(slots, sourceVideoUrl, sourceVideoKey);
+        const nextRefs = buildPromptReferences(nextSlots, sourceVideoUrl, sourceVideoKey);
+        setSlots(nextSlots);
+        setPrompt((curr) => reconcileImageMentions(curr, prevRefs, nextRefs));
+        setFramePrompt((curr) => reconcileImageMentions(curr, prevRefs, nextRefs));
+    }
+
+    function handleAddSlot() {
+        if (slots.length >= 9) return;
+        setSlots((prev) => [
+            ...prev,
+            {
+                uid: createSlotUid(),
+                label: `参考图 ${prev.length + 1}`,
+                description: "",
+                required: false,
+            },
+        ]);
+    }
+
+    function handleRemoveSlot(uid: string) {
+        if (slots.length <= 1) return;
+        const filtered = slots.filter((s) => s.uid !== uid);
+        const ensured = filtered.some((s) => s.required)
+            ? filtered
+            : filtered.map((s, idx) => (idx === 0 ? { ...s, required: true } : s));
+        applySlotsWithReconcile(ensured);
+    }
+
+    function handleMoveSlot(index: number, delta: -1 | 1) {
+        const target = index + delta;
+        if (target < 0 || target >= slots.length) return;
+        const next = [...slots];
+        [next[index], next[target]] = [next[target], next[index]];
+        applySlotsWithReconcile(next);
+    }
+
+    function handleUpdateSlot(uid: string, patch: Partial<Omit<EditableImageSlot, "uid">>) {
+        setSlots((prev) => prev.map((s) => (s.uid === uid ? { ...s, ...patch } : s)));
+    }
+
     async function submit(targetStatus: "draft" | "published" | "offline") {
         if (!title.trim()) {
             message.warning("请填写模板名称");
@@ -953,6 +1069,21 @@ function TemplateEditDrawer({
             message.warning("请填写自动复刻提示词");
             return;
         }
+        const emptySlotIdx = slots.findIndex((s) => !s.label.trim());
+        if (emptySlotIdx !== -1) {
+            message.warning(`请填写第 ${emptySlotIdx + 1} 个图片槽位的标题`);
+            return;
+        }
+        if (!slots.some((s) => s.required)) {
+            message.warning("请至少保留一个必填图片槽位");
+            return;
+        }
+        const imageSlotsPayload: TemplateImageSlot[] = slots.map((s, idx) => ({
+            index: idx + 1,
+            label: s.label.trim(),
+            description: s.description.trim(),
+            required: s.required,
+        }));
         setSaving(true);
         try {
             await saveViralCloneTemplate({
@@ -972,7 +1103,8 @@ function TemplateEditDrawer({
                 framePrompt: framePrompt.trim(),
                 audioStrategy,
                 modelOverrides: overrides,
-                maxImages: Math.max(1, Math.min(9, maxImages || 1)),
+                maxImages: imageSlotsPayload.length,
+                imageSlots: imageSlotsPayload,
                 sortWeight: sortWeight || 0,
                 status: targetStatus,
             });
@@ -1162,20 +1294,6 @@ function TemplateEditDrawer({
                     </div>
                     <div>
                         <label className="mb-1.5 block text-xs font-medium text-[var(--studio-muted)]">
-                            最多上传图片数（1~9 张） *
-                        </label>
-                        <InputNumber
-                            className="w-full!"
-                            min={1}
-                            max={9}
-                            precision={0}
-                            suffix="张"
-                            value={maxImages}
-                            onChange={(val) => setMaxImages(Math.max(1, Math.min(9, Number(val) || 1)))}
-                        />
-                    </div>
-                    <div className="sm:col-span-2">
-                        <label className="mb-1.5 block text-xs font-medium text-[var(--studio-muted)]">
                             公开简介（选填，用户端可见）
                         </label>
                         <Input
@@ -1187,7 +1305,106 @@ function TemplateEditDrawer({
                     </div>
                 </section>
 
-                {/* 3. 自动复刻提示词 */}
+                {/* 3. 上传图片槽位配置（1~9 项，对应 @图片1 ~ @图片N） */}
+                <section className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h3 className="text-sm font-semibold text-[var(--studio-ink)]">
+                                上传图片槽位配置
+                            </h3>
+                            <p className="text-xs text-[var(--studio-muted)]">
+                                自定义每个上传位置的标题与说明，与提示词中的 @图片1 ~ @图片{slots.length} 一一对应（最多 9 项）
+                            </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <span className="text-xs tabular-nums text-[var(--studio-muted)]">
+                                共 {slots.length} / 9 项
+                            </span>
+                            <Button
+                                size="small"
+                                icon={<Plus size={13} />}
+                                disabled={slots.length >= 9}
+                                onClick={handleAddSlot}
+                            >
+                                添加图片位
+                            </Button>
+                        </div>
+                    </div>
+
+                    <div className="space-y-2.5">
+                        {slots.map((slot, idx) => (
+                            <div
+                                key={slot.uid}
+                                className="space-y-2 rounded-[8px] border border-[var(--studio-line)] bg-[var(--studio-surface)] p-3"
+                            >
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <span className="inline-flex shrink-0 items-center rounded-[4px] bg-[var(--studio-primary-soft)] px-2 py-0.5 text-xs font-medium tabular-nums text-[var(--studio-action)]">
+                                        @图片{idx + 1}
+                                    </span>
+                                    <div className="min-w-[160px] flex-1">
+                                        <Input
+                                            size="small"
+                                            maxLength={24}
+                                            value={slot.label}
+                                            onChange={(e) => handleUpdateSlot(slot.uid, { label: e.target.value })}
+                                            placeholder="槽位标题，如：左侧男性角色"
+                                        />
+                                    </div>
+                                    <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-xs text-[var(--studio-muted)]">
+                                        <Switch
+                                            size="small"
+                                            checked={slot.required}
+                                            onChange={(checked) => {
+                                                if (!checked && slots.filter((s) => s.required).length <= 1) {
+                                                    message.warning("请至少保留一个必填图片槽位");
+                                                    return;
+                                                }
+                                                handleUpdateSlot(slot.uid, { required: checked });
+                                            }}
+                                        />
+                                        <span>{slot.required ? "必填" : "选填"}</span>
+                                    </label>
+                                    <div className="flex shrink-0 items-center gap-0.5">
+                                        <Button
+                                            type="text"
+                                            size="small"
+                                            aria-label="上移槽位"
+                                            disabled={idx === 0}
+                                            icon={<ArrowUp size={13} />}
+                                            onClick={() => handleMoveSlot(idx, -1)}
+                                        />
+                                        <Button
+                                            type="text"
+                                            size="small"
+                                            aria-label="下移槽位"
+                                            disabled={idx === slots.length - 1}
+                                            icon={<ArrowDown size={13} />}
+                                            onClick={() => handleMoveSlot(idx, 1)}
+                                        />
+                                        <Button
+                                            type="text"
+                                            size="small"
+                                            danger
+                                            aria-label="删除槽位"
+                                            disabled={slots.length <= 1}
+                                            icon={<Trash2 size={13} />}
+                                            onClick={() => handleRemoveSlot(slot.uid)}
+                                        />
+                                    </div>
+                                </div>
+                                <Input
+                                    size="small"
+                                    maxLength={120}
+                                    value={slot.description}
+                                    onChange={(e) => handleUpdateSlot(slot.uid, { description: e.target.value })}
+                                    placeholder="用户端上传引导说明（可选），如：正面清晰人像，不提供时按场景自动适配"
+                                />
+                            </div>
+                        ))}
+                    </div>
+                </section>
+
+                {/* 4. 自动复刻提示词（支持 @ 引用原视频与图片槽位） */}
                 <section className="space-y-3">
                     <div>
                         <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -1195,23 +1412,28 @@ function TemplateEditDrawer({
                                 自动复刻提示词（必填，仅服务端使用） *
                             </label>
                             <span className="inline-flex items-center gap-1.5 text-xs text-[var(--studio-muted)]">
-                                <span className="tabular-nums">{prompt.length} 字</span>
+                                <span className="tabular-nums">{prompt.length} / 4000 字</span>
                                 <PromptExpandButton
                                     title="自动复刻提示词"
                                     value={prompt}
+                                    maxLength={4000}
+                                    references={promptReferences}
+                                    placeholder="输入 @ 可引用 @视频1 和 @图片1 ~ @图片N…"
                                     onChange={setPrompt}
                                 />
                             </span>
                         </div>
-                        <Input.TextArea
-                            rows={5}
-                            maxLength={4000}
-                            value={prompt}
-                            onChange={(e) => setPrompt(e.target.value)}
-                            placeholder="描述原视频动作、运镜节奏与替换人物保持一致性的要求…"
-                        />
+                        <div className="rounded-[8px] border border-[var(--studio-line)] bg-[var(--studio-surface)] px-3 py-2 transition focus-within:border-[var(--studio-primary-line)] focus-within:ring-2 focus-within:ring-[var(--studio-primary-soft)]">
+                            <ReferencePromptInput
+                                value={prompt}
+                                images={promptReferences}
+                                placeholder="描述原视频动作、运镜节奏与替换要求，输入 @ 可快速引用 @视频1 与各图片槽位…"
+                                onChange={(next) => setPrompt(next.slice(0, 4000))}
+                                onPaste={() => undefined}
+                            />
+                        </div>
                         <p className="mt-1 text-[11px] text-[var(--studio-faint)]">
-                            此提示词仅在服务端调用模型时自动填入，不会对任何普通用户展示或下发。
+                            输入 @ 可引用原视频（@视频1）和上方已配置的图片槽位（@图片1 ~ @图片{slots.length}）；此提示词仅在服务端调用模型时自动填入，不会对普通用户展示。
                         </p>
                     </div>
                     <div>
@@ -1219,19 +1441,28 @@ function TemplateEditDrawer({
                             <label className="block text-xs font-medium text-[var(--studio-muted)]">
                                 首帧换人提示词（选填，首帧精控模式专用）
                             </label>
-                            <PromptExpandButton
-                                title="首帧换人提示词"
+                            <span className="inline-flex items-center gap-1.5 text-xs text-[var(--studio-muted)]">
+                                <span className="tabular-nums">{framePrompt.length} / 4000 字</span>
+                                <PromptExpandButton
+                                    title="首帧换人提示词"
+                                    value={framePrompt}
+                                    maxLength={4000}
+                                    references={promptReferences}
+                                    placeholder="留空时自动复用上方视频提示词，输入 @ 可引用素材…"
+                                    onChange={setFramePrompt}
+                                />
+                            </span>
+                        </div>
+                        <div className="rounded-[8px] border border-[var(--studio-line)] bg-[var(--studio-surface)] px-3 py-2 transition focus-within:border-[var(--studio-primary-line)] focus-within:ring-2 focus-within:ring-[var(--studio-primary-soft)]">
+                            <ReferencePromptInput
+                                compact
                                 value={framePrompt}
-                                onChange={setFramePrompt}
+                                images={promptReferences}
+                                placeholder="留空时自动复用上方视频提示词，输入 @ 可引用素材…"
+                                onChange={(next) => setFramePrompt(next.slice(0, 4000))}
+                                onPaste={() => undefined}
                             />
                         </div>
-                        <Input.TextArea
-                            rows={3}
-                            maxLength={4000}
-                            value={framePrompt}
-                            onChange={(e) => setFramePrompt(e.target.value)}
-                            placeholder="留空时自动复用上方视频提示词"
-                        />
                     </div>
                 </section>
 

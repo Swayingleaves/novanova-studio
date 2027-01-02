@@ -37,6 +37,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
@@ -73,7 +75,11 @@ public class ViralCloneTemplateService {
     private final CurrentUserProvider currentUserProvider;
     private final TransactionalOperator transactions;
 
+    private static final Pattern SLOT_MENTION_PATTERN = Pattern.compile("@(图片|图)([1-9])(?![0-9])");
+
     private record Owner(long teamId, long userId, boolean isAdmin) {}
+
+    private record SlotUpload(List<String> uploadedKeys, Map<Integer, Integer> oldToNewIndex) {}
 
     private record ResolvedExecution(
             String cloneMode,
@@ -228,7 +234,8 @@ public class ViralCloneTemplateService {
                         TemplateModelOverrides overrides = normalizeOverrides(req.modelOverrides());
                         List<String> cleanTags = req.tags() == null ? List.of()
                                 : req.tags().stream().map(String::trim).filter(StringUtils::hasText).distinct().toList();
-                        int maxImages = req.maxImages() == null ? 1 : Math.max(1, Math.min(9, req.maxImages()));
+                        List<TemplateImageSlot> imageSlots = normalizeImageSlots(req.imageSlots(), req.maxImages());
+                        int maxImages = imageSlots.size();
                         Mono<Void> validatePublish = "published".equals(req.status())
                                 ? resolveAndValidateExecution(global, cloneMode, audioStrategy, overrides,
                                         req.durationMs(), frameKey, maxImages).then()
@@ -259,6 +266,7 @@ public class ViralCloneTemplateService {
                                             overrides,
                                             snapshot,
                                             maxImages,
+                                            imageSlots,
                                             req.sortWeight(),
                                             existing == null ? 0 : existing.useCount(),
                                             req.status(),
@@ -297,12 +305,13 @@ public class ViralCloneTemplateService {
                     TemplateRow src = pair.getT2();
                     UUID newId = UUID.randomUUID();
                     String copyTitle = src.title().length() > 76 ? src.title().substring(0, 76) + "（副本）" : src.title() + "（副本）";
+                    List<TemplateImageSlot> copySlots = normalizeImageSlots(src.imageSlots(), src.maxImages());
                     TemplateRow copy = new TemplateRow(
                             newId, copyTitle, src.description(), src.category(), src.tags(),
                             src.coverStorageKey(), src.sourceVideoKey(), src.sourceFrameKey(),
                             src.durationMs(), src.width(), src.height(), src.cloneMode(),
                             src.prompt(), src.framePrompt(), src.audioStrategy(),
-                            src.modelOverrides(), src.mediaSnapshot(), src.maxImages(), src.sortWeight(),
+                            src.modelOverrides(), src.mediaSnapshot(), copySlots.size(), copySlots, src.sortWeight(),
                             0, "draft", 1L, admin.userId(), null, null);
                     return templateRepository.insert(copy)
                             .then(templateRepository.findById(newId))
@@ -392,27 +401,29 @@ public class ViralCloneTemplateService {
                     if (!global.enabled()) {
                         return Mono.error(invalid("复刻模板入口暂未开放"));
                     }
-                    return validateCharacterKeys(req.characterKeys(), tpl.maxImages())
-                            .then(Mono.defer(() -> resolveAndValidateExecution(global, tpl.cloneMode(), tpl.audioStrategy(),
-                                    tpl.modelOverrides(), tpl.durationMs(), tpl.sourceFrameKey(), tpl.maxImages())))
-                            .flatMap(exec -> Mono.zip(
-                                    estimateTemplateCredits(exec, tpl, req.characterKeys().size()),
-                                    creditRepository.getCreditBalance(o.userId()).defaultIfEmpty(BigDecimal.ZERO))
-                                    .map(q -> {
-                                        BigDecimal[] costs = q.getT1();
-                                        BigDecimal frameCredits = CreditAmounts.of(costs[0]);
-                                        BigDecimal videoCredits = CreditAmounts.of(costs[1]);
-                                        BigDecimal totalCredits = CreditAmounts.of(frameCredits.add(videoCredits));
-                                        BigDecimal balance = CreditAmounts.of(q.getT2());
-                                        boolean requiresCompose = "keepSource".equals(exec.audioStrategy());
-                                        String videoMode = "direct".equals(exec.cloneMode()) || !exec.useI2vForStoryboard()
-                                                ? VideoGenerationMode.REFERENCE_TO_VIDEO
-                                                : VideoGenerationMode.IMAGE_TO_VIDEO;
-                                        return new TemplateJobQuoteResponse(
-                                                tpl.id(), exec.cloneMode(), exec.audioStrategy(),
-                                                frameCredits, videoCredits, totalCredits, balance,
-                                                balance.compareTo(totalCredits) >= 0, requiresCompose, videoMode);
-                                    }));
+                    List<TemplateImageSlot> slots = normalizeImageSlots(tpl.imageSlots(), tpl.maxImages());
+                    return Mono.fromSupplier(() -> resolveSlotUpload(slots, req.slotImages(), req.characterKeys()))
+                            .flatMap(upload -> validateUploadedImageKeys(upload.uploadedKeys())
+                                    .then(Mono.defer(() -> resolveAndValidateExecution(global, tpl.cloneMode(), tpl.audioStrategy(),
+                                            tpl.modelOverrides(), tpl.durationMs(), tpl.sourceFrameKey(), slots.size())))
+                                    .flatMap(exec -> Mono.zip(
+                                            estimateTemplateCredits(exec, tpl, upload.uploadedKeys().size()),
+                                            creditRepository.getCreditBalance(o.userId()).defaultIfEmpty(BigDecimal.ZERO))
+                                            .map(q -> {
+                                                BigDecimal[] costs = q.getT1();
+                                                BigDecimal frameCredits = CreditAmounts.of(costs[0]);
+                                                BigDecimal videoCredits = CreditAmounts.of(costs[1]);
+                                                BigDecimal totalCredits = CreditAmounts.of(frameCredits.add(videoCredits));
+                                                BigDecimal balance = CreditAmounts.of(q.getT2());
+                                                boolean requiresCompose = "keepSource".equals(exec.audioStrategy());
+                                                String videoMode = "direct".equals(exec.cloneMode()) || !exec.useI2vForStoryboard()
+                                                        ? VideoGenerationMode.REFERENCE_TO_VIDEO
+                                                        : VideoGenerationMode.IMAGE_TO_VIDEO;
+                                                return new TemplateJobQuoteResponse(
+                                                        tpl.id(), exec.cloneMode(), exec.audioStrategy(),
+                                                        frameCredits, videoCredits, totalCredits, balance,
+                                                        balance.compareTo(totalCredits) >= 0, requiresCompose, videoMode);
+                                            })));
                 }));
     }
 
@@ -432,12 +443,14 @@ public class ViralCloneTemplateService {
                             if (!global.enabled()) {
                                 return Mono.error(invalid("复刻模板入口暂未开放"));
                             }
-                            return validateCharacterKeys(req.characterKeys(), tpl.maxImages())
-                                    .then(Mono.defer(() -> resolveAndValidateExecution(global, tpl.cloneMode(), tpl.audioStrategy(),
-                                            tpl.modelOverrides(), tpl.durationMs(), tpl.sourceFrameKey(), tpl.maxImages())))
-                                    .flatMap(exec -> checkBalanceGate(o.userId(), exec, tpl, req.characterKeys().size())
-                                            .then(Mono.defer(() -> materializeTemplateMedia(o.userId(), tpl, exec.cloneMode())))
-                                            .flatMap(refKeys -> createAndEnqueueTemplateJob(o, global, tpl, exec, req, refKeys)));
+                            List<TemplateImageSlot> slots = normalizeImageSlots(tpl.imageSlots(), tpl.maxImages());
+                            return Mono.fromSupplier(() -> resolveSlotUpload(slots, req.slotImages(), req.characterKeys()))
+                                    .flatMap(upload -> validateUploadedImageKeys(upload.uploadedKeys())
+                                            .then(Mono.defer(() -> resolveAndValidateExecution(global, tpl.cloneMode(), tpl.audioStrategy(),
+                                                    tpl.modelOverrides(), tpl.durationMs(), tpl.sourceFrameKey(), slots.size())))
+                                            .flatMap(exec -> checkBalanceGate(o.userId(), exec, tpl, upload.uploadedKeys().size())
+                                                    .then(Mono.defer(() -> materializeTemplateMedia(o.userId(), tpl, exec.cloneMode())))
+                                                    .flatMap(refKeys -> createAndEnqueueTemplateJob(o, global, tpl, exec, req, upload, refKeys))));
                         })))
                 .onErrorResume(DuplicateKeyException.class, ex ->
                         cloneRepository.findExistingJobId(o.teamId(), o.userId(), req.requestId())
@@ -446,7 +459,7 @@ public class ViralCloneTemplateService {
 
     private Mono<JobDetail> createAndEnqueueTemplateJob(Owner o, TemplateGlobalSettings global, TemplateRow tpl,
                                                         ResolvedExecution exec, CreateTemplateJobRequest req,
-                                                        Map<String, String> refKeys) {
+                                                        SlotUpload upload, Map<String, String> refKeys) {
         String jobId = UUID.randomUUID().toString();
         boolean isDirect = "direct".equals(exec.cloneMode());
         String remappedVideo = refKeys.get("sourceVideo");
@@ -464,7 +477,7 @@ public class ViralCloneTemplateService {
                 global.version(),
                 tpl.id().toString(),
                 remappedVideo,
-                req.characterKeys(),
+                upload.uploadedKeys(),
                 req.personaId(),
                 req.personaSnapshot(),
                 List.of(),
@@ -488,8 +501,8 @@ public class ViralCloneTemplateService {
                 null,
                 false);
         JSONObject internalPromptSnapshot = new JSONObject();
-        internalPromptSnapshot.put("prompt", tpl.prompt());
-        internalPromptSnapshot.put("framePrompt", trimOrEmpty(tpl.framePrompt()));
+        internalPromptSnapshot.put("prompt", remapSlotMentions(tpl.prompt(), upload.oldToNewIndex()));
+        internalPromptSnapshot.put("framePrompt", remapSlotMentions(trimOrEmpty(tpl.framePrompt()), upload.oldToNewIndex()));
         internalPromptSnapshot.put("templateTitle", tpl.title());
 
         String initialStatus = isDirect ? "generatingVideos" : "generatingFrames";
@@ -747,18 +760,130 @@ public class ViralCloneTemplateService {
                 });
     }
 
-    private Mono<Void> validateCharacterKeys(List<String> characterKeys, int maxImages) {
-        int limit = Math.max(1, Math.min(9, maxImages));
-        if (characterKeys == null || characterKeys.isEmpty()) {
-            return Mono.error(invalid(limit == 1 ? "请上传 1 张参考图片" : "请上传 1~" + limit + " 张参考图片"));
+    /**
+     * 规范化模板图片槽位配置：有自定义槽位时按 1..N 重排并校验标签与至少 1 个必传项；
+     * 历史数据未配置时按 maxImages 自动合成默认槽位。
+     */
+    static List<TemplateImageSlot> normalizeImageSlots(List<TemplateImageSlot> rawSlots, Integer fallbackMaxImages) {
+        if (rawSlots != null && !rawSlots.isEmpty()) {
+            if (rawSlots.size() > 9) {
+                throw invalid("图片槽位最多支持 9 个");
+            }
+            List<TemplateImageSlot> normalized = new ArrayList<>(rawSlots.size());
+            boolean hasRequired = false;
+            for (int i = 0; i < rawSlots.size(); i++) {
+                TemplateImageSlot slot = rawSlots.get(i);
+                if (slot == null || !StringUtils.hasText(slot.label())) {
+                    throw invalid("第 " + (i + 1) + " 个图片槽位标题不能为空");
+                }
+                String label = slot.label().trim();
+                if (label.length() > 24) {
+                    throw invalid("图片槽位标题不能超过 24 个字符");
+                }
+                String desc = trimOrEmpty(slot.description());
+                if (desc.length() > 120) {
+                    throw invalid("图片槽位说明不能超过 120 个字符");
+                }
+                if (slot.required()) {
+                    hasRequired = true;
+                }
+                normalized.add(new TemplateImageSlot(i + 1, label, desc, slot.required()));
+            }
+            if (!hasRequired) {
+                throw invalid("请至少保留一个必填图片槽位");
+            }
+            return List.copyOf(normalized);
         }
-        if (characterKeys.size() > limit) {
-            return Mono.error(invalid("当前模板最多允许上传 " + limit + " 张参考图"));
+        int count = fallbackMaxImages == null ? 1 : Math.max(1, Math.min(9, fallbackMaxImages));
+        if (count == 1) {
+            return List.of(new TemplateImageSlot(1, "替换人物图", "请上传清晰正面人像照片", true));
         }
-        if (characterKeys.stream().distinct().count() != characterKeys.size()) {
-            return Mono.error(invalid("替换人物参考图不能重复"));
+        List<TemplateImageSlot> defaults = new ArrayList<>(count);
+        for (int i = 1; i <= count; i++) {
+            defaults.add(new TemplateImageSlot(i, "参考图 " + i, "", i == 1));
         }
-        return Flux.fromIterable(characterKeys)
+        return List.copyOf(defaults);
+    }
+
+    /**
+     * 解析用户上传的图片槽位，校验所有必填槽位均已上传且无重复，并产出压缩后的图片序列与槽位重映射表。
+     */
+    private static SlotUpload resolveSlotUpload(List<TemplateImageSlot> slots,
+                                                List<String> slotImages,
+                                                List<String> characterKeys) {
+        List<String> uploadedKeys = new ArrayList<>();
+        Map<Integer, Integer> oldToNew = new LinkedHashMap<>();
+        if (slotImages != null && !slotImages.isEmpty()) {
+            if (slotImages.size() > slots.size()) {
+                throw invalid("上传槽位数量超过当前模板上限（" + slots.size() + " 张）");
+            }
+            for (int i = 0; i < slots.size(); i++) {
+                TemplateImageSlot slot = slots.get(i);
+                String key = i < slotImages.size() ? trimOrEmpty(slotImages.get(i)) : "";
+                if (slot.required() && key.isEmpty()) {
+                    throw invalid("请上传「" + slot.label() + "」图片");
+                }
+                if (!key.isEmpty()) {
+                    uploadedKeys.add(key);
+                    oldToNew.put(slot.index(), uploadedKeys.size());
+                }
+            }
+        } else {
+            List<String> keys = characterKeys == null ? List.of()
+                    : characterKeys.stream().map(ViralCloneTemplateService::trimOrEmpty)
+                            .filter(StringUtils::hasText).toList();
+            if (keys.size() > slots.size()) {
+                throw invalid("当前模板最多允许上传 " + slots.size() + " 张参考图");
+            }
+            for (int i = 0; i < slots.size(); i++) {
+                TemplateImageSlot slot = slots.get(i);
+                String key = i < keys.size() ? keys.get(i) : "";
+                if (slot.required() && key.isEmpty()) {
+                    throw invalid("请上传「" + slot.label() + "」图片");
+                }
+                if (!key.isEmpty()) {
+                    uploadedKeys.add(key);
+                    oldToNew.put(slot.index(), uploadedKeys.size());
+                }
+            }
+        }
+        if (uploadedKeys.isEmpty()) {
+            throw invalid(slots.size() == 1 ? "请上传 1 张参考图片" : "请至少上传 1 张参考图片");
+        }
+        if (uploadedKeys.stream().distinct().count() != uploadedKeys.size()) {
+            throw invalid("替换人物参考图不能重复");
+        }
+        return new SlotUpload(List.copyOf(uploadedKeys), oldToNew);
+    }
+
+    /**
+     * 单遍正则重映射提示词中的 @图片N / @图N 引用序号（仅在跳过中间选填槽位导致实际序号前移时改写任务快照）。
+     */
+    static String remapSlotMentions(String text, Map<Integer, Integer> oldToNewIndex) {
+        if (!StringUtils.hasText(text) || oldToNewIndex == null || oldToNewIndex.isEmpty()) {
+            return text == null ? "" : text;
+        }
+        boolean unchanged = oldToNewIndex.entrySet().stream()
+                .allMatch(e -> e.getKey().equals(e.getValue()));
+        if (unchanged) {
+            return text;
+        }
+        Matcher matcher = SLOT_MENTION_PATTERN.matcher(text);
+        StringBuilder out = new StringBuilder();
+        while (matcher.find()) {
+            int oldIdx = Integer.parseInt(matcher.group(2));
+            Integer newIdx = oldToNewIndex.get(oldIdx);
+            String replacement = newIdx != null && newIdx != oldIdx
+                    ? "@" + matcher.group(1) + newIdx
+                    : matcher.group(0);
+            matcher.appendReplacement(out, Matcher.quoteReplacement(replacement));
+        }
+        matcher.appendTail(out);
+        return out.toString();
+    }
+
+    private Mono<Void> validateUploadedImageKeys(List<String> keys) {
+        return Flux.fromIterable(keys)
                 .concatMap(key -> persistenceService.getMediaInfo(key)
                         .switchIfEmpty(Mono.error(invalid("替换人物参考图不存在或已清理")))
                         .doOnNext((UploadedMediaResponse info) -> {
@@ -818,7 +943,8 @@ public class ViralCloneTemplateService {
                         row.height(),
                         firstNonEmpty(row.cloneMode(), global.defaultCloneMode(), "direct"),
                         firstNonEmpty(row.audioStrategy(), global.defaultAudioStrategy(), "native"),
-                        row.maxImages(),
+                        normalizeImageSlots(row.imageSlots(), row.maxImages()).size(),
+                        normalizeImageSlots(row.imageSlots(), row.maxImages()),
                         row.useCount(),
                         row.createdAt()));
     }
@@ -850,7 +976,9 @@ public class ViralCloneTemplateService {
                         row.prompt(), row.framePrompt(),
                         row.audioStrategy(), effectiveAudio,
                         ov, effectiveVideoModel, hasOverride,
-                        row.maxImages(), row.sortWeight(), row.useCount(), row.status(),
+                        normalizeImageSlots(row.imageSlots(), row.maxImages()).size(),
+                        normalizeImageSlots(row.imageSlots(), row.maxImages()),
+                        row.sortWeight(), row.useCount(), row.status(),
                         row.createdAt(), row.updatedAt()));
     }
 

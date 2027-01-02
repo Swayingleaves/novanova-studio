@@ -1396,6 +1396,7 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
   - 新增 `viral_clone_templates` 表（`id` 主键、`title`、`description`、`category`、`tags`、`cover_storage_key`、`source_video_key`、`source_frame_key`、`duration_ms`、`width`、`height`、`clone_mode` 空串继承全局或 `direct`/`storyboard`、隐藏内部 `prompt` 与 `frame_prompt`、`audio_strategy` 空串继承全局或 `native`/`keepSource`/`mute`、`model_overrides`、`media_snapshot`、`sort_weight`、`use_count`、`status` 含 `draft`/`published`/`offline`/`deleted`、`version` 乐观锁、`created_by`、`created_at`、`updated_at`）。
   - 为 `viral_clone_jobs` 新增 `template_id`（可空外键 `ON DELETE SET NULL`）与 `internal_prompt_snapshot`（服务端内部隐藏提示词快照，严禁下发普通用户），并补充部分索引 `idx_viral_clone_jobs_template_id`。
   - 模板上传图片上限扩展（migration V187 / migration-community V188）：`viral_clone_templates` 新增 `max_images`（`INTEGER NOT NULL DEFAULT 1 CHECK (max_images BETWEEN 1 AND 9)`，允许用户上传的参考图片最大张数）。
+  - 模板自定义图片槽位配置（migration V188 / migration-community V189）：`viral_clone_templates` 新增 `image_slots`（`JSONB NOT NULL DEFAULT '[]'::jsonb`，数组每项含 `index`/`label`/`description`/`required`，与内部提示词 `@图片N` 对应，空数组时服务端按 `max_images` 自动合成默认槽位）。
 
 ## 平台 AI 对话框组件配置（企业版 V168 / 社区版 V169）
 

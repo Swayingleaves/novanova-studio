@@ -4,6 +4,8 @@ import { useRef, useState } from "react";
 import { Button, Modal, Tooltip } from "antd";
 import { Copy, Maximize2 } from "lucide-react";
 
+import { ReferencePromptInput, type ReferencePromptInputHandle } from "@/features/generation/components/reference-prompt-input";
+import type { PromptImageReference } from "@/features/generation/lib/image-reference-mentions";
 import { useCopyText } from "@/shared/hooks/use-copy-text";
 import { cn } from "@/shared/lib/utils";
 
@@ -18,6 +20,8 @@ type PromptExpandButtonProps = {
     tooltip?: string;
     copyLabel?: string;
     className?: string;
+    /** 传入后在放大弹窗内启用与 AI 对话框一致的 @ 素材引用补全与芯片渲染。 */
+    references?: PromptImageReference[];
 };
 
 /**
@@ -34,10 +38,13 @@ export function PromptExpandButton({
     tooltip = "弹窗查看提示词",
     copyLabel = "复制提示词",
     className,
+    references,
 }: PromptExpandButtonProps) {
     const [open, setOpen] = useState(false);
     const copyText = useCopyText();
     const textareaRef = useRef<HTMLTextAreaElement>(null);
+    const refInputRef = useRef<ReferencePromptInputHandle>(null);
+    const useReferenceEditor = Boolean(references) && !readOnly;
 
     return (
         <>
@@ -71,6 +78,14 @@ export function PromptExpandButton({
                 destroyOnHidden
                 afterOpenChange={(nextOpen) => {
                     if (!nextOpen || readOnly) return;
+                    if (useReferenceEditor) {
+                        const input = refInputRef.current;
+                        if (!input) return;
+                        input.focus();
+                        const end = value.length;
+                        input.setSelectionRange(end, end);
+                        return;
+                    }
                     const textarea = textareaRef.current;
                     if (!textarea) return;
                     textarea.focus();
@@ -90,16 +105,28 @@ export function PromptExpandButton({
                 }
             >
                 <div className="h-[65dvh] rounded-xl border border-[var(--studio-line)] bg-[var(--studio-surface)] p-3.5 transition focus-within:border-[var(--studio-primary-line)] focus-within:ring-2 focus-within:ring-[var(--studio-primary-soft)]">
-                    <textarea
-                        ref={textareaRef}
-                        value={value}
-                        readOnly={readOnly}
-                        maxLength={maxLength}
-                        placeholder={placeholder}
-                        aria-label={title}
-                        className="thin-scrollbar block size-full resize-none bg-transparent text-[15px] leading-7 text-[var(--studio-ink)] outline-none"
-                        onChange={(event) => onChange?.(event.target.value)}
-                    />
+                    {useReferenceEditor ? (
+                        <ReferencePromptInput
+                            ref={refInputRef}
+                            expanded
+                            value={value}
+                            images={references!}
+                            placeholder={placeholder || ""}
+                            onChange={(next) => onChange?.(maxLength ? next.slice(0, maxLength) : next)}
+                            onPaste={() => undefined}
+                        />
+                    ) : (
+                        <textarea
+                            ref={textareaRef}
+                            value={value}
+                            readOnly={readOnly}
+                            maxLength={maxLength}
+                            placeholder={placeholder}
+                            aria-label={title}
+                            className="thin-scrollbar block size-full resize-none bg-transparent text-[15px] leading-7 text-[var(--studio-ink)] outline-none"
+                            onChange={(event) => onChange?.(event.target.value)}
+                        />
+                    )}
                 </div>
             </Modal>
         </>

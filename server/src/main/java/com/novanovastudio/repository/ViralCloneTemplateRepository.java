@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.dto.ViralCloneDtos;
 import com.novanovastudio.dto.ViralCloneTemplateDtos.CategoryCount;
+import com.novanovastudio.dto.ViralCloneTemplateDtos.TemplateImageSlot;
 import com.novanovastudio.dto.ViralCloneTemplateDtos.TemplateMediaObject;
 import com.novanovastudio.dto.ViralCloneTemplateDtos.TemplateModelOverrides;
 import io.r2dbc.spi.Row;
@@ -54,6 +55,7 @@ public class ViralCloneTemplateRepository {
             TemplateModelOverrides modelOverrides,
             List<TemplateMediaObject> mediaSnapshot,
             int maxImages,
+            List<TemplateImageSlot> imageSlots,
             int sortWeight,
             int useCount,
             String status,
@@ -116,7 +118,7 @@ public class ViralCloneTemplateRepository {
                        cover_storage_key, source_video_key, source_frame_key,
                        duration_ms, width, height, clone_mode, prompt, frame_prompt,
                        audio_strategy, model_overrides::text AS model_overrides,
-                       media_snapshot::text AS media_snapshot, max_images, sort_weight, use_count,
+                       media_snapshot::text AS media_snapshot, max_images, image_slots::text AS image_slots, sort_weight, use_count,
                        status, version, created_by, created_at, updated_at
                 FROM viral_clone_templates
                 WHERE id = :id AND status <> 'deleted'
@@ -141,7 +143,7 @@ public class ViralCloneTemplateRepository {
                        cover_storage_key, source_video_key, source_frame_key,
                        duration_ms, width, height, clone_mode, prompt, frame_prompt,
                        audio_strategy, model_overrides::text AS model_overrides,
-                       media_snapshot::text AS media_snapshot, max_images, sort_weight, use_count,
+                       media_snapshot::text AS media_snapshot, max_images, image_slots::text AS image_slots, sort_weight, use_count,
                        status, version, created_by, created_at, updated_at
                 FROM viral_clone_templates
                 WHERE id = ANY(:ids) AND status <> 'deleted'
@@ -164,13 +166,13 @@ public class ViralCloneTemplateRepository {
                     cover_storage_key, source_video_key, source_frame_key,
                     duration_ms, width, height, clone_mode, prompt, frame_prompt,
                     audio_strategy, model_overrides, media_snapshot,
-                    max_images, sort_weight, use_count, status, version, created_by
+                    max_images, image_slots, sort_weight, use_count, status, version, created_by
                 ) VALUES (
                     :id, :title, :description, :category, CAST(:tags AS jsonb),
                     :coverStorageKey, :sourceVideoKey, :sourceFrameKey,
                     :durationMs, :width, :height, :cloneMode, :prompt, :framePrompt,
                     :audioStrategy, CAST(:modelOverrides AS jsonb), CAST(:mediaSnapshot AS jsonb),
-                    :maxImages, :sortWeight, 0, :status, 1, :createdBy
+                    :maxImages, CAST(:imageSlots AS jsonb), :sortWeight, 0, :status, 1, :createdBy
                 )
                 """)
                 .bind("id", row.id())
@@ -190,6 +192,7 @@ public class ViralCloneTemplateRepository {
                         ? new TemplateModelOverrides(null, null, null, null, null, null) : row.modelOverrides()))
                 .bind("mediaSnapshot", JSON.toJSONString(row.mediaSnapshot() == null ? List.of() : row.mediaSnapshot()))
                 .bind("maxImages", Math.max(1, Math.min(9, row.maxImages())))
+                .bind("imageSlots", JSON.toJSONString(row.imageSlots() == null ? List.of() : row.imageSlots()))
                 .bind("sortWeight", row.sortWeight())
                 .bind("status", row.status());
         spec = bindNullableString(spec, "coverStorageKey", row.coverStorageKey());
@@ -224,6 +227,7 @@ public class ViralCloneTemplateRepository {
                     model_overrides = CAST(:modelOverrides AS jsonb),
                     media_snapshot = CAST(:mediaSnapshot AS jsonb),
                     max_images = :maxImages,
+                    image_slots = CAST(:imageSlots AS jsonb),
                     sort_weight = :sortWeight,
                     status = :status,
                     version = version + 1,
@@ -249,6 +253,7 @@ public class ViralCloneTemplateRepository {
                         ? new TemplateModelOverrides(null, null, null, null, null, null) : row.modelOverrides()))
                 .bind("mediaSnapshot", JSON.toJSONString(row.mediaSnapshot() == null ? List.of() : row.mediaSnapshot()))
                 .bind("maxImages", Math.max(1, Math.min(9, row.maxImages())))
+                .bind("imageSlots", JSON.toJSONString(row.imageSlots() == null ? List.of() : row.imageSlots()))
                 .bind("sortWeight", row.sortWeight())
                 .bind("status", row.status());
         spec = bindNullableString(spec, "coverStorageKey", row.coverStorageKey());
@@ -294,7 +299,7 @@ public class ViralCloneTemplateRepository {
                        cover_storage_key, source_video_key, source_frame_key,
                        duration_ms, width, height, clone_mode, prompt, frame_prompt,
                        audio_strategy, model_overrides::text AS model_overrides,
-                       media_snapshot::text AS media_snapshot, max_images, sort_weight, use_count,
+                       media_snapshot::text AS media_snapshot, max_images, image_slots::text AS image_slots, sort_weight, use_count,
                        status, version, created_by, created_at, updated_at
                 FROM viral_clone_templates
                 WHERE status = 'published'
@@ -372,7 +377,7 @@ public class ViralCloneTemplateRepository {
                        cover_storage_key, source_video_key, source_frame_key,
                        duration_ms, width, height, clone_mode, prompt, frame_prompt,
                        audio_strategy, model_overrides::text AS model_overrides,
-                       media_snapshot::text AS media_snapshot, max_images, sort_weight, use_count,
+                       media_snapshot::text AS media_snapshot, max_images, image_slots::text AS image_slots, sort_weight, use_count,
                        status, version, created_by, created_at, updated_at
                 FROM viral_clone_templates
                 WHERE status <> 'deleted'
@@ -491,6 +496,10 @@ public class ViralCloneTemplateRepository {
                 ? List.of()
                 : JSON.parseArray(snapshotJson, TemplateMediaObject.class);
         Integer maxImagesVal = row.get("max_images", Integer.class);
+        String slotsJson = row.get("image_slots", String.class);
+        List<TemplateImageSlot> imageSlots = slotsJson == null || slotsJson.isBlank()
+                ? List.of()
+                : JSON.parseArray(slotsJson, TemplateImageSlot.class);
         return new TemplateRow(
                 row.get("id", UUID.class),
                 row.get("title", String.class),
@@ -510,6 +519,7 @@ public class ViralCloneTemplateRepository {
                 overrides == null ? new TemplateModelOverrides(null, null, null, null, null, null) : overrides,
                 snapshot == null ? List.of() : snapshot,
                 maxImagesVal == null || maxImagesVal < 1 ? 1 : maxImagesVal,
+                imageSlots == null ? List.of() : imageSlots,
                 row.get("sort_weight", Integer.class),
                 row.get("use_count", Integer.class),
                 row.get("status", String.class),

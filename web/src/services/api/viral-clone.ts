@@ -478,6 +478,13 @@ export type TemplateGlobalSettings = {
     instruction: string;
 };
 
+export type TemplateImageSlot = {
+    index: number;
+    label: string;
+    description: string;
+    required: boolean;
+};
+
 export type PublicCloneTemplate = {
     id: string;
     title: string;
@@ -492,6 +499,7 @@ export type PublicCloneTemplate = {
     cloneMode: CloneMode;
     audioStrategy: AudioStrategy;
     maxImages: number;
+    imageSlots: TemplateImageSlot[];
     useCount: number;
     createdAt: string;
 };
@@ -531,6 +539,7 @@ export type AdminCloneTemplate = {
     effectiveVideoModel: string;
     hasOverride: boolean;
     maxImages: number;
+    imageSlots: TemplateImageSlot[];
     sortWeight: number;
     useCount: number;
     status: TemplateStatus;
@@ -565,6 +574,7 @@ export type SaveCloneTemplatePayload = {
     audioStrategy?: "" | AudioStrategy;
     modelOverrides?: TemplateModelOverrides;
     maxImages?: number;
+    imageSlots?: TemplateImageSlot[];
     sortWeight: number;
     status: "draft" | "published" | "offline";
 };
@@ -602,13 +612,15 @@ export const listViralCloneTemplates = (params?: {
 
 export const quoteViralCloneTemplateJob = (payload: {
     templateId: string;
-    characterKeys: string[];
+    characterKeys?: string[];
+    slotImages?: string[];
 }) => serverPost<TemplateJobQuote>("/viralClone/quoteTemplateJob", payload);
 
 export const createViralCloneTemplateJob = (payload: {
     requestId: string;
     templateId: string;
-    characterKeys: string[];
+    characterKeys?: string[];
+    slotImages?: string[];
     personaId?: string;
     personaSnapshot?: PersonaProfile;
 }) => {

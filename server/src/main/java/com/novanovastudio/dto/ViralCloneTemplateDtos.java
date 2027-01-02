@@ -124,6 +124,21 @@ public final class ViralCloneTemplateDtos {
     ) {}
 
     /**
+     * 模板自定义上传图片槽位定义（与内部提示词中的 @图片N / @图N 序号一一对应）。
+     *
+     * @param index       槽位序号（从 1 起）
+     * @param label       槽位标题（如「左侧男性角色」「成品场景」）
+     * @param description 上传引导说明（可选）
+     * @param required    是否必传
+     */
+    public record TemplateImageSlot(
+            @Positive int index,
+            @NotBlank @Size(max = 24) String label,
+            @Size(max = 120) String description,
+            boolean required
+    ) {}
+
+    /**
      * 模板分类及对应数量统计。
      *
      * @param name  分类名称
@@ -163,6 +178,7 @@ public final class ViralCloneTemplateDtos {
             String cloneMode,
             String audioStrategy,
             int maxImages,
+            List<TemplateImageSlot> imageSlots,
             int useCount,
             String createdAt
     ) {}
@@ -245,6 +261,7 @@ public final class ViralCloneTemplateDtos {
             String effectiveVideoModel,
             boolean hasOverride,
             int maxImages,
+            List<TemplateImageSlot> imageSlots,
             int sortWeight,
             int useCount,
             String status,
@@ -311,6 +328,7 @@ public final class ViralCloneTemplateDtos {
             @Pattern(regexp = OPTIONAL_AUDIO_STRATEGIES) String audioStrategy,
             @Valid TemplateModelOverrides modelOverrides,
             @Min(1) @Max(9) Integer maxImages,
+            @Size(max = 9) List<@Valid TemplateImageSlot> imageSlots,
             @Min(0) @Max(999999) int sortWeight,
             @NotNull @Pattern(regexp = "draft|published|offline") String status
     ) {}
@@ -339,12 +357,19 @@ public final class ViralCloneTemplateDtos {
      * 用户端极简复刻报价请求。
      *
      * @param templateId    目标模板标识
-     * @param characterKeys 用户上传或选择的替换人物图（1~3 张）
+     * @param characterKeys 兼容旧调用的顺序参考图列表
+     * @param slotImages    按槽位下标对齐的上传图片列表（未填选填槽位传空串）
      */
     public record QuoteTemplateJobRequest(
             @NotNull UUID templateId,
-            @NotNull @Size(min = 1, max = 9) List<@NotBlank String> characterKeys
-    ) {}
+            @Size(max = 9) List<String> characterKeys,
+            @Size(max = 9) List<@Size(max = 500) String> slotImages
+    ) {
+        /** 兼容仅传 characterKeys 的构造。 */
+        public QuoteTemplateJobRequest(UUID templateId, List<String> characterKeys) {
+            this(templateId, characterKeys, null);
+        }
+    }
 
     /**
      * 用户端极简复刻报价与余额校验响应。
@@ -378,15 +403,23 @@ public final class ViralCloneTemplateDtos {
      *
      * @param requestId       幂等请求标识
      * @param templateId      目标模板标识
-     * @param characterKeys   替换人物参考图（1~3 张）
+     * @param characterKeys   兼容旧调用的顺序参考图列表
      * @param personaId       可选关联角色档案标识
      * @param personaSnapshot 可选角色档案快照
+     * @param slotImages      按槽位下标对齐的上传图片列表（未填选填槽位传空串）
      */
     public record CreateTemplateJobRequest(
             @NotNull UUID requestId,
             @NotNull UUID templateId,
-            @NotNull @Size(min = 1, max = 9) List<@NotBlank String> characterKeys,
+            @Size(max = 9) List<String> characterKeys,
             UUID personaId,
-            @Valid ViralCloneDtos.PersonaProfile personaSnapshot
-    ) {}
+            @Valid ViralCloneDtos.PersonaProfile personaSnapshot,
+            @Size(max = 9) List<@Size(max = 500) String> slotImages
+    ) {
+        /** 兼容仅传 characterKeys 的构造。 */
+        public CreateTemplateJobRequest(UUID requestId, UUID templateId, List<String> characterKeys,
+                                        UUID personaId, ViralCloneDtos.PersonaProfile personaSnapshot) {
+            this(requestId, templateId, characterKeys, personaId, personaSnapshot, null);
+        }
+    }
 }

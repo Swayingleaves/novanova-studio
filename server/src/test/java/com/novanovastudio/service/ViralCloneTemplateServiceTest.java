@@ -157,7 +157,7 @@ class ViralCloneTemplateServiceTest {
                 null, 0, "测试模板", "简介", "穿搭", List.of(),
                 "image:cover", "video:src", "image:frame",
                 8000, 720, 1280, "direct", "隐藏提示词", "", "native",
-                null, 2, 0, "published");
+                null, 2, null, 0, "published");
 
         assertThrows(BusinessException.class, () ->
                 service.saveTemplate(req)
@@ -280,7 +280,7 @@ class ViralCloneTemplateServiceTest {
                 sampleId, 1L, "改名后的模板", "新简介", "穿搭", List.of("爆款"),
                 "image:cover-1", "video:src-1", "image:frame-1",
                 8000, 720, 1280, "direct", "新提示词", "", "native",
-                null, 3, 10, "draft");
+                null, 3, null, 10, "draft");
 
         AdminTemplateItem saved = service.saveTemplate(req)
                 .contextWrite(ctx -> ctx.put(TeamScope.CONTEXT_KEY, new TeamScope(0L, "personal")))
@@ -289,11 +289,138 @@ class ViralCloneTemplateServiceTest {
         verify(persistenceRepository, never()).getMedia(eq(2L), anyString());
     }
 
+    /** 保存 4 个槽位（第 4 个选填）时自动按 1..4 规范化并同步 maxImages=4。 */
+    @Test
+    void saveTemplateNormalizesFourSlotsWithOptionalFourth() {
+        when(currentUserProvider.currentUser())
+                .thenReturn(Mono.just(new CurrentUser(1L, "admin@test.com", "admin", 1)));
+        when(templateRepository.insert(any())).thenReturn(Mono.just(1L));
+        when(templateRepository.findById(any())).thenAnswer(inv -> {
+            ArgumentCaptor<TemplateRow> captor = ArgumentCaptor.forClass(TemplateRow.class);
+            verify(templateRepository).insert(captor.capture());
+            return Mono.just(captor.getValue());
+        });
+        when(persistenceRepository.getMedia(eq(1L), anyString())).thenAnswer(inv -> {
+            String key = inv.getArgument(1);
+            com.novanovastudio.entity.PersistenceRecords.MediaFileRecord rec =
+                    new com.novanovastudio.entity.PersistenceRecords.MediaFileRecord();
+            rec.setStorageKey(key);
+            rec.setMimeType(key.startsWith("video:") ? "video/mp4" : "image/jpeg");
+            rec.setObjectStorageConfigId("oss-1");
+            rec.setObjectStorageKey("obj/" + key);
+            rec.setBytes(100L);
+            return Mono.just(rec);
+        });
+
+        List<TemplateImageSlot> rawSlots = List.of(
+                new TemplateImageSlot(9, "左侧男性角色", "正面半身", true),
+                new TemplateImageSlot(8, "右侧女性角色", "正面清晰", true),
+                new TemplateImageSlot(7, "成品场景", "空镜空间", true),
+                new TemplateImageSlot(6, "桌子外观", "留空自动适配", false));
+
+        SaveTemplateRequest req = new SaveTemplateRequest(
+                null, 0, "双人白模复刻", "四图模板", "剧情", List.of(),
+                "image:cover-1", "video:src-1", "image:frame-1",
+                8000, 720, 1280, "storyboard", "@图1与@图2在@图3中，桌子用@图4", "", "mute",
+                null, 1, rawSlots, 0, "draft");
+
+        AdminTemplateItem saved = service.saveTemplate(req)
+                .contextWrite(ctx -> ctx.put(TeamScope.CONTEXT_KEY, new TeamScope(0L, "personal")))
+                .block();
+        assertNotNull(saved);
+        assertEquals(4, saved.maxImages());
+        assertEquals(4, saved.imageSlots().size());
+        assertEquals(List.of(1, 2, 3, 4), saved.imageSlots().stream().map(TemplateImageSlot::index).toList());
+        assertFalse(saved.imageSlots().get(3).required());
+    }
+
+    /** 跳过末尾选填槽位 4 时建单成功且提示词原样保留（不破坏未提供图4时的语义）。 */
+    @Test
+    void createJobWithOptionalTrailingSlotSkippedPreservesPrompt() {
+        when(currentUserProvider.currentUser())
+                .thenReturn(Mono.just(new CurrentUser(20L, "u@test.com", "user", 1)));
+        List<TemplateImageSlot> fourSlots = List.of(
+                new TemplateImageSlot(1, "左侧男性角色", "", true),
+                new TemplateImageSlot(2, "右侧女性角色", "", true),
+                new TemplateImageSlot(3, "成品场景", "", true),
+                new TemplateImageSlot(4, "桌子外观", "未提供时自动适配", false));
+        String prompt = "@图1和@图2位于@图3，未提供@图4时按场景风格生成";
+        when(templateRepository.findById(sampleId))
+                .thenReturn(Mono.just(sampleTemplate("published", "storyboard", prompt, "", 4, fourSlots)));
+        when(creditRepository.getCreditBalance(20L)).thenReturn(Mono.just(new BigDecimal("100")));
+        when(viralCloneService.getJob(anyString())).thenAnswer(inv -> Mono.just(mock(JobDetail.class)));
+
+        service.createTemplateJob(new CreateTemplateJobRequest(
+                        UUID.randomUUID(), sampleId, null, null, null,
+                        List.of("image:p1", "image:p2", "image:p3", "")))
+                .contextWrite(ctx -> ctx.put(TeamScope.CONTEXT_KEY, new TeamScope(0L, "personal")))
+                .block();
+
+        ArgumentCaptor<JobRow> captor = ArgumentCaptor.forClass(JobRow.class);
+        verify(cloneRepository).insertJob(captor.capture());
+        JobRow saved = captor.getValue();
+        assertEquals(List.of("image:p1", "image:p2", "image:p3"), saved.inputs().characterKeys());
+        assertEquals(prompt, saved.internalPromptSnapshot().getString("prompt"));
+    }
+
+    /** 缺少必填槽位时抛出包含槽位标题的业务异常。 */
+    @Test
+    void rejectsMissingRequiredSlotWithLabel() {
+        when(currentUserProvider.currentUser())
+                .thenReturn(Mono.just(new CurrentUser(20L, "u@test.com", "user", 1)));
+        List<TemplateImageSlot> slots = List.of(
+                new TemplateImageSlot(1, "左侧男性角色", "", true),
+                new TemplateImageSlot(2, "右侧女性角色", "", true));
+        when(templateRepository.findById(sampleId))
+                .thenReturn(Mono.just(sampleTemplate("published", "storyboard", "@图1与@图2", "", 2, slots)));
+
+        BusinessException ex = assertThrows(BusinessException.class, () ->
+                service.quoteTemplateJob(new QuoteTemplateJobRequest(
+                                sampleId, null, List.of("image:p1", "")))
+                        .contextWrite(ctx -> ctx.put(TeamScope.CONTEXT_KEY, new TeamScope(0L, "personal")))
+                        .block());
+        assertTrue(ex.getMessage().contains("右侧女性角色"));
+    }
+
+    /** 跳过中间选填槽位 2 时，仅在当前任务快照内将 @图片3/@图3 重映射为 @图片2/@图2。 */
+    @Test
+    void createJobSkippingMiddleOptionalSlotRemapsMentions() {
+        when(currentUserProvider.currentUser())
+                .thenReturn(Mono.just(new CurrentUser(20L, "u@test.com", "user", 1)));
+        List<TemplateImageSlot> slots = List.of(
+                new TemplateImageSlot(1, "主人物", "", true),
+                new TemplateImageSlot(2, "可选配角", "", false),
+                new TemplateImageSlot(3, "成品场景", "", true));
+        when(templateRepository.findById(sampleId))
+                .thenReturn(Mono.just(sampleTemplate("published", "storyboard",
+                        "把@图1放入@图片3中，若有@图2则站旁侧", "首帧用@图1与@图3", 3, slots)));
+        when(creditRepository.getCreditBalance(20L)).thenReturn(Mono.just(new BigDecimal("100")));
+        when(viralCloneService.getJob(anyString())).thenAnswer(inv -> Mono.just(mock(JobDetail.class)));
+
+        service.createTemplateJob(new CreateTemplateJobRequest(
+                        UUID.randomUUID(), sampleId, null, null, null,
+                        List.of("image:p1", "", "image:p3")))
+                .contextWrite(ctx -> ctx.put(TeamScope.CONTEXT_KEY, new TeamScope(0L, "personal")))
+                .block();
+
+        ArgumentCaptor<JobRow> captor = ArgumentCaptor.forClass(JobRow.class);
+        verify(cloneRepository).insertJob(captor.capture());
+        JobRow saved = captor.getValue();
+        assertEquals(List.of("image:p1", "image:p3"), saved.inputs().characterKeys());
+        assertEquals("把@图1放入@图片2中，若有@图2则站旁侧", saved.internalPromptSnapshot().getString("prompt"));
+        assertEquals("首帧用@图1与@图2", saved.internalPromptSnapshot().getString("framePrompt"));
+    }
+
     private TemplateRow sampleTemplate(String status, String cloneMode, String prompt, String framePrompt) {
-        return sampleTemplate(status, cloneMode, prompt, framePrompt, 3);
+        return sampleTemplate(status, cloneMode, prompt, framePrompt, 3, List.of());
     }
 
     private TemplateRow sampleTemplate(String status, String cloneMode, String prompt, String framePrompt, int maxImages) {
+        return sampleTemplate(status, cloneMode, prompt, framePrompt, maxImages, List.of());
+    }
+
+    private TemplateRow sampleTemplate(String status, String cloneMode, String prompt, String framePrompt,
+                                       int maxImages, List<TemplateImageSlot> imageSlots) {
         List<TemplateMediaObject> snapshot = List.of(
                 new TemplateMediaObject("sourceVideo", "video:src-1", "oss-1", "videos/src.mp4", "video/mp4", 1024L, 720, 1280, 8000),
                 new TemplateMediaObject("cover", "image:cover-1", "oss-1", "images/cover.jpg", "image/jpeg", 512L, 720, 1280, null),
@@ -303,7 +430,7 @@ class ViralCloneTemplateServiceTest {
                 "image:cover-1", "video:src-1", "image:frame-1",
                 8000, 720, 1280, cloneMode, prompt, framePrompt, "native",
                 new TemplateModelOverrides("", "", "", "", "", ""),
-                snapshot, maxImages, 5, 12, status, 1L, 1L,
+                snapshot, maxImages, imageSlots, 5, 12, status, 1L, 1L,
                 "2027-01-01T12:00:00+08:00", "2027-01-01T12:00:00+08:00");
     }
 }

@@ -2,7 +2,7 @@
 
 import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ComponentRef, type KeyboardEvent } from "react";
 import { Popover } from "antd";
-import { AudioLines } from "lucide-react";
+import { AudioLines, ImageIcon } from "lucide-react";
 import CodeMirror, { Compartment, Decoration, EditorState, EditorView, ExternalChange, StateField, Transaction, WidgetType, minimalSetup, type DecorationSet, type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 
 import { useTranslation } from "@/features/locale/use-translation";
@@ -57,24 +57,52 @@ function createReferenceThumbnail(reference: PromptImageReference, size: number,
         const wrapper = document.createElement("span");
         wrapper.className = "relative mr-1 inline-block overflow-hidden rounded-xs bg-black/70 align-middle";
         wrapper.style.cssText = style;
-        const frame = document.createElement("video");
-        frame.src = reference.previewUrl;
-        frame.muted = true;
-        frame.playsInline = true;
-        frame.preload = "metadata";
-        frame.className = "block size-full object-cover";
-        frame.onerror = () => onMediaError?.(reference);
+        if (reference.previewUrl) {
+            const frame = document.createElement("video");
+            frame.src = reference.previewUrl;
+            frame.muted = true;
+            frame.playsInline = true;
+            frame.preload = "metadata";
+            frame.className = "block size-full object-cover";
+            frame.onerror = () => onMediaError?.(reference);
+            wrapper.appendChild(frame);
+        }
         const marker = document.createElement("span");
         marker.className = "pointer-events-none absolute inset-0 grid place-items-center text-white";
         marker.style.fontSize = `${Math.max(8, Math.round(size * 0.38))}px`;
         marker.textContent = "▶";
-        wrapper.append(frame, marker);
+        wrapper.appendChild(marker);
         return wrapper;
     }
     if (!reference.previewUrl) {
         const placeholder = document.createElement("span");
-        placeholder.className = "mr-1 inline-block rounded-xs bg-[var(--studio-media)] align-middle";
+        placeholder.className = "mr-1 inline-grid place-items-center rounded-xs bg-[var(--studio-primary-soft)] text-[var(--studio-action)] align-middle";
         placeholder.style.cssText = style;
+        const iconSize = Math.max(12, Math.round(size * 0.62));
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("width", String(iconSize));
+        svg.setAttribute("height", String(iconSize));
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("fill", "none");
+        svg.setAttribute("stroke", "currentColor");
+        svg.setAttribute("stroke-width", "2");
+        svg.setAttribute("stroke-linecap", "round");
+        svg.setAttribute("stroke-linejoin", "round");
+        svg.setAttribute("aria-hidden", "true");
+        const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        rect.setAttribute("x", "3");
+        rect.setAttribute("y", "3");
+        rect.setAttribute("width", "18");
+        rect.setAttribute("height", "18");
+        rect.setAttribute("rx", "2");
+        const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        circle.setAttribute("cx", "9");
+        circle.setAttribute("cy", "9");
+        circle.setAttribute("r", "2");
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", "m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21");
+        svg.append(rect, circle, path);
+        placeholder.appendChild(svg);
         return placeholder;
     }
     const thumbnail = document.createElement("img");
@@ -314,12 +342,18 @@ export const ReferencePromptInput = forwardRef<ReferencePromptInputHandle, Refer
                                         <AudioLines className="size-4" aria-hidden="true" />
                                     </span>
                                 ) : reference.kind === "video" ? (
-                                    <span className="relative block size-9 shrink-0 overflow-hidden rounded-sm bg-black/70">
-                                        <video src={reference.previewUrl} muted playsInline preload="metadata" className="size-full object-cover" onError={() => handleMediaError(reference)} />
+                                    <span className="relative grid size-9 shrink-0 place-items-center overflow-hidden rounded-sm bg-black/70">
+                                        {reference.previewUrl && (
+                                            <video src={reference.previewUrl} muted playsInline preload="metadata" className="size-full object-cover" onError={() => handleMediaError(reference)} />
+                                        )}
                                         <span className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-white">▶</span>
                                     </span>
-                                ) : (
+                                ) : reference.previewUrl ? (
                                     <img src={reference.previewUrl} alt="" width={36} height={36} className="size-9 shrink-0 rounded-sm object-cover" onError={() => handleMediaError(reference)} />
+                                ) : (
+                                    <span className="grid size-9 shrink-0 place-items-center rounded-sm bg-[var(--studio-primary-soft)] text-[var(--studio-action)]">
+                                        <ImageIcon className="size-4" aria-hidden="true" />
+                                    </span>
                                 )}
                                 <span className="min-w-0 flex-1">
                                     <span className="block text-sm font-medium">@{reference.label}</span>
