@@ -164,7 +164,7 @@ export type ViralCloneResultData = {
 
 export type ViralCloneJobSummary = {
     jobId: string;
-    toolKey: ViralCloneKey;
+    toolKey: ViralCloneKey | "templateHub";
     status: string;
     progress: number;
     pauseAtCheckpoints: boolean;
@@ -180,11 +180,13 @@ export type ViralCloneJobSummary = {
     errorMessage?: string;
     createdAt: string;
     updatedAt: string;
+    templateId?: string;
+    templateTitle?: string;
 };
 
 export type ViralCloneJobDetail = {
     jobId: string;
-    toolKey: ViralCloneKey;
+    toolKey: ViralCloneKey | "templateHub";
     status: string;
     progress: number;
     pauseAtCheckpoints: boolean;
@@ -202,6 +204,8 @@ export type ViralCloneJobDetail = {
     errorMessage?: string;
     createdAt: string;
     updatedAt: string;
+    templateId?: string;
+    templateTitle?: string;
 };
 
 export type ViralCloneJobPage = {
@@ -438,3 +442,214 @@ export const retryViralCloneStage = (jobId: string, stage: ViralCloneRetryStage)
 
 export const cancelViralCloneJob = (jobId: string) =>
     serverPost<ViralCloneJobDetail>("/viralClone/cancelJob", { jobId });
+
+// ---------------- 官方「复刻模板」库与极简一键复刻 ----------------
+
+export type TemplateStatus = "draft" | "published" | "offline" | "deleted";
+
+export type TemplateSort = "recommended" | "hot" | "latest";
+
+export type TemplateCategoryCount = {
+    name: string;
+    count: number;
+};
+
+export type TemplateModelOverrides = {
+    videoModel?: string;
+    imageModel?: string;
+    resolution?: string;
+    aspectRatio?: string;
+    imageQuality?: string;
+    imageResolution?: string;
+};
+
+export type TemplateGlobalSettings = {
+    version: number;
+    enabled: boolean;
+    defaultCloneMode: CloneMode;
+    defaultImageModel: string;
+    defaultVideoModel: string;
+    defaultResolution: string;
+    defaultAspectRatio: ViralCloneInput["aspectRatio"];
+    defaultImageQuality: "low" | "medium" | "high";
+    defaultImageResolution: "1K" | "2K" | "4K" | "8K";
+    defaultAudioStrategy: AudioStrategy;
+    maxDurationSeconds: number;
+    instruction: string;
+};
+
+export type PublicCloneTemplate = {
+    id: string;
+    title: string;
+    description: string;
+    category: string;
+    tags: string[];
+    coverUrl: string;
+    sourceVideoUrl: string;
+    durationMs: number;
+    width: number;
+    height: number;
+    cloneMode: CloneMode;
+    audioStrategy: AudioStrategy;
+    maxImages: number;
+    useCount: number;
+    createdAt: string;
+};
+
+export type PublicTemplatePage = {
+    enabled: boolean;
+    items: PublicCloneTemplate[];
+    total: number;
+    page: number;
+    pageSize: number;
+    categories: TemplateCategoryCount[];
+};
+
+export type AdminCloneTemplate = {
+    id: string;
+    version: number;
+    title: string;
+    description: string;
+    category: string;
+    tags: string[];
+    coverStorageKey?: string;
+    coverUrl: string;
+    sourceVideoKey: string;
+    sourceVideoUrl: string;
+    sourceFrameKey?: string;
+    sourceFrameUrl: string;
+    durationMs: number;
+    width: number;
+    height: number;
+    cloneMode: "" | CloneMode;
+    effectiveCloneMode: CloneMode;
+    prompt: string;
+    framePrompt: string;
+    audioStrategy: "" | AudioStrategy;
+    effectiveAudioStrategy: AudioStrategy;
+    modelOverrides: TemplateModelOverrides;
+    effectiveVideoModel: string;
+    hasOverride: boolean;
+    maxImages: number;
+    sortWeight: number;
+    useCount: number;
+    status: TemplateStatus;
+    createdAt: string;
+    updatedAt: string;
+};
+
+export type AdminTemplatePage = {
+    items: AdminCloneTemplate[];
+    total: number;
+    page: number;
+    pageSize: number;
+    categories: TemplateCategoryCount[];
+};
+
+export type SaveCloneTemplatePayload = {
+    id?: string;
+    version: number;
+    title: string;
+    description?: string;
+    category?: string;
+    tags?: string[];
+    coverStorageKey?: string;
+    sourceVideoKey: string;
+    sourceFrameKey?: string;
+    durationMs: number;
+    width: number;
+    height: number;
+    cloneMode?: "" | CloneMode;
+    prompt: string;
+    framePrompt?: string;
+    audioStrategy?: "" | AudioStrategy;
+    modelOverrides?: TemplateModelOverrides;
+    maxImages?: number;
+    sortWeight: number;
+    status: "draft" | "published" | "offline";
+};
+
+export type TemplateJobQuote = {
+    templateId: string;
+    cloneMode: CloneMode;
+    audioStrategy: AudioStrategy;
+    frameCredits: number;
+    videoCredits: number;
+    totalCredits: number;
+    availableBalance: number;
+    sufficientBalance: boolean;
+    requiresBrowserCompose: boolean;
+    videoMode: string;
+};
+
+export const listViralCloneTemplates = (params?: {
+    keyword?: string;
+    category?: string;
+    sort?: TemplateSort;
+    page?: number;
+    pageSize?: number;
+}) =>
+    serverGet<PublicTemplatePage>(
+        "/viralClone/listTemplates?" +
+            new URLSearchParams({
+                keyword: params?.keyword || "",
+                category: params?.category || "",
+                sort: params?.sort || "recommended",
+                page: String(params?.page || 1),
+                pageSize: String(params?.pageSize || 24),
+            }),
+    );
+
+export const quoteViralCloneTemplateJob = (payload: {
+    templateId: string;
+    characterKeys: string[];
+}) => serverPost<TemplateJobQuote>("/viralClone/quoteTemplateJob", payload);
+
+export const createViralCloneTemplateJob = (payload: {
+    requestId: string;
+    templateId: string;
+    characterKeys: string[];
+    personaId?: string;
+    personaSnapshot?: PersonaProfile;
+}) => {
+    void requestBrowserNotificationPermission({ automatic: true });
+    return serverPost<ViralCloneJobDetail>("/viralClone/createTemplateJob", payload);
+};
+
+export const getViralCloneTemplateSettings = () =>
+    serverGet<TemplateGlobalSettings>("/viralClone/getTemplateSettings");
+
+export const saveViralCloneTemplateSettings = (payload: TemplateGlobalSettings) =>
+    serverPost<number>("/viralClone/saveTemplateSettings", payload);
+
+export const adminListViralCloneTemplates = (params?: {
+    keyword?: string;
+    category?: string;
+    status?: string;
+    cloneMode?: string;
+    page?: number;
+    pageSize?: number;
+}) =>
+    serverGet<AdminTemplatePage>(
+        "/viralClone/adminListTemplates?" +
+            new URLSearchParams({
+                keyword: params?.keyword || "",
+                category: params?.category || "",
+                status: params?.status || "",
+                cloneMode: params?.cloneMode || "",
+                page: String(params?.page || 1),
+                pageSize: String(params?.pageSize || 20),
+            }),
+    );
+
+export const saveViralCloneTemplate = (payload: SaveCloneTemplatePayload) =>
+    serverPost<AdminCloneTemplate>("/viralClone/saveTemplate", payload);
+
+export const batchUpdateViralCloneTemplates = (payload: {
+    ids: string[];
+    action: "publish" | "offline" | "category" | "delete";
+    category?: string;
+}) => serverPost<number>("/viralClone/batchUpdateTemplates", payload);
+
+export const copyViralCloneTemplate = (id: string) =>
+    serverPost<AdminCloneTemplate>("/viralClone/copyTemplate", { id });

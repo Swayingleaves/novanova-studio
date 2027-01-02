@@ -437,7 +437,8 @@ public class ViralCloneService {
                                     return Mono.error(invalid("未找到指定分镜: " + request.shotIndex()));
                                 }
                                 Mono<Void> patchPrompt = Mono.empty();
-                                if (StringUtils.hasText(request.imagePrompt()) && shot.scriptData() != null) {
+                                // 模板任务严禁通过客户端参数覆写隐藏内部提示词。
+                                if (job.templateId() == null && StringUtils.hasText(request.imagePrompt()) && shot.scriptData() != null) {
                                     ShotScriptData s = shot.scriptData();
                                     ShotScriptData updated = new ShotScriptData(
                                             s.title(), s.cameraMotion(), s.actionDescription(), s.dialogue(),
@@ -502,7 +503,8 @@ public class ViralCloneService {
                                     return Mono.error(invalid("指定镜头缺少首帧实景图，无法生成视频"));
                                 }
                                 Mono<Void> patchPrompt = Mono.empty();
-                                if (StringUtils.hasText(request.videoPrompt()) && shot.scriptData() != null) {
+                                // 模板任务严禁通过客户端参数覆写隐藏内部提示词。
+                                if (job.templateId() == null && StringUtils.hasText(request.videoPrompt()) && shot.scriptData() != null) {
                                     ShotScriptData s = shot.scriptData();
                                     ShotScriptData updated = new ShotScriptData(
                                             s.title(), s.cameraMotion(), s.actionDescription(), s.dialogue(),
@@ -593,13 +595,22 @@ public class ViralCloneService {
                         return Mono.error(invalid("已取消的任务不支持续跑"));
                     }
                     boolean isDirect = isDirectClone(job.inputs());
+                    boolean isTemplateJob = job.templateId() != null;
                     return repository.listShots(job.id()).collectList().flatMap(shots -> {
                         if (shots.isEmpty()) {
+                            if (isTemplateJob && isDirect) {
+                                return repository.updateJobState(job.id(), "generatingVideos", 10, "", true)
+                                        .then(jobQueue.enqueue(job.id()))
+                                        .then(getJob(job.id()));
+                            }
+                            if (isTemplateJob) {
+                                return Mono.error(invalid("模板任务缺少预置分镜，请重新发起复刻"));
+                            }
                             return repository.resetJobForAnalyzeRetry(job.id())
                                     .then(jobQueue.enqueue(job.id()))
                                     .then(getJob(job.id()));
                         }
-                        boolean missingScript = !isDirect && shots.stream()
+                        boolean missingScript = !isDirect && !isTemplateJob && shots.stream()
                                 .anyMatch(s -> s.scriptData() == null || !StringUtils.hasText(s.scriptData().imagePrompt()));
                         if (missingScript) {
                             return repository.resetJobForAnalyzeRetry(job.id())
@@ -636,6 +647,9 @@ public class ViralCloneService {
                     }
                     String stage = request.stage();
                     boolean isDirect = isDirectClone(job.inputs());
+                    if (job.templateId() != null && "analyze".equals(stage)) {
+                        return Mono.error(invalid("复刻模板任务不支持重试拆解分析阶段"));
+                    }
                     if (isDirect && ("analyze".equals(stage) || "frame".equals(stage))) {
                         return Mono.error(invalid("直出复刻模式不包含拆解分析或首帧图步骤"));
                     }
@@ -854,7 +868,8 @@ public class ViralCloneService {
                                 sourceKey, urls.get(sourceKey), videoCovers.get(sourceKey),
                                 urls.get(resultKey), urls.get(resultCoverKey), resultKey,
                                 row.shotCount(), row.completedShots(), row.errorMessage(),
-                                row.createdAt(), row.updatedAt());
+                                row.createdAt(), row.updatedAt(),
+                                row.templateId(), row.templateTitle());
                     }).toList();
                 });
     }
@@ -912,7 +927,8 @@ public class ViralCloneService {
                     input, sourceVideoUrl, characterUrls, productUrls,
                     job.anchorShotIndex(), job.compositionVersion(), job.compositionSpec(),
                     job.analysisSummary(), signedResult, shotViews,
-                    job.errorMessage(), job.createdAt(), job.updatedAt());
+                    job.errorMessage(), job.createdAt(), job.updatedAt(),
+                    job.templateId(), job.templateTitle());
         });
     }
 

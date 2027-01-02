@@ -30,6 +30,9 @@ public final class ViralCloneDtos {
     /** 内置复刻模式正则。 */
     public static final String TOOL_KEYS = "singleShot|multiShot|characterSwap|productPromo|talkingHead";
 
+    /** 官方「复刻模板」全局默认配置键（刻意不加入 TOOL_KEYS，禁止走旧 /createJob 绕过模板校验）。 */
+    public static final String TEMPLATE_HUB_TOOL_KEY = "templateHub";
+
     /** 音频处理策略正则。 */
     public static final String AUDIO_STRATEGIES = "native|keepSource|mute";
 
@@ -743,8 +746,24 @@ public final class ViralCloneDtos {
             int completedShots,
             String errorMessage,
             String createdAt,
-            String updatedAt
-    ) {}
+            String updatedAt,
+            UUID templateId,
+            String templateTitle
+    ) {
+        /** 兼容未传来源模板信息的既有构造调用。 */
+        public JobSummary(String jobId, String toolKey, String status, int progress,
+                          boolean pauseAtCheckpoints, String audioStrategy,
+                          String sourceVideoKey, String sourceVideoUrl, String sourceCoverUrl,
+                          String resultUrl, String resultCoverUrl, String resultStorageKey,
+                          int shotCount, int completedShots, String errorMessage,
+                          String createdAt, String updatedAt) {
+            this(jobId, toolKey, status, progress, pauseAtCheckpoints, audioStrategy,
+                    sourceVideoKey, sourceVideoUrl, sourceCoverUrl,
+                    resultUrl, resultCoverUrl, resultStorageKey,
+                    shotCount, completedShots, errorMessage,
+                    createdAt, updatedAt, null, null);
+        }
+    }
 
     /**
      * 爆款复刻任务完整详情（含双屏对比资源与全部镜头明细）。
@@ -785,8 +804,26 @@ public final class ViralCloneDtos {
             List<ShotView> shots,
             String errorMessage,
             String createdAt,
-            String updatedAt
-    ) {}
+            String updatedAt,
+            UUID templateId,
+            String templateTitle
+    ) {
+        /** 兼容未传来源模板信息的既有构造调用。 */
+        public JobDetail(String jobId, String toolKey, String status, int progress,
+                         boolean pauseAtCheckpoints, String audioStrategy,
+                         CloneInput inputs, String sourceVideoUrl,
+                         List<String> characterUrls, List<String> productUrls,
+                         int anchorShotIndex, int compositionVersion, JSONObject compositionSpec,
+                         AnalysisSummary analysisSummary, ResultData resultData,
+                         List<ShotView> shots, String errorMessage,
+                         String createdAt, String updatedAt) {
+            this(jobId, toolKey, status, progress, pauseAtCheckpoints, audioStrategy,
+                    inputs, sourceVideoUrl, characterUrls, productUrls,
+                    anchorShotIndex, compositionVersion, compositionSpec,
+                    analysisSummary, resultData, shots, errorMessage,
+                    createdAt, updatedAt, null, null);
+        }
+    }
 
     /**
      * 分页作品列表与状态统计。

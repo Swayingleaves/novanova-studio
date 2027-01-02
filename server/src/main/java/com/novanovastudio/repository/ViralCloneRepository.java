@@ -57,6 +57,9 @@ public class ViralCloneRepository {
             JSONObject compositionSpec,
             UUID blueprintId,
             UUID batchId,
+            UUID templateId,
+            JSONObject internalPromptSnapshot,
+            String templateTitle,
             AnalysisSummary analysisSummary,
             ResultData resultData,
             int progress,
@@ -64,6 +67,20 @@ public class ViralCloneRepository {
             String createdAt,
             String updatedAt
     ) {
+        /** 兼容未传复刻模板字段的既有构造调用。 */
+        public JobRow(String id, long teamId, long userId, String storageIdSnapshot, UUID requestId,
+                      String toolKey, String status, boolean pauseAtCheckpoints, String audioStrategy,
+                      CloneInput inputs, String analysisTaskId, int anchorShotIndex, int analysisAttempt,
+                      List<String> analysisTaskIds, int compositionVersion, JSONObject compositionSpec,
+                      UUID blueprintId, UUID batchId, AnalysisSummary analysisSummary,
+                      ResultData resultData, int progress, String errorMessage,
+                      String createdAt, String updatedAt) {
+            this(id, teamId, userId, storageIdSnapshot, requestId, toolKey, status, pauseAtCheckpoints,
+                    audioStrategy, inputs, analysisTaskId, anchorShotIndex, analysisAttempt, analysisTaskIds,
+                    compositionVersion, compositionSpec, blueprintId, batchId, null, new JSONObject(), null,
+                    analysisSummary, resultData, progress, errorMessage, createdAt, updatedAt);
+        }
+
         /** 兼容未传蓝图/批次标识的既有构造调用。 */
         public JobRow(String id, long teamId, long userId, String storageIdSnapshot, UUID requestId,
                       String toolKey, String status, boolean pauseAtCheckpoints, String audioStrategy,
@@ -73,8 +90,8 @@ public class ViralCloneRepository {
                       String errorMessage, String createdAt, String updatedAt) {
             this(id, teamId, userId, storageIdSnapshot, requestId, toolKey, status, pauseAtCheckpoints,
                     audioStrategy, inputs, analysisTaskId, anchorShotIndex, analysisAttempt, analysisTaskIds,
-                    compositionVersion, compositionSpec, null, null, analysisSummary, resultData,
-                    progress, errorMessage, createdAt, updatedAt);
+                    compositionVersion, compositionSpec, null, null, null, new JSONObject(), null,
+                    analysisSummary, resultData, progress, errorMessage, createdAt, updatedAt);
         }
 
         /** 兼容未传 V2 Phase A 扩展字段的既有构造调用。 */
@@ -85,7 +102,8 @@ public class ViralCloneRepository {
                       String createdAt, String updatedAt) {
             this(id, teamId, userId, storageIdSnapshot, requestId, toolKey, status, pauseAtCheckpoints,
                     audioStrategy, inputs, analysisTaskId, 1, 0, List.of(), 1, new JSONObject(),
-                    null, null, analysisSummary, resultData, progress, errorMessage, createdAt, updatedAt);
+                    null, null, null, new JSONObject(), null,
+                    analysisSummary, resultData, progress, errorMessage, createdAt, updatedAt);
         }
     }
 
@@ -140,8 +158,21 @@ public class ViralCloneRepository {
             int completedShots,
             String errorMessage,
             String createdAt,
-            String updatedAt
-    ) {}
+            String updatedAt,
+            UUID templateId,
+            String templateTitle
+    ) {
+        /** 兼容未传来源模板字段的既有构造调用。 */
+        public JobSummaryRow(String id, String toolKey, String status, int progress,
+                             boolean pauseAtCheckpoints, String audioStrategy,
+                             CloneInput inputs, ResultData resultData,
+                             int shotCount, int completedShots, String errorMessage,
+                             String createdAt, String updatedAt) {
+            this(id, toolKey, status, progress, pauseAtCheckpoints, audioStrategy,
+                    inputs, resultData, shotCount, completedShots, errorMessage,
+                    createdAt, updatedAt, null, null);
+        }
+    }
 
     /**
      * 读取指定爆款复刻模式配置。
@@ -284,12 +315,14 @@ public class ViralCloneRepository {
                 INSERT INTO viral_clone_jobs(
                     id, team_id, user_id, storage_id_snapshot, request_id, tool_key, status,
                     pause_at_checkpoints, audio_strategy, inputs, analysis_summary, result_data,
-                    composition_spec, blueprint_id, batch_id, progress, error_message
+                    composition_spec, blueprint_id, batch_id, template_id, internal_prompt_snapshot,
+                    progress, error_message
                 )
                 SELECT :id, :team, :owner, :storageSnapshot, :requestId, t.tool_key, :status,
                        :pauseAtCheckpoints, :audioStrategy, CAST(:inputs AS jsonb),
                        '{}'::jsonb, '{}'::jsonb, CAST(:compositionSpec AS jsonb),
-                       :blueprintId, :batchId, :progress, ''
+                       :blueprintId, :batchId, :templateId, CAST(:internalPromptSnapshot AS jsonb),
+                       :progress, ''
                 FROM viral_clone_tools t
                 WHERE t.tool_key = :toolKey AND t.version = :version
                 """)
@@ -304,9 +337,11 @@ public class ViralCloneRepository {
                 .bind("audioStrategy", job.audioStrategy())
                 .bind("inputs", JSON.toJSONString(job.inputs()))
                 .bind("compositionSpec", job.compositionSpec() == null ? "{}" : JSON.toJSONString(job.compositionSpec()))
+                .bind("internalPromptSnapshot", job.internalPromptSnapshot() == null ? "{}" : JSON.toJSONString(job.internalPromptSnapshot()))
                 .bind("progress", job.progress());
         spec = job.blueprintId() == null ? spec.bindNull("blueprintId", UUID.class) : spec.bind("blueprintId", job.blueprintId());
         spec = job.batchId() == null ? spec.bindNull("batchId", UUID.class) : spec.bind("batchId", job.batchId());
+        spec = job.templateId() == null ? spec.bindNull("templateId", UUID.class) : spec.bind("templateId", job.templateId());
         if (job.storageIdSnapshot() == null) {
             spec = spec.bindNull("storageSnapshot", String.class);
         } else {
@@ -323,17 +358,20 @@ public class ViralCloneRepository {
      */
     public Mono<JobRow> findJob(String jobId) {
         return database.sql("""
-                SELECT id, team_id, user_id, storage_id_snapshot, request_id, tool_key, status,
-                       pause_at_checkpoints, audio_strategy, inputs::text AS inputs,
-                       analysis_task_id, anchor_shot_index, analysis_attempt,
-                       analysis_task_ids::text AS analysis_task_ids,
-                       composition_version, composition_spec::text AS composition_spec,
-                       blueprint_id, batch_id,
-                       analysis_summary::text AS analysis_summary,
-                       result_data::text AS result_data, progress, error_message,
-                       created_at, updated_at
-                FROM viral_clone_jobs
-                WHERE id = :id
+                SELECT j.id, j.team_id, j.user_id, j.storage_id_snapshot, j.request_id, j.tool_key, j.status,
+                       j.pause_at_checkpoints, j.audio_strategy, j.inputs::text AS inputs,
+                       j.analysis_task_id, j.anchor_shot_index, j.analysis_attempt,
+                       j.analysis_task_ids::text AS analysis_task_ids,
+                       j.composition_version, j.composition_spec::text AS composition_spec,
+                       j.blueprint_id, j.batch_id, j.template_id,
+                       j.internal_prompt_snapshot::text AS internal_prompt_snapshot,
+                       COALESCE(tpl.title, j.internal_prompt_snapshot->>'templateTitle') AS template_title,
+                       j.analysis_summary::text AS analysis_summary,
+                       j.result_data::text AS result_data, j.progress, j.error_message,
+                       j.created_at, j.updated_at
+                FROM viral_clone_jobs j
+                LEFT JOIN viral_clone_templates tpl ON tpl.id = j.template_id
+                WHERE j.id = :id
                 """)
                 .bind("id", jobId)
                 .map((row, metadata) -> mapJobRow(row))
@@ -350,17 +388,20 @@ public class ViralCloneRepository {
      */
     public Mono<JobRow> findOwnedJob(long teamId, long userId, String jobId) {
         return database.sql("""
-                SELECT id, team_id, user_id, storage_id_snapshot, request_id, tool_key, status,
-                       pause_at_checkpoints, audio_strategy, inputs::text AS inputs,
-                       analysis_task_id, anchor_shot_index, analysis_attempt,
-                       analysis_task_ids::text AS analysis_task_ids,
-                       composition_version, composition_spec::text AS composition_spec,
-                       blueprint_id, batch_id,
-                       analysis_summary::text AS analysis_summary,
-                       result_data::text AS result_data, progress, error_message,
-                       created_at, updated_at
-                FROM viral_clone_jobs
-                WHERE id = :id AND team_id = :team AND user_id = :owner
+                SELECT j.id, j.team_id, j.user_id, j.storage_id_snapshot, j.request_id, j.tool_key, j.status,
+                       j.pause_at_checkpoints, j.audio_strategy, j.inputs::text AS inputs,
+                       j.analysis_task_id, j.anchor_shot_index, j.analysis_attempt,
+                       j.analysis_task_ids::text AS analysis_task_ids,
+                       j.composition_version, j.composition_spec::text AS composition_spec,
+                       j.blueprint_id, j.batch_id, j.template_id,
+                       j.internal_prompt_snapshot::text AS internal_prompt_snapshot,
+                       COALESCE(tpl.title, j.internal_prompt_snapshot->>'templateTitle') AS template_title,
+                       j.analysis_summary::text AS analysis_summary,
+                       j.result_data::text AS result_data, j.progress, j.error_message,
+                       j.created_at, j.updated_at
+                FROM viral_clone_jobs j
+                LEFT JOIN viral_clone_templates tpl ON tpl.id = j.template_id
+                WHERE j.id = :id AND j.team_id = :team AND j.user_id = :owner
                 """)
                 .bind("id", jobId)
                 .bind("team", teamId)
@@ -678,10 +719,13 @@ public class ViralCloneRepository {
         return database.sql("""
                 SELECT j.id, j.tool_key, j.status, j.progress, j.pause_at_checkpoints, j.audio_strategy,
                        j.inputs::text AS inputs, j.result_data::text AS result_data, j.error_message,
+                       j.template_id,
+                       COALESCE(tpl.title, j.internal_prompt_snapshot->>'templateTitle') AS template_title,
                        j.created_at, j.updated_at,
                        COALESCE(s.shot_count, 0) AS shot_count,
                        COALESCE(s.completed_shots, 0) AS completed_shots
                 FROM viral_clone_jobs j
+                LEFT JOIN viral_clone_templates tpl ON tpl.id = j.template_id
                 LEFT JOIN LATERAL (
                     SELECT count(*)::integer AS shot_count,
                            count(*) FILTER (WHERE status = 'success')::integer AS completed_shots
@@ -707,7 +751,9 @@ public class ViralCloneRepository {
                         row.get("completed_shots", Integer.class),
                         row.get("error_message", String.class),
                         formatTime(row.get("created_at", OffsetDateTime.class)),
-                        formatTime(row.get("updated_at", OffsetDateTime.class))))
+                        formatTime(row.get("updated_at", OffsetDateTime.class)),
+                        row.get("template_id", UUID.class),
+                        row.get("template_title", String.class)))
                 .all();
     }
 
@@ -1280,10 +1326,13 @@ public class ViralCloneRepository {
         return database.sql("""
                 SELECT j.id, j.tool_key, j.status, j.progress, j.pause_at_checkpoints, j.audio_strategy,
                        j.inputs::text AS inputs, j.result_data::text AS result_data, j.error_message,
+                       j.template_id,
+                       COALESCE(tpl.title, j.internal_prompt_snapshot->>'templateTitle') AS template_title,
                        j.created_at, j.updated_at,
                        COALESCE(s.shot_count, 0) AS shot_count,
                        COALESCE(s.completed_shots, 0) AS completed_shots
                 FROM viral_clone_jobs j
+                LEFT JOIN viral_clone_templates tpl ON tpl.id = j.template_id
                 LEFT JOIN LATERAL (
                     SELECT count(*)::integer AS shot_count,
                            count(*) FILTER (WHERE status = 'success')::integer AS completed_shots
@@ -1319,7 +1368,9 @@ public class ViralCloneRepository {
                         row.get("completed_shots", Integer.class),
                         row.get("error_message", String.class),
                         formatTime(row.get("created_at", OffsetDateTime.class)),
-                        formatTime(row.get("updated_at", OffsetDateTime.class))))
+                        formatTime(row.get("updated_at", OffsetDateTime.class)),
+                        row.get("template_id", UUID.class),
+                        row.get("template_title", String.class)))
                 .all();
     }
 
@@ -1369,6 +1420,10 @@ public class ViralCloneRepository {
         JSONObject compSpec = compSpecJson == null || compSpecJson.isBlank()
                 ? new JSONObject()
                 : JSON.parseObject(compSpecJson);
+        String internalPromptJson = row.get("internal_prompt_snapshot", String.class);
+        JSONObject internalPrompt = internalPromptJson == null || internalPromptJson.isBlank()
+                ? new JSONObject()
+                : JSON.parseObject(internalPromptJson);
         return new JobRow(
                 row.get("id", String.class),
                 row.get("team_id", Long.class),
@@ -1388,6 +1443,9 @@ public class ViralCloneRepository {
                 compSpec == null ? new JSONObject() : compSpec,
                 row.get("blueprint_id", UUID.class),
                 row.get("batch_id", UUID.class),
+                row.get("template_id", UUID.class),
+                internalPrompt == null ? new JSONObject() : internalPrompt,
+                row.get("template_title", String.class),
                 JSON.parseObject(row.get("analysis_summary", String.class), AnalysisSummary.class),
                 JSON.parseObject(row.get("result_data", String.class), ResultData.class),
                 row.get("progress", Integer.class),

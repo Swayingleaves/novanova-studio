@@ -563,7 +563,9 @@ public class ViralCloneWorkflowRunner {
                             : candidates;
 
                     StringBuilder prompt = new StringBuilder();
-                    prompt.append(tool.settings().instruction()).append('\n');
+                    if (StringUtils.hasText(tool.settings().instruction())) {
+                        prompt.append(tool.settings().instruction()).append('\n');
+                    }
                     if (template != null && StringUtils.hasText(template.instruction())) {
                         prompt.append(template.instruction()).append('\n');
                     }
@@ -585,7 +587,14 @@ public class ViralCloneWorkflowRunner {
                         prompt.append("角色设定：").append(safeText(p.name())).append("，")
                                 .append(safeText(p.appearance())).append("。");
                     }
-                    if (shot.scriptData() != null && StringUtils.hasText(shot.scriptData().imagePrompt())) {
+                    String templateFramePrompt = job.templateId() != null && job.internalPromptSnapshot() != null
+                            ? firstNonEmpty(
+                                    job.internalPromptSnapshot().getString("framePrompt"),
+                                    job.internalPromptSnapshot().getString("prompt"))
+                            : "";
+                    if (StringUtils.hasText(templateFramePrompt)) {
+                        prompt.append("\n镜头首帧描述：").append(templateFramePrompt);
+                    } else if (shot.scriptData() != null && StringUtils.hasText(shot.scriptData().imagePrompt())) {
                         String sanitizedImagePrompt = stripMediaMentions(shot.scriptData().imagePrompt());
                         if (StringUtils.hasText(sanitizedImagePrompt)) {
                             prompt.append("\n镜头首帧描述：").append(sanitizedImagePrompt);
@@ -660,9 +669,12 @@ public class ViralCloneWorkflowRunner {
                                                 (int) Math.round(durationMs / 1000.0)));
                                 Mono<ShotRow> shotMono = existingShots.isEmpty()
                                         ? Mono.defer(() -> {
+                                            // 官方模板任务严禁将内部隐藏提示词写入分镜 scriptData。
+                                            String initialVideoPrompt = job.templateId() != null
+                                                    ? ""
+                                                    : (input.notes() == null ? "" : input.notes());
                                             ShotScriptData script = new ShotScriptData(
-                                                    "直出复刻", "", "", "", "",
-                                                    input.notes() == null ? "" : input.notes());
+                                                    "直出复刻", "", "", "", "", initialVideoPrompt);
                                             ShotRow row = new ShotRow(
                                                     job.id(), 1, 0, (int) durationMs, seconds,
                                                     null, input.sourceVideoKey(), script,
@@ -717,7 +729,9 @@ public class ViralCloneWorkflowRunner {
                     }
 
                     StringBuilder prompt = new StringBuilder();
-                    prompt.append(tool.settings().instruction()).append('\n');
+                    if (StringUtils.hasText(tool.settings().instruction())) {
+                        prompt.append(tool.settings().instruction()).append('\n');
+                    }
                     if (template != null && StringUtils.hasText(template.instruction())) {
                         prompt.append(template.instruction()).append('\n');
                     }
@@ -735,7 +749,12 @@ public class ViralCloneWorkflowRunner {
                         }
                         prompt.append('\n');
                     }
-                    if (shot.scriptData() != null && StringUtils.hasText(shot.scriptData().videoPrompt())) {
+                    String templatePrompt = job.templateId() != null && job.internalPromptSnapshot() != null
+                            ? job.internalPromptSnapshot().getString("prompt")
+                            : "";
+                    if (StringUtils.hasText(templatePrompt)) {
+                        prompt.append(templatePrompt).append('\n');
+                    } else if (shot.scriptData() != null && StringUtils.hasText(shot.scriptData().videoPrompt())) {
                         prompt.append(shot.scriptData().videoPrompt()).append('\n');
                     } else if (StringUtils.hasText(input.notes())) {
                         prompt.append(input.notes()).append('\n');
@@ -959,11 +978,18 @@ public class ViralCloneWorkflowRunner {
 
                     return videoRefsMono.flatMap(videoRefs -> {
                         StringBuilder prompt = new StringBuilder();
-                        prompt.append(tool.settings().instruction()).append('\n');
+                        if (StringUtils.hasText(tool.settings().instruction())) {
+                            prompt.append(tool.settings().instruction()).append('\n');
+                        }
                         if (template != null && StringUtils.hasText(template.instruction())) {
                             prompt.append(template.instruction()).append('\n');
                         }
-                        if (shot.scriptData() != null) {
+                        String templatePrompt = job.templateId() != null && job.internalPromptSnapshot() != null
+                                ? job.internalPromptSnapshot().getString("prompt")
+                                : "";
+                        if (StringUtils.hasText(templatePrompt)) {
+                            prompt.append(templatePrompt);
+                        } else if (shot.scriptData() != null) {
                             String rawMotionPrompt = StringUtils.hasText(shot.scriptData().videoPrompt())
                                     ? shot.scriptData().videoPrompt()
                                     : shot.scriptData().actionDescription();

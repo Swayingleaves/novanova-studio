@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Tabs } from "antd";
 import { useQueryClient } from "@tanstack/react-query";
 import { nanoid } from "nanoid";
 import { viralCloneModes, type ViralCloneKey } from "@/features/viral-clone/modes";
+import { ViralCloneTemplateManagement } from "./viral-clone-template-management";
 import { uploadImage } from "@/features/storage/services/image-storage";
 import {
     getViralCloneTool,
@@ -19,22 +21,39 @@ const field = "block mt-2 w-full rounded-lg border border-[var(--studio-line)] b
 export function ViralCloneManagement() {
     const [key, setKey] = useState<ViralCloneKey>("singleShot");
     return (
-        <>
-            <nav className="mb-5 flex flex-wrap gap-3" aria-label="爆款复刻配置">
-                {viralCloneModes.map((item) => (
-                    <button
-                        type="button"
-                        key={item.key}
-                        aria-pressed={item.key === key}
-                        onClick={() => setKey(item.key)}
-                        className="cursor-pointer border-b-2 border-transparent py-2 text-sm! aria-pressed:border-[var(--studio-action)] aria-pressed:text-[var(--studio-action)]!"
-                    >
-                        {item.name}
-                    </button>
-                ))}
-            </nav>
-            <ToolSettings key={key} toolKey={key} />
-        </>
+        <Tabs
+            defaultActiveKey="templates"
+            destroyOnHidden={false}
+            items={[
+                {
+                    key: "templates",
+                    label: "复刻模板管理",
+                    children: <ViralCloneTemplateManagement />,
+                },
+                {
+                    key: "customModes",
+                    label: "自定义模式配置",
+                    children: (
+                        <>
+                            <nav className="mb-5 flex flex-wrap gap-3" aria-label="爆款复刻配置">
+                                {viralCloneModes.map((item) => (
+                                    <button
+                                        type="button"
+                                        key={item.key}
+                                        aria-pressed={item.key === key}
+                                        onClick={() => setKey(item.key)}
+                                        className="cursor-pointer border-b-2 border-transparent py-2 text-sm! aria-pressed:border-[var(--studio-action)] aria-pressed:text-[var(--studio-action)]!"
+                                    >
+                                        {item.name}
+                                    </button>
+                                ))}
+                            </nav>
+                            <ToolSettings key={key} toolKey={key} />
+                        </>
+                    ),
+                },
+            ]}
+        />
     );
 }
 

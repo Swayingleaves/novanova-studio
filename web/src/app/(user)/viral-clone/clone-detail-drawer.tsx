@@ -76,6 +76,7 @@ function StageBar({
     progress,
     busy,
     isDirect,
+    isTemplateJob,
     keepSourceAudio,
     canRetry,
     onRetry,
@@ -84,6 +85,7 @@ function StageBar({
     progress: number;
     busy: boolean;
     isDirect: boolean;
+    isTemplateJob?: boolean;
     keepSourceAudio: boolean;
     canRetry: Record<StageKey, boolean>;
     onRetry: (stage: StageKey) => void;
@@ -93,12 +95,18 @@ function StageBar({
               { key: "video", label: "1. 视频直出", min: 10 },
               ...(keepSourceAudio ? [{ key: "compose" as StageKey, label: "2. 贴回原音轨", min: 90 }] : []),
           ]
-        : [
-              { key: "analyze", label: "1. 拆解分析", min: 5 },
-              { key: "frame", label: "2. 首帧实景图", min: 35 },
-              { key: "video", label: "3. 视频生成", min: 65 },
-              { key: "compose", label: "4. 合片成片", min: 90 },
-          ];
+        : isTemplateJob
+          ? [
+                { key: "frame", label: "1. 首帧换人", min: 35 },
+                { key: "video", label: "2. 视频生成", min: 65 },
+                ...(keepSourceAudio ? [{ key: "compose" as StageKey, label: "3. 贴回原音轨", min: 90 }] : []),
+            ]
+          : [
+                { key: "analyze", label: "1. 拆解分析", min: 5 },
+                { key: "frame", label: "2. 首帧实景图", min: 35 },
+                { key: "video", label: "3. 视频生成", min: 65 },
+                { key: "compose", label: "4. 合片成片", min: 90 },
+            ];
     return (
         <div className="min-w-0 space-y-2 rounded-xl border border-[var(--studio-line)] bg-[var(--studio-surface)] p-3">
             <div className="flex items-center justify-between gap-2 text-xs">
@@ -346,7 +354,10 @@ export function CloneDetailDrawer({
             .catch(() => setSyncPlaying(false));
     }
 
-    const modeName = viralCloneModes.find((m) => m.key === job?.toolKey)?.name || "爆款复刻";
+    const isTemplateJob = Boolean(job?.templateId || job?.toolKey === "templateHub");
+    const modeName = isTemplateJob
+        ? job?.templateTitle || "复刻模板"
+        : viralCloneModes.find((m) => m.key === job?.toolKey)?.name || "爆款复刻";
     const isDirect = job?.inputs?.cloneMode === "direct";
     const keepSourceAudio = job?.audioStrategy === "keepSource";
     // 仅当任务状态为 success 时展示成片，防止单镜重做/重合成期间误下载旧成片。
@@ -389,9 +400,10 @@ export function CloneDetailDrawer({
                         progress={job.progress}
                         busy={busy}
                         isDirect={isDirect}
+                        isTemplateJob={isTemplateJob}
                         keepSourceAudio={keepSourceAudio}
                         canRetry={{
-                            analyze: !isDirect && job.status !== "canceled",
+                            analyze: !isDirect && !isTemplateJob && job.status !== "canceled",
                             frame: !isDirect && job.status !== "canceled" && job.shots.length > 0,
                             video:
                                 job.status !== "canceled" &&
@@ -588,7 +600,7 @@ export function CloneDetailDrawer({
                                         <RotateCcw size={14} />复用参数
                                     </button>
                                 )}
-                                {!isDirect && job.shots.length > 0 && (
+                                {!isDirect && !isTemplateJob && job.shots.length > 0 && (
                                     <button
                                         type="button"
                                         disabled={busy}
@@ -1187,6 +1199,7 @@ export function CloneDetailDrawer({
                                                     className="mt-1 block w-full rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2.5 py-1.5"
                                                 />
                                             </div>
+                                            {!isTemplateJob && (
                                             <div>
                                                 <div className="flex items-center justify-between gap-2">
                                                     <label htmlFor={`shot-image-prompt-${shot.shotIndex}`} className="block text-[var(--studio-muted)]">首帧实景图提示词</label>
@@ -1219,6 +1232,8 @@ export function CloneDetailDrawer({
                                                     className="mt-1 block w-full rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2.5 py-1.5"
                                                 />
                                             </div>
+                                            )}
+                                            {!isTemplateJob && (
                                             <div>
                                                 <div className="flex items-center justify-between gap-2">
                                                     <label htmlFor={`shot-video-prompt-${shot.shotIndex}`} className="block text-[var(--studio-muted)]">视频生成提示词</label>
@@ -1251,6 +1266,7 @@ export function CloneDetailDrawer({
                                                     className="mt-1 block w-full rounded-lg border border-[var(--studio-line)] bg-[var(--studio-surface)] px-2.5 py-1.5"
                                                 />
                                             </div>
+                                            )}
                                         </div>
                                         {shot.errorMessage && <p role="alert" className="text-xs">{shot.errorMessage}</p>}
                                     </article>

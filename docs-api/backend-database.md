@@ -1391,6 +1391,11 @@ V61 按空间、用户、原配置和对象键精确关联已有媒体及原文�
   - 新增 `viral_clone_blueprints` 表（`id` 主键、`team_id`、`user_id`、`storage_id_snapshot`、`version` 乐观锁、`scope` 限定 `personal`/`team`/`official`、`blueprint_spec` 存摘要/槽位/镜头模板/默认包装与物理媒体坐标 `mediaObjects`、`use_count`、`status` 软删状态）。
   - 新增 `viral_clone_batches` 表（`id` 主键、`(team_id, user_id, request_id)` 唯一幂等、`blueprint_id` 外键、`total_count`、`status` 含 `running`/`success`/`partialSuccess`/`failed`/`canceled`）。
   - 为 `viral_clone_jobs` 补充 `blueprint_id`、`batch_id` 外键及 `(team_id, user_id, batch_id) WHERE batch_id IS NOT NULL` 部分索引。
+- 爆款复刻「复刻模板」（migration V186 / migration-community V187）：
+  - 在 `viral_clone_tools` 新增 `tool_key = 'templateHub'` 种子行，保存全局默认模型与策略（`defaultCloneMode`、`defaultVideoModel`、`defaultImageModel`、`defaultResolution`、`defaultAspectRatio`、`defaultImageQuality`、`defaultImageResolution`、`defaultAudioStrategy`、`maxDurationSeconds`、`instruction`），复用 `viral_clone_jobs.tool_key` 外键与乐观锁。
+  - 新增 `viral_clone_templates` 表（`id` 主键、`title`、`description`、`category`、`tags`、`cover_storage_key`、`source_video_key`、`source_frame_key`、`duration_ms`、`width`、`height`、`clone_mode` 空串继承全局或 `direct`/`storyboard`、隐藏内部 `prompt` 与 `frame_prompt`、`audio_strategy` 空串继承全局或 `native`/`keepSource`/`mute`、`model_overrides`、`media_snapshot`、`sort_weight`、`use_count`、`status` 含 `draft`/`published`/`offline`/`deleted`、`version` 乐观锁、`created_by`、`created_at`、`updated_at`）。
+  - 为 `viral_clone_jobs` 新增 `template_id`（可空外键 `ON DELETE SET NULL`）与 `internal_prompt_snapshot`（服务端内部隐藏提示词快照，严禁下发普通用户），并补充部分索引 `idx_viral_clone_jobs_template_id`。
+  - 模板上传图片上限扩展（migration V187 / migration-community V188）：`viral_clone_templates` 新增 `max_images`（`INTEGER NOT NULL DEFAULT 1 CHECK (max_images BETWEEN 1 AND 9)`，允许用户上传的参考图片最大张数）。
 
 ## 平台 AI 对话框组件配置（企业版 V168 / 社区版 V169）
 

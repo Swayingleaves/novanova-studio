@@ -517,6 +517,51 @@ class ViralCloneWorkflowRunnerTest {
         assertEquals("保持右侧柔光和安静神态，不做夸张的弹起。", cleaned);
     }
 
+    /** 官方模板 1-shot storyboard 任务在首帧与视频阶段注入 internalPromptSnapshot 隐藏提示词并免合片完结。 */
+    @Test
+    void templateStoryboardInjectsInternalPromptSnapshot() {
+        UUID templateId = UUID.fromString("22222222-2222-2222-2222-222222222222");
+        JSONObject internalPrompts = JSONObject.of(
+                "prompt", "隐藏视频提示词-XYZ",
+                "framePrompt", "隐藏首帧提示词-ABC",
+                "templateTitle", "海边模板");
+        CloneInput input = new CloneInput(
+                "templateHub", 1L, templateId.toString(), "video:tpl-ref:1",
+                List.of("image:p1"), null, null, List.of(), null, null,
+                "auto", "720p", "img-model", "vid-model", "", "native",
+                false, "medium", "2K", 8, "storyboard", 720, 1280, 8000L, null, null, false);
+        Tool templateTool = new Tool("templateHub", 1L, new ToolSettings(
+                "复刻模板", "说明", true, "",
+                List.of(), "img-model", List.of(), "vid-model", 15, 1, "", List.of()));
+        when(repository.tool("templateHub")).thenReturn(Mono.just(templateTool));
+
+        JobRow job = new JobRow("job-tpl-1", 0L, 42L, null, UUID.randomUUID(), "templateHub",
+                "generatingVideos", false, "native", input, null, 1, 0, List.of(), 1, new JSONObject(),
+                null, null, templateId, internalPrompts, "海边模板",
+                null, null, 65, "", null, null);
+        ShotRow shot = buildShot("job-tpl-1", 1, "image:frame-ready", "frame-t1", null, null,
+                new ShotScriptData("主镜头", "", "", "", "", ""));
+        com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile cosFile =
+                new com.novanovastudio.dto.PersistenceDtos.ObjectStorageFile(
+                        "cos", "https://cos.example.com/ok.png", "images/ok.png",
+                        "bucket", "ap-chongqing", 1024L, "image/png", "2026-12-26T00:00:00Z");
+        when(repository.findJob("job-tpl-1")).thenReturn(Mono.just(job));
+        when(repository.listShots("job-tpl-1")).thenReturn(Flux.just(shot));
+        when(persistenceService.getMediaInfoForUser(eq(42L), anyString(), any()))
+                .thenReturn(Mono.just(new com.novanovastudio.dto.PersistenceDtos.UploadedMediaResponse(
+                        "image:frame-ready", "https://cos.example.com/ok.png", 1024L, "image/png",
+                        720, 1280, null, cosFile, null, null)));
+        AiGenerationTaskResponse created = taskResponse("vid-tpl-1", "video", "success",
+                JSONObject.of("storageKey", "video:done-tpl"), null);
+        when(aiTaskService.createTaskForUser(eq(42L), any(), any())).thenReturn(Mono.just(created));
+        when(aiTaskService.getTaskForUser(42L, "vid-tpl-1")).thenReturn(Mono.just(created));
+
+        runner.process("job-tpl-1").block(java.time.Duration.ofSeconds(10));
+
+        verify(aiTaskService).createTaskForUser(eq(42L), argThat(req ->
+                req.prompt().contains("隐藏视频提示词-XYZ")), any());
+    }
+
     private JobRow buildJob(String id, String status, String analysisTaskId, boolean pauseAtCheckpoints) {
         CloneInput input = new CloneInput(
                 "singleShot", 1L, "faithful", "video:source",

@@ -83,8 +83,8 @@ import { isScriptAiDraftStale } from "../lib/script-episode-editing";
 import { SCRIPT_AI_ACTIONS } from "../lib/script-ai-actions";
 import {
     extractMessageDraftIds,
-    findPendingDraftInsertIndex,
     formatScriptDraftSummary,
+    selectUnlinkedDraftPlacements,
 } from "../lib/script-draft-chat";
 import { findNovelJobCardInsertIndex, parseStoryBibleTimestampMs } from "../lib/story-bible-progress-placement";
 import {
@@ -530,6 +530,7 @@ export function ScriptAiPanel({
     const [applyingDraftId, setApplyingDraftId] = useState("");
     const [resolvedUnlinkedDraftIds, setResolvedUnlinkedDraftIds] = useState<string[]>([]);
     const [syncingDraftIds, setSyncingDraftIds] = useState<string[]>([]);
+    const [activeTurnDraftIds, setActiveTurnDraftIds] = useState<string[]>([]);
 
     const [preview, setPreview] = useState<ScriptAiDraft | null>(null);
     const [draftJson, setDraftJson] = useState("");
@@ -544,6 +545,25 @@ export function ScriptAiPanel({
     const projectId = project?.id;
     const projectDirtyRef = useRef(false);
     const turnDraftIdsRef = useRef<string[]>([]);
+    const preTurnDraftIdsRef = useRef<Set<string> | null>(null);
+    const recordTurnDraftIds = useCallback((ids: ReadonlyArray<string>) => {
+        let changed = false;
+        for (const raw of ids) {
+            const id = typeof raw === "string" ? raw.trim() : "";
+            if (id && !turnDraftIdsRef.current.includes(id)) {
+                turnDraftIdsRef.current.push(id);
+                changed = true;
+            }
+        }
+        if (changed) {
+            setActiveTurnDraftIds([...turnDraftIdsRef.current]);
+        }
+    }, []);
+    const clearTurnDraftTracking = useCallback(() => {
+        turnDraftIdsRef.current = [];
+        preTurnDraftIdsRef.current = null;
+        setActiveTurnDraftIds((prev) => (prev.length ? [] : prev));
+    }, []);
     const isActiveTurnAttachedRef = useRef(false);
     const syncingHistoryRef = useRef(false);
     const streamingRunningRef = useRef(false);
@@ -577,9 +597,7 @@ export function ScriptAiPanel({
             if (ok && data?.adaptationChanged) bumpNovelRefresh("adaptation");
             const generatedDraftId = ok && data?.draftGenerated && typeof data.draftId === "string" ? data.draftId.trim() : "";
             if (generatedDraftId) {
-                if (!turnDraftIdsRef.current.includes(generatedDraftId)) {
-                    turnDraftIdsRef.current.push(generatedDraftId);
-                }
+                recordTurnDraftIds([generatedDraftId]);
                 setSyncingDraftIds((prev) => (prev.includes(generatedDraftId) ? prev : [...prev, generatedDraftId]));
             }
             if (ok && (data?.workspaceChanged || data?.draftGenerated)) {
@@ -602,7 +620,7 @@ export function ScriptAiPanel({
                 ? mergeTimelineItems(trailingHistoryTimelineRef.current, timeline)
                 : timeline;
             const turnDraftIds = [...turnDraftIdsRef.current];
-            turnDraftIdsRef.current = [];
+            clearTurnDraftTracking();
             resumingHistoryTurnRef.current = false;
             setHistoryTimeline((prev) => stripTrailingTimeline(prev));
             const assistantId = messageId || `local_a_${Date.now()}`;
@@ -636,7 +654,7 @@ export function ScriptAiPanel({
                 ? mergeTimelineItems(trailingHistoryTimelineRef.current, timeline)
                 : timeline;
             const turnDraftIds = [...turnDraftIdsRef.current];
-            turnDraftIdsRef.current = [];
+            clearTurnDraftTracking();
             resumingHistoryTurnRef.current = false;
             setHistoryTimeline((prev) => stripTrailingTimeline(prev));
             pushRecordRef.current("assistant", stoppedMsg || "已停止生成。", {
@@ -647,7 +665,7 @@ export function ScriptAiPanel({
         },
         onError: (err, timeline) => {
             isActiveTurnAttachedRef.current = false;
-            turnDraftIdsRef.current = [];
+            clearTurnDraftTracking();
             const mergedTimeline = resumingHistoryTurnRef.current
                 ? mergeTimelineItems(trailingHistoryTimelineRef.current, timeline)
                 : timeline;
@@ -784,11 +802,7 @@ export function ScriptAiPanel({
                 if (!(res.skillIds || []).length) setSelectedSkills([]);
             }
             if (res.activeTurn?.requestId) {
-                for (const draftId of res.activeTurn.draftIds || []) {
-                    if (draftId && !turnDraftIdsRef.current.includes(draftId)) {
-                        turnDraftIdsRef.current.push(draftId);
-                    }
-                }
+                recordTurnDraftIds(res.activeTurn.draftIds || []);
                 if (partitionTimelineByAssistantMessage(nextTimeline).trailing.length > 0) {
                     resumingHistoryTurnRef.current = true;
                 }
@@ -809,7 +823,11 @@ export function ScriptAiPanel({
             isActiveTurnAttachedRef.current = false;
             if (initialLoad || wasAttached) {
                 bindSession(sid);
-                setPendingQuestion(res.suspendedQuestion?.questions?.length ? res.suspendedQuestion : null);
+                const hasSuspendedQuestion = Boolean(res.suspendedQuestion?.questions?.length);
+                setPendingQuestion(hasSuspendedQuestion ? res.suspendedQuestion! : null);
+                if (!hasSuspendedQuestion) {
+                    clearTurnDraftTracking();
+                }
             }
             if (!initialLoad && wasAttached) {
                 void reloadProject();
@@ -817,7 +835,7 @@ export function ScriptAiPanel({
         } finally {
             syncingHistoryRef.current = false;
         }
-    }, [attachActiveTurn, bindSession, getOpenSeq, reloadProject, setPendingQuestion]);
+    }, [attachActiveTurn, bindSession, clearTurnDraftTracking, getOpenSeq, recordTurnDraftIds, reloadProject, setPendingQuestion]);
     syncSessionHistoryRef.current = syncSessionHistory;
 
     useEffect(() => { if (!model && config.textModel) setModel(config.textModel); }, [config.textModel, model]);
@@ -905,14 +923,14 @@ export function ScriptAiPanel({
         setApplyingDraftId("");
         setResolvedUnlinkedDraftIds([]);
         setSyncingDraftIds([]);
-        turnDraftIdsRef.current = [];
+        clearTurnDraftTracking();
         isActiveTurnAttachedRef.current = false;
         syncingHistoryRef.current = false;
         resumingHistoryTurnRef.current = false;
         sessionIdRef.current = "";
         setPendingConfirmation(null);
         setAppliedWriteIds(projectId ? readAppliedWriteIds(projectId) : []);
-    }, [projectId]);
+    }, [clearTurnDraftTracking, projectId]);
 
     const scrollToBottom = useCallback(() => {
         const container = scrollRef.current;
@@ -1147,7 +1165,8 @@ export function ScriptAiPanel({
         if (typeof overrideText !== "string") setInputText("");
         setPendingQuestion(null);
         projectDirtyRef.current = false;
-        turnDraftIdsRef.current = [];
+        clearTurnDraftTracking();
+        preTurnDraftIdsRef.current = new Set(useScriptStore.getState().drafts.map((item) => item.id));
         resumingHistoryTurnRef.current = false;
         setHistoryTimeline((prev) => stripTrailingTimeline(prev));
 
@@ -1178,6 +1197,7 @@ export function ScriptAiPanel({
                 setSessionId(started.sessionId);
             }
         } catch (error) {
+            clearTurnDraftTracking();
             const errorText = error instanceof Error ? error.message : `${assistantName}对话请求失败`;
             pushRecordRef.current("assistant", `请求失败：${errorText}`, { kind: "scriptAgent" });
             message.error(errorText);
@@ -1196,6 +1216,9 @@ export function ScriptAiPanel({
         const answeredItem = buildAnsweredAskUserTimelineItem(currentQuestion, answers, skipped, Date.now());
         const prefixTimeline = trailingHistoryTimelineRef.current;
         resumingHistoryTurnRef.current = prefixTimeline.length > 0;
+        if (!preTurnDraftIdsRef.current) {
+            preTurnDraftIdsRef.current = new Set(useScriptStore.getState().drafts.map((item) => item.id));
+        }
         setSubmittingQuestion(true);
         try {
             await resumeQuestion(
@@ -1587,7 +1610,7 @@ export function ScriptAiPanel({
             setSessionId(sid);
             bindSession(sid);
             setMessages([]);
-            turnDraftIdsRef.current = [];
+            clearTurnDraftTracking();
             resumingHistoryTurnRef.current = false;
             setHistoryTimeline([]);
             setSelectedSkills([]);
@@ -2114,17 +2137,21 @@ export function ScriptAiPanel({
             linkedDraftIdSet.add(id);
         }
     }
-    const unlinkedDraftEntries = drafts
-        .filter((draft) => !linkedDraftIdSet.has(draft.id))
-        .filter((draft) => !cardTarget || (draft.targetType === cardTarget.targetType && draft.targetId === cardTarget.targetId))
-        .filter((draft) => draft.status === "pending" || resolvedUnlinkedDraftIds.includes(draft.id))
-        .slice()
-        .sort((a, b) => (parseStoryBibleTimestampMs(a.createdAt) ?? 0) - (parseStoryBibleTimestampMs(b.createdAt) ?? 0))
-        .map((draft) => ({
-            id: draft.id,
-            insertIndex: findPendingDraftInsertIndex(messages, draft),
-            node: renderDraftReviewCard(draft.id),
-        }));
+    const isTurnStreaming = sendingChat || streamingRunning || submittingQuestion;
+    const unlinkedDraftEntries = selectUnlinkedDraftPlacements({
+        drafts,
+        messages,
+        linkedDraftIds: linkedDraftIdSet,
+        activeTurnDraftIds: new Set(activeTurnDraftIds),
+        preTurnDraftIds: preTurnDraftIdsRef.current,
+        resolvedUnlinkedDraftIds,
+        cardTarget,
+        isTurnStreaming,
+    }).map(({ draft, insertIndex }) => ({
+        id: draft.id,
+        insertIndex,
+        node: renderDraftReviewCard(draft.id),
+    }));
     const trailingUnlinkedDraftNodes = unlinkedDraftEntries
         .filter((entry) => messages.length === 0 || entry.insertIndex >= messages.length)
         .map((entry) => entry.node);
@@ -2461,8 +2488,6 @@ export function ScriptAiPanel({
 
                     {trailingNovelJobNodes}
 
-                    {trailingUnlinkedDraftNodes}
-
                     {liveTimeline.length > 0 ? <StudioAgentTimeline items={liveTimeline} active={streamingRunning} /> : null}
 
                     {streamingText ? (
@@ -2483,6 +2508,8 @@ export function ScriptAiPanel({
                     ) : isBusy ? (
                         <StreamingReplyBubble animated thinking text="" thinkingLabel={translate("chat.thinking")} />
                     ) : null}
+
+                    {trailingUnlinkedDraftNodes}
 
                     {pendingQuestion ? (
                         <AgentQuestionCard

@@ -98,7 +98,11 @@ public class ViralCloneBlueprintService {
             }
             return cloneRepository.findOwnedJob(o.teamId(), o.userId(), request.jobId())
                     .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "源复刻任务不存在或无权访问")))
-                    .flatMap(job -> cloneRepository.listShots(job.id()).collectList().flatMap(shots -> {
+                    .flatMap(job -> {
+                        if (job.templateId() != null) {
+                            return Mono.error(invalid("官方复刻模板生成的任务不支持沉淀为爆款蓝图"));
+                        }
+                        return cloneRepository.listShots(job.id()).collectList().flatMap(shots -> {
                         if (shots.isEmpty()) {
                             return Mono.error(invalid("该任务尚未完成分镜拆解，无法沉淀为蓝图"));
                         }
@@ -142,7 +146,8 @@ public class ViralCloneBlueprintService {
                                             id, scope, shots.size()))
                                     .then(toSignedBlueprintView(row, o));
                         });
-                    }));
+                        });
+                    });
         });
     }
 

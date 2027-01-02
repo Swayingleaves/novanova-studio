@@ -50,3 +50,5 @@ deploy.sh
 /deploy_docs/production-private.md
 /.openidea/
 /videos/novanova-launch/
+/release/
+/story/

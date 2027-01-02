@@ -99,6 +99,65 @@ export function findPendingDraftInsertIndex(
     return messages.length;
 }
 
+export type UnlinkedDraftPlacementInput = {
+    id: string;
+    targetType: string;
+    targetId?: string | null;
+    status: string;
+    createdAt?: string | null;
+};
+
+/**
+ * 筛选并计算未绑定到对话消息的草稿在消息流中的插入位置，避免流式回合产出的草稿提前出现在顶部并在完成后跳到底部。
+ */
+export function selectUnlinkedDraftPlacements<T extends UnlinkedDraftPlacementInput>(params: {
+    drafts: ReadonlyArray<T>;
+    messages: ReadonlyArray<ChatMessageLike>;
+    linkedDraftIds: ReadonlySet<string>;
+    activeTurnDraftIds?: ReadonlySet<string>;
+    preTurnDraftIds?: ReadonlySet<string> | null;
+    resolvedUnlinkedDraftIds?: ReadonlyArray<string>;
+    cardTarget?: { targetType: string; targetId?: string } | null;
+    isTurnStreaming?: boolean;
+}): Array<{ draft: T; insertIndex: number }> {
+    const {
+        drafts,
+        messages,
+        linkedDraftIds,
+        activeTurnDraftIds,
+        preTurnDraftIds = null,
+        resolvedUnlinkedDraftIds = [],
+        cardTarget = null,
+        isTurnStreaming = false,
+    } = params;
+    const resolvedSet = new Set(resolvedUnlinkedDraftIds);
+    return drafts
+        .filter((draft) => !linkedDraftIds.has(draft.id))
+        .filter((draft) => !activeTurnDraftIds?.has(draft.id))
+        .filter((draft) => !cardTarget || (draft.targetType === cardTarget.targetType && draft.targetId === cardTarget.targetId))
+        .filter((draft) => draft.status === "pending" || resolvedSet.has(draft.id))
+        .slice()
+        .sort((a, b) => (parseStoryBibleTimestampMs(a.createdAt) ?? 0) - (parseStoryBibleTimestampMs(b.createdAt) ?? 0))
+        .map((draft) => ({
+            draft,
+            insertIndex: findPendingDraftInsertIndex(messages, draft),
+        }))
+        .filter(({ draft, insertIndex }) => {
+            if (!isTurnStreaming) {
+                return true;
+            }
+            // 回合发起后新增的草稿（即使 reloadProject 先于 tool-result 返回或存在时钟偏差）均暂缓到回合结束后随助手消息展示。
+            if (preTurnDraftIds !== null && !preTurnDraftIds.has(draft.id)) {
+                return false;
+            }
+            // 刷新重连导致没有 preTurnDraftIds 快照时，流式期间暂缓落在消息流尾部的未绑定草稿。
+            if (messages.length === 0 || insertIndex >= messages.length) {
+                return false;
+            }
+            return true;
+        });
+}
+
 /**
  * 为剧本 AI 草稿生成面向编剧的简洁中文摘要（1~4 行），用于对话内确认卡片直接展示变更要点。
  */

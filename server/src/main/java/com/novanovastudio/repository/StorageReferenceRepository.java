@@ -76,6 +76,9 @@ public class StorageReferenceRepository {
                     CROSS JOIN LATERAL jsonb_array_elements(settings->'templates') item WHERE :teamId = 0
                 UNION ALL SELECT '爆款复刻模板封面', item->>'coverUrl' FROM viral_clone_tools
                     CROSS JOIN LATERAL jsonb_array_elements(settings->'templates') item WHERE :teamId = 0
+                UNION ALL SELECT '爆款复刻官方模板', tpl_key.value FROM viral_clone_templates tpl
+                    CROSS JOIN LATERAL (VALUES (tpl.cover_storage_key), (tpl.source_video_key), (tpl.source_frame_key)) AS tpl_key(value)
+                    WHERE :teamId = 0 AND tpl.status <> 'deleted' AND tpl_key.value IS NOT NULL
                 UNION ALL SELECT '爆款复刻蓝图', bp.cover_storage_key FROM viral_clone_blueprints bp
                     WHERE bp.team_id = :teamId AND bp.user_id = :userId AND bp.status <> 'deleted' AND bp.cover_storage_key IS NOT NULL
                 UNION ALL SELECT '爆款复刻蓝图', bp.source_video_key FROM viral_clone_blueprints bp
@@ -131,6 +134,16 @@ public class StorageReferenceRepository {
                     WHERE copy.copy_status = 'preparing' AND copy.updated_at >= CURRENT_TIMESTAMP - INTERVAL '2 hours'
                       AND (copy.media_manifest @> jsonb_build_array(jsonb_build_object('targetStorageId', target.storage_id, 'targetObjectKey', target.object_key))
                            OR copy.media_manifest @> jsonb_build_array(jsonb_build_object('targetStorageId', target.storage_id, 'targetObjectKey', target.cover_key)))
+                )
+                UNION
+                SELECT target.identifier, '爆款复刻官方模板'
+                FROM targets target
+                WHERE EXISTS (
+                    SELECT 1 FROM viral_clone_templates tpl
+                    CROSS JOIN LATERAL jsonb_array_elements(COALESCE(tpl.media_snapshot, '[]'::jsonb)) item
+                    WHERE tpl.status <> 'deleted'
+                      AND item->>'storageId' = target.storage_id
+                      AND item->>'objectKey' IN (target.object_key, target.cover_key)
                 )
                 UNION
                 SELECT target.identifier, '爆款复刻共享蓝图'
