@@ -2596,6 +2596,34 @@ public class ComicDramaRepository {
     }
 
     /**
+     * 仅在流水线仍处于 running 状态时原子更新阶段、状态、进度与错误信息，防止与取消操作并发覆写。
+     *
+     * @param userId 发起用户ID
+     * @param pipeline 流水线记录
+     * @return 受影响行数（0 表示已被取消或已不存在）
+     */
+    public Mono<Long> updateRunningEpisodePipeline(Long userId, ComicDramaDtos.EpisodePipeline pipeline) {
+        return databaseClient.sql("""
+                UPDATE comic_drama_episode_pipelines
+                SET current_step=:currentStep,
+                    status=:status,
+                    progress_json=CAST(:progressJson AS jsonb),
+                    error_message=:errorMessage,
+                    updated_at=NOW()
+                WHERE id=:id AND script_project_id=:projectId AND user_id=:userId AND status='running'
+                """)
+                .bind("id", pipeline.id())
+                .bind("projectId", pipeline.projectId())
+                .bind("userId", userId)
+                .bind("currentStep", text(pipeline.currentStep()))
+                .bind("status", text(pipeline.status()))
+                .bind("progressJson", json(pipeline.progress()))
+                .bind("errorMessage", text(pipeline.errorMessage()))
+                .fetch()
+                .rowsUpdated();
+    }
+
+    /**
      * 按主键查询单集一键出集流水线记录。
      *
      * @param userId 用户ID
@@ -2637,6 +2665,28 @@ public class ComicDramaRepository {
             spec = spec.bind("episodeId", episodeId.trim());
         }
         return spec.map((row, metadata) -> mapEpisodePipeline(row)).one();
+    }
+
+    /**
+     * 查询项目最近的一键出集流水线记录列表（按创建时间倒序），用于制片助手对话历史状态还原。
+     *
+     * @param userId 用户ID
+     * @param projectId 项目ID
+     * @param limit 返回上限
+     * @return 流水线记录流
+     */
+    public Flux<ComicDramaDtos.EpisodePipeline> listEpisodePipelines(Long userId, String projectId, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 100));
+        return databaseClient.sql("""
+                SELECT * FROM comic_drama_episode_pipelines
+                WHERE script_project_id=:projectId AND user_id=:userId
+                ORDER BY updated_at DESC, created_at DESC, id DESC LIMIT :limit
+                """)
+                .bind("projectId", projectId)
+                .bind("userId", userId)
+                .bind("limit", safeLimit)
+                .map((row, metadata) -> mapEpisodePipeline(row))
+                .all();
     }
 
     /** 映射单集流水线记录。 */

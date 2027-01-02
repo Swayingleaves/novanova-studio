@@ -13,7 +13,10 @@ import {
     applyComicDramaOperationEvent,
     buildComicDramaCardMessage,
     buildComicDramaTextMessage,
+    buildPipelineTrackerCard,
     mergePersistedAgentMessages,
+    pipelineCardRecordId,
+    parseComicDramaMessageMeta,
     type ComicDramaAgentCardRecord,
     type ComicDramaFieldHighlightTarget,
     type ComicDramaMediaTracker,
@@ -59,6 +62,7 @@ import type {
     ComicDramaAssetVersion,
     ComicDramaAssetVersionInput,
     ComicDramaBatchTask,
+    ComicDramaEpisodePipeline,
     ComicDramaMediaResult,
     ComicDramaMutationResult,
     ComicDramaPromptVersion,
@@ -156,6 +160,12 @@ type ComicDramaState = {
     completedOperationIds: string[];
     /** 异步操作返回的会话标识（用于刚启动异步操作且尚无会话时即时绑定 SSE）。 */
     activeOperationSessionId: string;
+    /** 当前项目的一键出集流水线快照字典（按 pipeline.id 索引，驱动对话卡片与顶部进度条联动）。 */
+    episodePipelines: Record<string, ComicDramaEpisodePipeline>;
+    /** 当前正在执行继续/停止操作的流水线 ID（顶栏与助手卡片共享，防跨区连点）。 */
+    pipelineActionId: string | null;
+    /** 右侧 Nana助手 ReAct 引擎正在直接执行拆镜头工具的分集 ID（用于同步左侧骨架屏）。 */
+    agentSplittingEpisodeId: string | null;
     /** 每次后台拆镜头完成并产出新草稿时递增，驱动工作台自动弹出左右对比审核弹窗。 */
     latestCompletedDraftNonce: number;
     /** 每次新增 Agent 内联事件时递增，驱动工作台自动展开右侧 Nana助手。 */
@@ -216,6 +226,19 @@ type ComicDramaState = {
         tracker: ComicDramaMediaTracker,
         options?: { title?: string; suggestionKey?: string; focus?: boolean },
     ) => void;
+    /** 批量合入服务端历史查询返回的一键出集流水线列表。 */
+    setEpisodePipelines: (projectId: string, pipelines: ComicDramaEpisodePipeline[]) => void;
+    /** 写入或更新单条一键出集流水线快照。 */
+    upsertEpisodePipeline: (pipeline: ComicDramaEpisodePipeline) => void;
+    /** 启动一键出集后更新实时字典、按 recordId 去重追加历史追踪卡片并聚焦右侧 Nana助手。 */
+    registerStartedPipeline: (
+        pipeline: ComicDramaEpisodePipeline,
+        options?: { suggestionKey?: string; title?: string; focus?: boolean },
+    ) => void;
+    /** 设置当前正在操作中的流水线 ID（传 null 释放锁）。 */
+    setPipelineActionId: (pipelineId: string | null) => void;
+    /** 同步右侧 Nana助手正在直接调用拆镜头工具的分集标识。 */
+    setAgentSplittingEpisodeId: (episodeId: string | null) => void;
     setSelectedShotId: (id: string | null) => void;
     setSelectedAssetId: (id: string | null) => void;
     /** 跳转到资产库并定位到指定资产版本所属的资产卡片。 */
@@ -344,6 +367,9 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
     activeOperations: [],
     completedOperationIds: [],
     activeOperationSessionId: "",
+    episodePipelines: {},
+    pipelineActionId: null,
+    agentSplittingEpisodeId: null,
     latestCompletedDraftNonce: 0,
     agentFocusNonce: 0,
     selectedShotId: null,
@@ -383,6 +409,9 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
                 activeOperations: [],
                 completedOperationIds: [],
                 activeOperationSessionId: "",
+                episodePipelines: {},
+                pipelineActionId: null,
+                agentSplittingEpisodeId: null,
                 episodeExports: {},
                 episodeExportRequest: null,
             } : {}),
@@ -463,10 +492,25 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
     clearAgentEvents: () => set({ agentEvents: [] }),
     setAgentHistoryMessages: (projectId, serverMessages) => set((state) => {
         if (state.workspace?.projectId !== projectId) return state;
-        const pendingForProject = state.inFlightAgentMessages
+        const confirmedIds = new Set<string>();
+        const confirmedRecordIds = new Set<string>();
+        for (const msg of serverMessages) {
+            if (msg.id) confirmedIds.add(msg.id);
+            const recordId = parseComicDramaMessageMeta(msg.meta).recordId;
+            if (recordId) confirmedRecordIds.add(recordId);
+        }
+        const remainingInFlight = state.inFlightAgentMessages.filter((entry) => {
+            if (entry.projectId !== projectId) return true;
+            if (entry.message.id && confirmedIds.has(entry.message.id)) return false;
+            const recordId = parseComicDramaMessageMeta(entry.message.meta).recordId;
+            if (recordId && confirmedRecordIds.has(recordId)) return false;
+            return true;
+        });
+        const pendingForProject = remainingInFlight
             .filter((entry) => entry.projectId === projectId)
             .map((entry) => entry.message);
         return {
+            inFlightAgentMessages: remainingInFlight,
             agentHistoryMessages: mergePersistedAgentMessages(serverMessages, pendingForProject),
         };
     }),
@@ -612,6 +656,82 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
             }
         }
     },
+    setEpisodePipelines: (projectId, pipelines) => set((state) => {
+        if (state.workspace?.projectId !== projectId) return state;
+        let changed = false;
+        const next: Record<string, ComicDramaEpisodePipeline> = { ...state.episodePipelines };
+        for (const item of pipelines) {
+            if (!item?.id) continue;
+            const existing = next[item.id];
+            if (existing) {
+                const existingTs = Date.parse(existing.updatedAt || existing.createdAt || "") || 0;
+                const incomingTs = Date.parse(item.updatedAt || item.createdAt || "") || 0;
+                if (incomingTs < existingTs) continue;
+            }
+            next[item.id] = item;
+            changed = true;
+        }
+        return changed ? { episodePipelines: next } : state;
+    }),
+    upsertEpisodePipeline: (pipeline) => set((state) => {
+        if (!pipeline?.id) return state;
+        if (!state.workspace?.projectId || (pipeline.projectId && pipeline.projectId !== state.workspace.projectId)) {
+            return state;
+        }
+        const existing = state.episodePipelines[pipeline.id];
+        if (existing) {
+            const existingTs = Date.parse(existing.updatedAt || existing.createdAt || "") || 0;
+            const incomingTs = Date.parse(pipeline.updatedAt || pipeline.createdAt || "") || 0;
+            if (incomingTs < existingTs) {
+                return state;
+            }
+        }
+        return {
+            episodePipelines: {
+                ...state.episodePipelines,
+                [pipeline.id]: pipeline,
+            },
+        };
+    }),
+    registerStartedPipeline: (pipeline, options) => set((state) => {
+        if (!pipeline?.id) return state;
+        const currentProjectId = state.workspace?.projectId;
+        if (!currentProjectId || (pipeline.projectId && pipeline.projectId !== currentProjectId)) {
+            return state;
+        }
+        const recordId = pipelineCardRecordId(pipeline.id);
+        const alreadyExists = state.agentHistoryMessages.some(
+            (msg) => parseComicDramaMessageMeta(msg.meta).recordId === recordId,
+        );
+        const cardMessage = alreadyExists
+            ? null
+            : buildComicDramaCardMessage(
+                  buildPipelineTrackerCard(pipeline, {
+                      suggestionKey: options?.suggestionKey,
+                      title: options?.title,
+                  }),
+                  { recordId, text: options?.title || "一键出集流水线" },
+              ).message;
+        return {
+            episodePipelines: {
+                ...state.episodePipelines,
+                [pipeline.id]: pipeline,
+            },
+            ...(cardMessage
+                ? {
+                      agentHistoryMessages: [...state.agentHistoryMessages, cardMessage],
+                      inFlightAgentMessages: [
+                          ...state.inFlightAgentMessages,
+                          { projectId: currentProjectId, message: cardMessage },
+                      ],
+                  }
+                : {}),
+            ...(options?.focus === false ? {} : { agentFocusNonce: state.agentFocusNonce + 1 }),
+        };
+    }),
+    setPipelineActionId: (pipelineActionId) => set({ pipelineActionId }),
+    setAgentSplittingEpisodeId: (agentSplittingEpisodeId) => set((state) =>
+        state.agentSplittingEpisodeId === agentSplittingEpisodeId ? state : { agentSplittingEpisodeId }),
     recordMediaTrackerCard: (tracker, options) => {
         if (tracker.items.length === 0) return;
         const label = tracker.mediaType === "video" ? "镜头视频生成任务" : "资产图生成任务";
@@ -651,9 +771,10 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
         episodeExports: { ...state.episodeExports, [episodeId || "all"]: task },
     })),
 
-    requestEpisodeExportView: (episodeId, autoStart = false) => set({
+    requestEpisodeExportView: (episodeId, autoStart = false) => set((state) => ({
+        ...(episodeId && episodeId !== state.selectedEpisodeId ? { selectedEpisodeId: episodeId } : {}),
         episodeExportRequest: { episodeId: episodeId || "all", autoStart, nonce: Date.now() + Math.random() },
-    }),
+    })),
 
     clearEpisodeExportRequest: () => set({ episodeExportRequest: null }),
 
@@ -1061,7 +1182,11 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
             agentHistoryMessages: [],
             inFlightAgentMessages: [],
             activeOperations: [],
+            completedOperationIds: [],
             activeOperationSessionId: "",
+            episodePipelines: {},
+            pipelineActionId: null,
+            agentSplittingEpisodeId: null,
             latestCompletedDraftNonce: 0,
             agentFocusNonce: 0,
             selectedShotId: null,

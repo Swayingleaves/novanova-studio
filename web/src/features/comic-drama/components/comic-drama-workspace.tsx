@@ -26,6 +26,7 @@ import {
     cancelComicDramaPipeline,
     getLatestComicDramaPipeline,
     getLatestComicDramaVideoExport,
+    listComicDramaPipelines,
     readComicDramaMediaUrl,
     resumeComicDramaPipeline,
 } from "@/services/api/comic-drama";
@@ -81,10 +82,15 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
     const episodeExports = useComicDramaStore((state) => state.episodeExports);
     const setEpisodeExport = useComicDramaStore((state) => state.setEpisodeExport);
     const requestEpisodeExportView = useComicDramaStore((state) => state.requestEpisodeExportView);
+    const episodePipelines = useComicDramaStore((state) => state.episodePipelines);
+    const setEpisodePipelines = useComicDramaStore((state) => state.setEpisodePipelines);
+    const upsertEpisodePipeline = useComicDramaStore((state) => state.upsertEpisodePipeline);
+    const registerStartedPipeline = useComicDramaStore((state) => state.registerStartedPipeline);
+    const pipelineActionId = useComicDramaStore((state) => state.pipelineActionId);
+    const setPipelineActionId = useComicDramaStore((state) => state.setPipelineActionId);
 
     const [oneClickOpen, setOneClickOpen] = useState(false);
-    const [pipeline, setPipeline] = useState<ComicDramaEpisodePipeline | null>(null);
-    const [pipelineActionLoading, setPipelineActionLoading] = useState(false);
+    const [dismissedPipelineId, setDismissedPipelineId] = useState<string | null>(null);
     const [shotFilterRequest, setShotFilterRequest] = useState<"all" | "missingVideo" | "missingPrompt" | "stalePrompt" | "failed" | undefined>(undefined);
     const [routeLeaveAction, setRouteLeaveAction] = useState<(() => void) | null>(null);
     const [settingsTab, setSettingsTab] = useState<"settings" | "readiness" | "sound">("settings");
@@ -175,19 +181,41 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
         currentSynthesisTaskKey ? state.tasks[currentSynthesisTaskKey] : undefined,
     );
 
-    // 加载指定分集的一键出集流水线状态
+    // 按分集派生最新的一键出集流水线（顶部条与 Nana助手对话卡片共享同一份 store 快照）
+    const rawEpisodePipeline = useMemo(() => {
+        const currentProjectId = workspace?.projectId;
+        if (!currentProjectId || currentProjectId !== projectId) return null;
+        const candidates = Object.values(episodePipelines).filter((item) => {
+            if (item.projectId !== currentProjectId) return false;
+            if (!effectiveEpisodeId || effectiveEpisodeId === "all") return true;
+            return item.episodeId === effectiveEpisodeId;
+        });
+        if (candidates.length === 0) return null;
+        candidates.sort((a, b) => {
+            const timeB = Date.parse(b.updatedAt || b.createdAt || "") || 0;
+            const timeA = Date.parse(a.updatedAt || a.createdAt || "") || 0;
+            return timeB - timeA;
+        });
+        return candidates[0];
+    }, [workspace?.projectId, projectId, episodePipelines, effectiveEpisodeId]);
+
+    const pipeline = rawEpisodePipeline && rawEpisodePipeline.id !== dismissedPipelineId
+        ? rawEpisodePipeline
+        : null;
+
+    // 加载指定分集的一键出集流水线状态并合入 store
     useEffect(() => {
         if (!workspace?.projectId || workspace.projectId !== projectId) return;
         let cancelled = false;
         getLatestComicDramaPipeline(workspace.projectId, effectiveEpisodeId)
             .then((res) => {
-                if (!cancelled) setPipeline(res && res.id ? res : null);
+                if (!cancelled && res && res.id) {
+                    upsertEpisodePipeline(res);
+                }
             })
-            .catch(() => {
-                if (!cancelled) setPipeline(null);
-            });
+            .catch(() => undefined);
         return () => { cancelled = true; };
-    }, [projectId, workspace?.projectId, effectiveEpisodeId]);
+    }, [projectId, workspace?.projectId, effectiveEpisodeId, upsertEpisodePipeline]);
 
     // 按分集加载服务端已保存的最新成片（防切集竞态）
     useEffect(() => {
@@ -209,24 +237,37 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
 
     const savedEpisodeExport = episodeExports[effectiveEpisodeId || "all"] ?? null;
 
-    // 流水线运行中时自动轮询状态并同步工作区镜头/媒体
+    // 项目下任意流水线运行中时自动轮询列表并同步工作区（依赖稳定字符串键，避免定时器反复重置）
+    const runningPipelineKey = useMemo(() => {
+        const currentProjectId = workspace?.projectId;
+        if (!currentProjectId || currentProjectId !== projectId) return "";
+        return Object.values(episodePipelines)
+            .filter((item) => item.projectId === currentProjectId && item.status === "running")
+            .map((item) => item.id)
+            .sort()
+            .join(",");
+    }, [workspace?.projectId, projectId, episodePipelines]);
+
     useEffect(() => {
-        if (!workspace?.projectId || workspace.projectId !== projectId || !pipeline || pipeline.status !== "running") return;
+        if (!workspace?.projectId || workspace.projectId !== projectId || !runningPipelineKey) return;
+        const targetProjectId = workspace.projectId;
+        let cancelled = false;
         const timer = window.setInterval(() => {
-            void getLatestComicDramaPipeline(workspace.projectId, effectiveEpisodeId)
-                .then((res) => {
-                    if (res && res.id) {
-                        setPipeline(res);
-                        if (res.status !== "running") {
-                            void reloadWorkspace();
-                        }
+            void listComicDramaPipelines(targetProjectId)
+                .then((items) => {
+                    if (cancelled) return;
+                    if (Array.isArray(items) && items.length > 0) {
+                        setEpisodePipelines(targetProjectId, items);
                     }
+                    void reloadWorkspace();
                 })
                 .catch(() => undefined);
-            void reloadWorkspace();
         }, 3000);
-        return () => window.clearInterval(timer);
-    }, [projectId, workspace?.projectId, effectiveEpisodeId, pipeline, reloadWorkspace]);
+        return () => {
+            cancelled = true;
+            window.clearInterval(timer);
+        };
+    }, [projectId, workspace?.projectId, runningPipelineKey, setEpisodePipelines, reloadWorkspace]);
 
     const episodeShots = useMemo(() => {
         const all = workspace?.shots || [];
@@ -300,31 +341,56 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
     const pipelineProgressPercent = Number(pipeline?.progress?.percent || 0);
     const pipelineMessage = String(pipeline?.progress?.message || "");
 
+    const resolveEpisodeTitle = (epId?: string | null) => {
+        if (!epId || epId === "all") return undefined;
+        const ep = episodes.find((item) => item.id === epId);
+        return ep ? `第${ep.episodeNumber}集《${ep.title || "未命名"}》` : undefined;
+    };
+
+    const handlePipelineStarted = (started: ComicDramaEpisodePipeline, suggestionKey?: string) => {
+        setDismissedPipelineId((prev) => (prev === started.id ? null : prev));
+        const epLabel = resolveEpisodeTitle(started.episodeId || effectiveEpisodeId);
+        registerStartedPipeline(started, {
+            suggestionKey,
+            title: epLabel ? `一键出集 · ${epLabel}` : "一键出集流水线",
+        });
+    };
+
+    const handleOpenOneClickForEpisode = (epId?: string | null) => {
+        if (epId && epId !== effectiveEpisodeId) {
+            setSelectedEpisodeId(epId);
+        }
+        setOneClickOpen(true);
+    };
+
+    const pipelineActionLoading = Boolean(pipeline && pipelineActionId === pipeline.id);
+
     const handleResumePipeline = async () => {
-        if (!pipeline) return;
-        setPipelineActionLoading(true);
+        if (!pipeline || pipelineActionId) return;
+        setPipelineActionId(pipeline.id);
         try {
             const resumed = await resumeComicDramaPipeline(workspace.projectId, pipeline.id);
-            setPipeline(resumed);
+            setDismissedPipelineId(null);
+            upsertEpisodePipeline(resumed);
             message.success("已继续生成提示词、镜头视频与成片");
         } catch (err) {
             message.error(err instanceof Error ? err.message : "继续流水线失败");
         } finally {
-            setPipelineActionLoading(false);
+            setPipelineActionId(null);
         }
     };
 
     const handleCancelPipeline = async () => {
-        if (!pipeline) return;
-        setPipelineActionLoading(true);
+        if (!pipeline || pipelineActionId) return;
+        setPipelineActionId(pipeline.id);
         try {
             const canceled = await cancelComicDramaPipeline(workspace.projectId, pipeline.id);
-            setPipeline(canceled);
+            upsertEpisodePipeline(canceled);
             message.info("已停止当前一键出集流水线");
         } catch (err) {
             message.error(err instanceof Error ? err.message : "停止流水线失败");
         } finally {
-            setPipelineActionLoading(false);
+            setPipelineActionId(null);
         }
     };
 
@@ -574,7 +640,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                                         前往合成成片
                                     </Button>
                                 ) : null}
-                                <Button size="small" type="text" onClick={() => setPipeline(null)}>关闭提示</Button>
+                                <Button size="small" type="text" onClick={() => setDismissedPipelineId(pipeline.id)}>关闭提示</Button>
                             </div>
                         </>
                     ) : (
@@ -593,7 +659,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                                     ) : null;
                                 })()}
                                 <Button size="small" onClick={() => setOneClickOpen(true)}>重新补齐</Button>
-                                <Button size="small" type="text" onClick={() => setPipeline(null)}>关闭</Button>
+                                <Button size="small" type="text" onClick={() => setDismissedPipelineId(pipeline.id)}>关闭</Button>
                             </div>
                         </>
                     )}
@@ -605,8 +671,14 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                 episodeId={effectiveEpisodeId}
                 pauseAutoSave={leavePromptOpen}
                 onOpenOneClick={() => setOneClickOpen(true)}
-                onPipelineStarted={(started) => setPipeline(started)}
+                onOpenOneClickForEpisode={handleOpenOneClickForEpisode}
+                onPipelineStarted={handlePipelineStarted}
                 externalFilter={shotFilterRequest}
+                isPipelineSplitting={Boolean(
+                    rawEpisodePipeline?.status === "running"
+                    && (rawEpisodePipeline.currentStep === "split"
+                        || (rawEpisodePipeline.currentStep === "pending" && Boolean(rawEpisodePipeline.config?.includeSplit))),
+                )}
             />
 
             {/* 一键出集确认弹窗 */}
@@ -615,7 +687,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                 episodeId={effectiveEpisodeId}
                 episodeShots={episodeShots}
                 onClose={() => setOneClickOpen(false)}
-                onStarted={(started) => setPipeline(started)}
+                onStarted={(started) => handlePipelineStarted(started)}
             />
 
             {/* 按需侧滑抽屉：资产库 / 项目设置(含准备度与声音对白) / 媒体生成中心 / 待更新项 / 画布联动 */}

@@ -562,6 +562,14 @@ public class ComicDramaController {
                                 new com.alibaba.fastjson2.JSONObject(), new com.alibaba.fastjson2.JSONObject(), "", null, null)));
     }
 
+    /** 查询项目最近的一键出集流水线列表（供前端单次轮询同步所有运行中流水线）。 */
+    @PostMapping("/pipeline/list")
+    public Mono<ApiResponse<java.util.List<ComicDramaDtos.EpisodePipeline>>> listEpisodePipelines(
+            @Valid @RequestBody ComicDramaDtos.ProjectIdRequest request, ServerHttpRequest httpRequest) {
+        return execute("查询项目一键出集列表", httpRequest, request,
+                pipelineService.listPipelines(request.projectId()));
+    }
+
     /** 启动单集一键出集流水线。 */
     @PostMapping("/pipeline/start")
     public Mono<ApiResponse<ComicDramaDtos.EpisodePipeline>> startEpisodePipeline(

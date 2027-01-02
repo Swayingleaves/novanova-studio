@@ -264,6 +264,7 @@ export function NanaTaskTimeline({
     headerActions,
     autoExpandActiveStream = false,
     footer,
+    persistentFooter = false,
 }: {
     title: string;
     status: "running" | "done" | "failed" | "warning";
@@ -276,6 +277,8 @@ export function NanaTaskTimeline({
     /** 执行中自动展开当前第 1 个带流式输出的活跃子项，避免并发输出串行混杂。 */
     autoExpandActiveStream?: boolean;
     footer?: ReactNode;
+    /** 为 true 时即使折叠明细也常驻展示底部操作区（全宽）。 */
+    persistentFooter?: boolean;
 }) {
     const [expanded, setExpanded] = useState(defaultExpanded);
     const userToggledExpandedRef = useRef(false);
@@ -283,10 +286,14 @@ export function NanaTaskTimeline({
     const [manualExpandedItemId, setManualExpandedItemId] = useState<string | null>(null);
     const [dismissedAutoItemId, setDismissedAutoItemId] = useState<string | null>(null);
 
-    // 跟踪运行中 -> 全部完成自动收起；失败/警告保持展开便于查看原因。
+    // 跟踪运行中 -> 全部完成自动收起；转为失败/警告时若用户未手动折叠则自动展开便于查看与处理。
     useEffect(() => {
-        if (prevStatusRef.current === "running" && status === "done" && !userToggledExpandedRef.current) {
-            setExpanded(false);
+        if (!userToggledExpandedRef.current) {
+            if (prevStatusRef.current === "running" && status === "done") {
+                setExpanded(false);
+            } else if ((status === "failed" || status === "warning") && prevStatusRef.current !== status) {
+                setExpanded(true);
+            }
         }
         prevStatusRef.current = status;
     }, [status]);
@@ -465,8 +472,11 @@ export function NanaTaskTimeline({
                             );
                         })}
                     </div>
-                    {footer ? <div className="mt-2 flex items-center justify-end gap-1.5 border-t border-[var(--studio-line)] pt-2">{footer}</div> : null}
+                    {footer && !persistentFooter ? <div className="mt-2 flex items-center justify-end gap-1.5 border-t border-[var(--studio-line)] pt-2">{footer}</div> : null}
                 </div>
+            ) : null}
+            {footer && persistentFooter ? (
+                <div className="w-full min-w-0 border-t border-[var(--studio-line)] px-3 py-2">{footer}</div>
             ) : null}
         </div>
     );

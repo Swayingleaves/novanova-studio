@@ -4,12 +4,15 @@ import {
     applyComicDramaOperationEvent,
     buildComicDramaCardMessage,
     buildComicDramaTextMessage,
+    buildPipelineTrackerCard,
     collectConfirmedSuggestionKeys,
     formatCardErrorMessage,
     formatSplitConfigDetails,
     mergePersistedAgentMessages,
     parseComicDramaMessageMeta,
+    pipelineCardRecordId,
     resolveMediaTrackerState,
+    resolvePipelineTrackerState,
 } from "./agent-card-history";
 
 test("parseComicDramaMessageMeta 能安全解析合法 JSON 并对非法内容返回空对象", () => {
@@ -279,4 +282,124 @@ test("resolveMediaTrackerState 区分手动停止与媒体被删除且不误判�
     assert.equal(state.items[1]?.statusText, "已移除");
     assert.ok(state.summary.includes("1 已停止"));
     assert.ok(state.summary.includes("1 已移除"));
+});
+
+test("buildPipelineTrackerCard 与 resolvePipelineTrackerState 正确派生 6 种流水线状态", () => {
+    const basePipeline = {
+        id: "pipe-42",
+        projectId: "p-1",
+        episodeId: "ep-1",
+        executionMode: "review" as const,
+        currentStep: "assets",
+        status: "running" as const,
+        config: {
+            includeSplit: true,
+            includeAssets: true,
+            includePrompts: true,
+            includeVideos: true,
+        },
+        progress: {
+            percent: 38,
+            message: "正在补齐资产设定图（已完成 10/27）...",
+            steps: { split: "completed", assets: "running" },
+            stepMessages: {
+                split: "本集镜头拆分并生效完成",
+                assets: "正在补齐资产设定图（已完成 10/27）...",
+            },
+        },
+        errorMessage: "",
+    };
+
+    const card = buildPipelineTrackerCard(basePipeline, { suggestionKey: "msg-1:0" });
+    assert.equal(pipelineCardRecordId("pipe-42"), "pipeline_pipe-42");
+    assert.equal(card.suggestionKey, "msg-1:0");
+    const tracker = card.pipelineTracker!;
+    assert.equal(tracker.pipelineId, "pipe-42");
+
+    // 1. running
+    const running = resolvePipelineTrackerState(tracker, basePipeline, "第1集《没有伤口的人》");
+    assert.equal(running.title, "一键出集 · 第1集《没有伤口的人》");
+    assert.equal(running.status, "running");
+    assert.equal(running.defaultExpanded, true);
+    assert.equal(running.summary, "38% · 执行中");
+    assert.equal(running.items[0]?.status, "done");
+    assert.equal(running.items[1]?.status, "running");
+    assert.equal(running.items[2]?.status, "pending");
+
+    // 2. paused
+    const paused = resolvePipelineTrackerState(tracker, {
+        ...basePipeline,
+        currentStep: "paused",
+        status: "paused",
+        progress: {
+            percent: 48,
+            message: "分镜与资产图已就绪，请检查后点击「继续生成视频」",
+            steps: { split: "completed", assets: "completed" },
+        },
+    });
+    assert.equal(paused.status, "warning");
+    assert.equal(paused.pipelineStatus, "paused");
+    assert.equal(paused.summary, "待确认继续 · 48%");
+    assert.equal(paused.defaultExpanded, true);
+    assert.equal(paused.items[2]?.statusText, "待继续");
+
+    // 3. completed
+    const completed = resolvePipelineTrackerState(tracker, {
+        ...basePipeline,
+        currentStep: "completed",
+        status: "completed",
+        progress: {
+            percent: 100,
+            message: "本集镜头视频已全部就绪",
+            steps: { split: "completed", assets: "completed", prompts: "completed", videos: "completed" },
+        },
+    });
+    assert.equal(completed.status, "done");
+    assert.equal(completed.percent, 100);
+    assert.equal(completed.defaultExpanded, false);
+
+    // 4. failed
+    const failed = resolvePipelineTrackerState(tracker, {
+        ...basePipeline,
+        currentStep: "prompts",
+        status: "failed",
+        progress: {
+            percent: 54,
+            steps: { split: "completed", assets: "completed", prompts: "failed" },
+        },
+        errorMessage: "可用积分不足",
+    });
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.items[2]?.status, "failed");
+    assert.equal(failed.items[2]?.detailText, "可用积分不足");
+    assert.equal(failed.defaultExpanded, true);
+
+    // 5. canceled
+    const canceled = resolvePipelineTrackerState(tracker, {
+        ...basePipeline,
+        currentStep: "canceled",
+        status: "canceled",
+        progress: {
+            percent: 32,
+            steps: { split: "completed" },
+        },
+    });
+    assert.equal(canceled.status, "warning");
+    assert.equal(canceled.summary, "已停止");
+    assert.equal(canceled.items[1]?.statusText, "已停止");
+    assert.equal(canceled.defaultExpanded, false);
+
+    // 6. unknown (缺失实时记录：加载中 vs 已归档)
+    const unknown = resolvePipelineTrackerState(tracker, null);
+    assert.equal(unknown.pipelineStatus, "unknown");
+    assert.equal(unknown.summary, "状态同步中");
+    const archived = resolvePipelineTrackerState(tracker, null, undefined, { historyLoaded: true });
+    assert.equal(archived.summary, "历史记录");
+    assert.equal(archived.liveMessage, "该次流水线状态已归档");
+
+    // 7. mergePersistedAgentMessages 对 inFlight 内部重复 recordId 去重
+    const dupCard = buildComicDramaCardMessage(card, { recordId: "pipeline_pipe-42" }).message;
+    const dupCard2 = { ...dupCard, id: "local_dup_2" };
+    const merged = mergePersistedAgentMessages([], [dupCard, dupCard2]);
+    assert.equal(merged.length, 1);
 });

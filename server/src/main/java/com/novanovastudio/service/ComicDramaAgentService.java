@@ -110,40 +110,51 @@ public class ComicDramaAgentService {
     public Mono<ComicDramaDtos.AgentHistoryResponse> getHistory(String projectId) {
         return currentUserProvider.currentUserId().flatMap(userId -> repository.getProject(userId, projectId)
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "漫剧项目不存在")))
-                .then(repository.getAgentSessionId(userId, projectId))
-                .flatMap(sessionId -> {
-                    Mono<AgentSession> rawSessionMono = sessionService.findSession(userId, sessionId);
-                    Mono<Optional<AgentSession>> sessionOptMono = rawSessionMono == null
-                            ? Mono.just(Optional.empty())
-                            : rawSessionMono.onErrorResume(err -> Mono.empty())
-                                    .map(Optional::of)
-                                    .defaultIfEmpty(Optional.empty());
-                    return Mono.zip(
-                            sessionService.getSessionHistory(userId, sessionId),
-                            sessionService.getSessionSkillIds(userId, sessionId),
-                            sessionOptMono)
-                            .map(tuple -> {
-                                Optional<AgentSession> sessionOpt = tuple.getT3();
-                                List<AgentTimelineItem> timeline = sessionOpt.map(AgentSession::timeline)
-                                        .filter(t -> t != null).orElse(List.of());
-                                Map<String, Object> suspendedQuestion = sessionOpt
-                                        .map(s -> AgenticLoopRunner.parseSuspendedQuestion(s.suspendedState()))
-                                        .orElse(null);
-                                ComicDramaDtos.ActiveAgentTurn activeTurn = agenticRunner == null
-                                        ? null : agenticRunner.getActiveTurn(userId, sessionId);
-                                List<ComicDramaDtos.ActiveOperationSnapshot> activeOperations = operationRegistry == null
-                                        ? List.of() : operationRegistry.listActive(userId, projectId);
-                                return new ComicDramaDtos.AgentHistoryResponse(
-                                        sessionId, tuple.getT1(), tuple.getT2(), timeline,
-                                        suspendedQuestion, activeTurn, activeOperations);
-                            })
-                            .onErrorResume(error -> Mono.just(new ComicDramaDtos.AgentHistoryResponse(
-                                    "", List.of(), List.of(), List.of(), null, null,
-                                    operationRegistry == null ? List.of() : operationRegistry.listActive(userId, projectId))));
-                })
-                .defaultIfEmpty(new ComicDramaDtos.AgentHistoryResponse(
-                        "", List.of(), List.of(), List.of(), null, null,
-                        operationRegistry == null ? List.of() : operationRegistry.listActive(userId, projectId))));
+                .then(Mono.defer(() -> repository.listEpisodePipelines(userId, projectId, 30)
+                        .collectList()
+                        .onErrorResume(err -> {
+                            log.error("查询项目一键出集流水线失败: projectId={}", projectId, err);
+                            return Mono.just(List.of());
+                        })
+                        .flatMap(pipelines -> repository.getAgentSessionId(userId, projectId)
+                                .flatMap(sessionId -> {
+                                    Mono<AgentSession> rawSessionMono = sessionService.findSession(userId, sessionId);
+                                    Mono<Optional<AgentSession>> sessionOptMono = rawSessionMono == null
+                                            ? Mono.just(Optional.empty())
+                                            : rawSessionMono.onErrorResume(err -> Mono.empty())
+                                                    .map(Optional::of)
+                                                    .defaultIfEmpty(Optional.empty());
+                                    return Mono.zip(
+                                            sessionService.getSessionHistory(userId, sessionId),
+                                            sessionService.getSessionSkillIds(userId, sessionId),
+                                            sessionOptMono)
+                                            .map(tuple -> {
+                                                Optional<AgentSession> sessionOpt = tuple.getT3();
+                                                List<AgentTimelineItem> timeline = sessionOpt.map(AgentSession::timeline)
+                                                        .filter(t -> t != null).orElse(List.of());
+                                                Map<String, Object> suspendedQuestion = sessionOpt
+                                                        .map(s -> AgenticLoopRunner.parseSuspendedQuestion(s.suspendedState()))
+                                                        .orElse(null);
+                                                ComicDramaDtos.ActiveAgentTurn activeTurn = agenticRunner == null
+                                                        ? null : agenticRunner.getActiveTurn(userId, sessionId);
+                                                List<ComicDramaDtos.ActiveOperationSnapshot> activeOperations = operationRegistry == null
+                                                        ? List.of() : operationRegistry.listActive(userId, projectId);
+                                                return new ComicDramaDtos.AgentHistoryResponse(
+                                                        sessionId, tuple.getT1(), tuple.getT2(), timeline,
+                                                        suspendedQuestion, activeTurn, activeOperations, pipelines);
+                                            })
+                                            .onErrorResume(error -> {
+                                                log.error("查询漫剧制片助手会话历史失败: projectId={}", projectId, error);
+                                                return Mono.just(new ComicDramaDtos.AgentHistoryResponse(
+                                                        "", List.of(), List.of(), List.of(), null, null,
+                                                        operationRegistry == null ? List.of() : operationRegistry.listActive(userId, projectId),
+                                                        pipelines));
+                                            });
+                                })
+                                .switchIfEmpty(Mono.fromSupplier(() -> new ComicDramaDtos.AgentHistoryResponse(
+                                        "", List.of(), List.of(), List.of(), null, null,
+                                        operationRegistry == null ? List.of() : operationRegistry.listActive(userId, projectId),
+                                        pipelines)))))));
     }
 
     /** 启动漫剧制片助手统一多步 ReAct 流式回合。 */

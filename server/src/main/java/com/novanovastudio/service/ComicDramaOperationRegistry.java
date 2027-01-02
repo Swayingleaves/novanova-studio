@@ -49,8 +49,18 @@ public class ComicDramaOperationRegistry {
     public OperationHandle register(Long userId, String projectId, String sessionId, String operationId,
                                     String kind, String title, String model,
                                     List<ComicDramaDtos.OperationItemSnapshot> initialItems) {
+        return register(userId, projectId, sessionId, operationId, kind, title, model, initialItems, null);
+    }
+
+    /**
+     * 注册一个新的漫剧异步操作（可携带分集标识），并立即发射 {@code comic-drama-op-init} 事件。
+     */
+    public OperationHandle register(Long userId, String projectId, String sessionId, String operationId,
+                                    String kind, String title, String model,
+                                    List<ComicDramaDtos.OperationItemSnapshot> initialItems,
+                                    String episodeId) {
         OperationHandle handle = new OperationHandle(
-                this, userId, projectId, sessionId, operationId, kind, title, model, initialItems);
+                this, userId, projectId, sessionId, operationId, kind, title, model, initialItems, episodeId);
         activeOperations.put(operationId, handle);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("projectId", projectId);
@@ -119,6 +129,7 @@ public class ComicDramaOperationRegistry {
         private final String kind;
         private final String title;
         private final String model;
+        private final String episodeId;
         private final long startedAt;
         private final Sinks.One<Void> cancelSink = Sinks.one();
         private final AtomicBoolean canceled = new AtomicBoolean(false);
@@ -132,7 +143,7 @@ public class ComicDramaOperationRegistry {
 
         private OperationHandle(ComicDramaOperationRegistry registry, Long userId, String projectId,
                                 String sessionId, String operationId, String kind, String title, String model,
-                                List<ComicDramaDtos.OperationItemSnapshot> initialItems) {
+                                List<ComicDramaDtos.OperationItemSnapshot> initialItems, String episodeId) {
             this.registry = registry;
             this.userId = userId;
             this.projectId = projectId;
@@ -141,6 +152,7 @@ public class ComicDramaOperationRegistry {
             this.kind = kind;
             this.title = title;
             this.model = model == null ? "" : model;
+            this.episodeId = StringUtils.hasText(episodeId) ? episodeId.trim() : null;
             this.startedAt = System.currentTimeMillis();
             if (initialItems != null) {
                 for (ComicDramaDtos.OperationItemSnapshot item : initialItems) {
@@ -506,7 +518,7 @@ public class ComicDramaOperationRegistry {
             }
             return new ComicDramaDtos.ActiveOperationSnapshot(
                     operationId, projectId, kind, title, model, status, summary.toString(),
-                    total, doneCount, failCount, roundedCredits, tokens, startedAt, List.copyOf(snapshots));
+                    total, doneCount, failCount, roundedCredits, tokens, startedAt, List.copyOf(snapshots), episodeId);
         }
 
         private static String appendBounded(String existing, String delta) {

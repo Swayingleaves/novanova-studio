@@ -5,6 +5,7 @@ import type {
     ComicDramaAgentActionSuggestion,
     ComicDramaAgentAppliedEdit,
     ComicDramaAgentHistoryMessage,
+    ComicDramaEpisodePipeline,
     ComicDramaMediaResult,
     ComicDramaOperationItemSnapshot,
 } from "../types";
@@ -50,6 +51,17 @@ export type ComicDramaMediaTracker = {
     items: Array<{ mediaId: string; targetId: string; name: string }>;
 };
 
+/** 历史卡片中记录的一键出集流水线追踪元数据，与实时 episodePipelines 联动刷新进度。 */
+export type ComicDramaPipelineTracker = {
+    pipelineId: string;
+    episodeId?: string | null;
+    executionMode: "review" | "auto";
+    includeSplit: boolean;
+    includeAssets: boolean;
+    includePrompts: boolean;
+    includeVideos: boolean;
+};
+
 /** 写入会话历史的交互卡片快照。 */
 export type ComicDramaAgentCardRecord = {
     title: string;
@@ -62,6 +74,7 @@ export type ComicDramaAgentCardRecord = {
     action?: ComicDramaAgentCardAction;
     timeline?: ComicDramaAgentCardTimeline;
     mediaTracker?: ComicDramaMediaTracker;
+    pipelineTracker?: ComicDramaPipelineTracker;
 };
 
 /** 漫剧助手历史消息 meta 解析结果。 */
@@ -166,6 +179,8 @@ export function mergePersistedAgentMessages(
         if (msg.id && seenIds.has(msg.id)) return false;
         const recordId = parseComicDramaMessageMeta(msg.meta).recordId;
         if (recordId && seenRecordIds.has(recordId)) return false;
+        if (msg.id) seenIds.add(msg.id);
+        if (recordId) seenRecordIds.add(recordId);
         return true;
     });
     return pending.length > 0 ? [...serverMessages, ...pending] : serverMessages;
@@ -427,6 +442,248 @@ export function resolveMediaTrackerState(
         status,
         hasActive: activeCount > 0,
         summary: summaryParts.join(" · "),
+        items,
+    };
+}
+
+/** 一键出集流水线历史卡片的稳定去重标识，前后端保持一致。 */
+export function pipelineCardRecordId(pipelineId: string): string {
+    return `pipeline_${pipelineId}`;
+}
+
+/** 根据已启动的流水线构造可写入对话历史的追踪卡片。 */
+export function buildPipelineTrackerCard(
+    pipeline: ComicDramaEpisodePipeline,
+    options?: { suggestionKey?: string; title?: string },
+): ComicDramaAgentCardRecord {
+    const config = (pipeline.config || {}) as Record<string, unknown>;
+    return {
+        title: options?.title?.trim() || "一键出集流水线",
+        outcome: "done",
+        ...(options?.suggestionKey ? { suggestionKey: options.suggestionKey } : {}),
+        pipelineTracker: {
+            pipelineId: pipeline.id,
+            episodeId: pipeline.episodeId ?? null,
+            executionMode: pipeline.executionMode === "auto" ? "auto" : "review",
+            includeSplit: Boolean(config.includeSplit),
+            includeAssets: Boolean(config.includeAssets),
+            includePrompts: Boolean(config.includePrompts),
+            includeVideos: Boolean(config.includeVideos),
+        },
+    };
+}
+
+/** 一键出集流水线追踪卡片的实时派生视图状态。 */
+export type ResolvedPipelineTrackerState = {
+    title: string;
+    status: "running" | "done" | "warning" | "failed";
+    pipelineStatus: "running" | "paused" | "completed" | "failed" | "canceled" | "unknown";
+    summary: string;
+    percent: number;
+    liveMessage: string;
+    errorMessage: string;
+    defaultExpanded: boolean;
+    items: Array<{
+        id: "split" | "assets" | "prompts" | "videos";
+        name: string;
+        status: "pending" | "running" | "done" | "failed" | "warning";
+        statusText: string;
+        detailText?: string;
+    }>;
+};
+
+const PIPELINE_STEP_DEFS: Array<{
+    id: "split" | "assets" | "prompts" | "videos";
+    name: string;
+    configKey: "includeSplit" | "includeAssets" | "includePrompts" | "includeVideos";
+}> = [
+    { id: "split", name: "AI 拆镜头", configKey: "includeSplit" },
+    { id: "assets", name: "补齐资产设定图", configKey: "includeAssets" },
+    { id: "prompts", name: "批量合成提示词", configKey: "includePrompts" },
+    { id: "videos", name: "批量生成镜头视频", configKey: "includeVideos" },
+];
+
+/** 将持久化的一键出集追踪记录与实时流水线快照合并，派生时间线视图状态。 */
+export function resolvePipelineTrackerState(
+    tracker: ComicDramaPipelineTracker,
+    pipeline?: ComicDramaEpisodePipeline | null,
+    episodeLabel?: string,
+    options?: { historyLoaded?: boolean },
+): ResolvedPipelineTrackerState {
+    const title = episodeLabel?.trim() ? `一键出集 · ${episodeLabel.trim()}` : "一键出集流水线";
+    const config = (pipeline?.config || {}) as Record<string, unknown>;
+    const progress = (pipeline?.progress || {}) as Record<string, unknown>;
+    const stepsMap = (progress.steps && typeof progress.steps === "object" ? progress.steps : {}) as Record<string, unknown>;
+    const stepMessages = (progress.stepMessages && typeof progress.stepMessages === "object" ? progress.stepMessages : {}) as Record<string, unknown>;
+    const rawPercent = Number(progress.percent);
+    const liveMessage = typeof progress.message === "string" ? progress.message.trim() : "";
+    const errorMessage = pipeline?.errorMessage?.trim() || "";
+
+    const includedDefs = PIPELINE_STEP_DEFS.filter((def) => {
+        if (typeof config[def.configKey] === "boolean") {
+            return Boolean(config[def.configKey]);
+        }
+        return Boolean(tracker[def.configKey]);
+    });
+    const activeDefs = includedDefs.length > 0 ? includedDefs : PIPELINE_STEP_DEFS;
+
+    const rawStatus = pipeline?.status;
+    const pipelineStatus: ResolvedPipelineTrackerState["pipelineStatus"] =
+        rawStatus === "running" || rawStatus === "paused" || rawStatus === "completed"
+        || rawStatus === "failed" || rawStatus === "canceled"
+            ? rawStatus
+            : "unknown";
+
+    const currentStep = pipeline?.currentStep || "";
+
+    const items = activeDefs.map((def) => {
+        const rawStepState = typeof stepsMap[def.id] === "string" ? String(stepsMap[def.id]) : "";
+        const rawStepMsg = typeof stepMessages[def.id] === "string" ? String(stepMessages[def.id]).trim() : "";
+
+        if (rawStepState === "completed") {
+            return {
+                id: def.id,
+                name: def.name,
+                status: "done" as const,
+                statusText: "已完成",
+                detailText: rawStepMsg || undefined,
+            };
+        }
+        if (rawStepState === "skipped") {
+            return {
+                id: def.id,
+                name: def.name,
+                status: "done" as const,
+                statusText: "已跳过",
+                detailText: rawStepMsg || undefined,
+            };
+        }
+        if (rawStepState === "failed" || (pipelineStatus === "failed" && currentStep === def.id)) {
+            return {
+                id: def.id,
+                name: def.name,
+                status: "failed" as const,
+                statusText: "已失败",
+                detailText: rawStepMsg || errorMessage || undefined,
+            };
+        }
+        if (rawStepState === "running" || (pipelineStatus === "running" && currentStep === def.id)) {
+            return {
+                id: def.id,
+                name: def.name,
+                status: "running" as const,
+                statusText: "执行中",
+                detailText: rawStepMsg || (currentStep === def.id ? liveMessage : "") || undefined,
+            };
+        }
+        if (pipelineStatus === "completed") {
+            return {
+                id: def.id,
+                name: def.name,
+                status: "done" as const,
+                statusText: "已完成",
+                detailText: rawStepMsg || undefined,
+            };
+        }
+        if (pipelineStatus === "canceled") {
+            return {
+                id: def.id,
+                name: def.name,
+                status: "warning" as const,
+                statusText: "已停止",
+                detailText: rawStepMsg || undefined,
+            };
+        }
+        return {
+            id: def.id,
+            name: def.name,
+            status: "pending" as const,
+            statusText: pipelineStatus === "paused" ? "待继续" : "待执行",
+            detailText: rawStepMsg || undefined,
+        };
+    });
+
+    const percent = Number.isFinite(rawPercent)
+        ? Math.max(0, Math.min(100, Math.round(rawPercent)))
+        : pipelineStatus === "completed"
+            ? 100
+            : 0;
+
+    if (pipelineStatus === "running") {
+        return {
+            title,
+            status: "running",
+            pipelineStatus,
+            summary: `${percent}% · 执行中`,
+            percent,
+            liveMessage: liveMessage || "正在后台按阶段执行…",
+            errorMessage: "",
+            defaultExpanded: true,
+            items,
+        };
+    }
+    if (pipelineStatus === "paused") {
+        return {
+            title,
+            status: "warning",
+            pipelineStatus,
+            summary: `待确认继续 · ${percent}%`,
+            percent,
+            liveMessage: liveMessage || "分镜与资产图已就绪，请检查后点击「继续生成视频」",
+            errorMessage: "",
+            defaultExpanded: true,
+            items,
+        };
+    }
+    if (pipelineStatus === "completed") {
+        return {
+            title,
+            status: "done",
+            pipelineStatus,
+            summary: "已完成 · 100%",
+            percent: 100,
+            liveMessage: liveMessage || "本集镜头视频已全部就绪，可前往「成片预览」在浏览器本地合成 MP4",
+            errorMessage: "",
+            defaultExpanded: false,
+            items,
+        };
+    }
+    if (pipelineStatus === "failed") {
+        return {
+            title,
+            status: "failed",
+            pipelineStatus,
+            summary: "已失败",
+            percent,
+            liveMessage,
+            errorMessage: errorMessage || liveMessage || "一键出集执行失败",
+            defaultExpanded: true,
+            items,
+        };
+    }
+    if (pipelineStatus === "canceled") {
+        return {
+            title,
+            status: "warning",
+            pipelineStatus,
+            summary: "已停止",
+            percent,
+            liveMessage: liveMessage || "已手动停止流水线",
+            errorMessage: "",
+            defaultExpanded: false,
+            items,
+        };
+    }
+    const archived = Boolean(options?.historyLoaded);
+    return {
+        title,
+        status: "warning",
+        pipelineStatus: "unknown",
+        summary: archived ? "历史记录" : "状态同步中",
+        percent,
+        liveMessage: archived ? "该次流水线状态已归档" : "正在加载流水线状态…",
+        errorMessage: "",
+        defaultExpanded: false,
         items,
     };
 }

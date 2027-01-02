@@ -608,18 +608,19 @@ public final class ComicDramaDtos {
                                        List<com.novanovastudio.agent.dto.AgentTimelineItem> timeline,
                                        Map<String, Object> suspendedQuestion,
                                        ActiveAgentTurn activeTurn,
-                                       List<ActiveOperationSnapshot> activeOperations) {
+                                       List<ActiveOperationSnapshot> activeOperations,
+                                       List<EpisodePipeline> pipelines) {
         /** 保留两参数构造方式。 */
         public AgentHistoryResponse(String sessionId,
                                     List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages) {
-            this(sessionId, messages, List.of(), List.of(), null, null, List.of());
+            this(sessionId, messages, List.of(), List.of(), null, null, List.of(), List.of());
         }
 
         /** 保留三参数构造方式。 */
         public AgentHistoryResponse(String sessionId,
                                     List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages,
                                     List<Long> skillIds) {
-            this(sessionId, messages, skillIds, List.of(), null, null, List.of());
+            this(sessionId, messages, skillIds, List.of(), null, null, List.of(), List.of());
         }
 
         /** 保留五参数构造方式。 */
@@ -628,7 +629,7 @@ public final class ComicDramaDtos {
                                     List<Long> skillIds,
                                     List<com.novanovastudio.agent.dto.AgentTimelineItem> timeline,
                                     Map<String, Object> suspendedQuestion) {
-            this(sessionId, messages, skillIds, timeline, suspendedQuestion, null, List.of());
+            this(sessionId, messages, skillIds, timeline, suspendedQuestion, null, List.of(), List.of());
         }
 
         /** 保留六参数构造方式。 */
@@ -638,7 +639,18 @@ public final class ComicDramaDtos {
                                     List<com.novanovastudio.agent.dto.AgentTimelineItem> timeline,
                                     Map<String, Object> suspendedQuestion,
                                     ActiveAgentTurn activeTurn) {
-            this(sessionId, messages, skillIds, timeline, suspendedQuestion, activeTurn, List.of());
+            this(sessionId, messages, skillIds, timeline, suspendedQuestion, activeTurn, List.of(), List.of());
+        }
+
+        /** 保留七参数构造方式。 */
+        public AgentHistoryResponse(String sessionId,
+                                    List<com.novanovastudio.agent.dto.AgentSessionHistoryMessage> messages,
+                                    List<Long> skillIds,
+                                    List<com.novanovastudio.agent.dto.AgentTimelineItem> timeline,
+                                    Map<String, Object> suspendedQuestion,
+                                    ActiveAgentTurn activeTurn,
+                                    List<ActiveOperationSnapshot> activeOperations) {
+            this(sessionId, messages, skillIds, timeline, suspendedQuestion, activeTurn, activeOperations, List.of());
         }
     }
 
@@ -697,7 +709,17 @@ public final class ComicDramaDtos {
             /** 操作启动时间戳毫秒数。 */
             long startedAt,
             /** 按顺序排列的子项快照。 */
-            List<OperationItemSnapshot> items) {
+            List<OperationItemSnapshot> items,
+            /** 关联分集标识（拆镜头等按分集执行的操作携带，用于前端按分集隔离骨架屏）。 */
+            String episodeId) {
+        /** 保留不携带分集标识的 14 参数构造方式。 */
+        public ActiveOperationSnapshot(String operationId, String projectId, String kind, String title,
+                                       String model, String status, String summary, int totalCount,
+                                       int completedCount, int failedCount, BigDecimal chargedCredits,
+                                       long totalTokens, long startedAt, List<OperationItemSnapshot> items) {
+            this(operationId, projectId, kind, title, model, status, summary, totalCount,
+                    completedCount, failedCount, chargedCredits, totalTokens, startedAt, items, null);
+        }
     }
 
     /** 启动漫剧异步操作响应。 */
@@ -773,7 +795,19 @@ public final class ComicDramaDtos {
                                               @Size(max = 32) String videoSize,
                                               @Size(max = 32) String videoResolution,
                                               Long expectedPricingRevision,
-                                              @AssertTrue(message = "启动一键出集流水线前必须明确确认预算") boolean confirmed) {
+                                              @AssertTrue(message = "启动一键出集流水线前必须明确确认预算") boolean confirmed,
+                                              @Size(max = 128) String suggestionKey) {
+        /** 兼容不携带建议卡片标识的构造方式。 */
+        public StartEpisodePipelineRequest(String projectId, String episodeId, String executionMode,
+                                           boolean includeSplit, boolean includeAssets, boolean includePrompts,
+                                           boolean includeVideos, boolean includeExport, String textModel,
+                                           String imageModel, String videoModel, String shotDuration,
+                                           String rhythm, String videoSize, String videoResolution,
+                                           Long expectedPricingRevision, boolean confirmed) {
+            this(projectId, episodeId, executionMode, includeSplit, includeAssets, includePrompts,
+                    includeVideos, includeExport, textModel, imageModel, videoModel, shotDuration,
+                    rhythm, videoSize, videoResolution, expectedPricingRevision, confirmed, null);
+        }
     }
 
     /** 查询指定分集最新一键出集流水线请求。 */

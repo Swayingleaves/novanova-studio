@@ -1,6 +1,7 @@
 package com.novanovastudio.service;
 
 import com.alibaba.fastjson2.JSONObject;
+import com.novanovastudio.agent.AgentSessionService;
 import com.novanovastudio.common.BusinessException;
 import com.novanovastudio.common.ErrorCode;
 import com.novanovastudio.dto.ComicDramaDtos;
@@ -16,11 +17,15 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.Disposable;
@@ -47,6 +52,19 @@ public class ComicDramaPipelineService {
     /** 单个异步等待阶段的最大轮询次数（约 30 分钟）。 */
     private static final int MAX_POLL_ROUNDS = 600;
 
+    /** 可关联失败阶段的流水线步骤标识。 */
+    private static final Set<String> TRACKABLE_STEPS = Set.of("split", "assets", "prompts", "videos");
+
+    /** 媒体任务仍处于排队或处理中的状态集合。 */
+    private static final Set<String> IN_PROGRESS_MEDIA_STATUSES = Set.of("quoted", "queued", "processing");
+
+    /** 流水线已被用户取消或已被删除时的内部中断信号。 */
+    private static final class PipelineCanceledException extends RuntimeException {
+        private PipelineCanceledException() {
+            super("流水线已取消");
+        }
+    }
+
     /** 当前用户提供器。 */
     private final CurrentUserProvider currentUserProvider;
 
@@ -58,6 +76,14 @@ public class ComicDramaPipelineService {
 
     /** 时间轴字幕与花字自动同步服务。 */
     private final ComicDramaTimelineSyncService timelineSyncService;
+
+    /** 制片助手服务（可选注入，避免循环依赖及单测构造破坏）。 */
+    @Autowired(required = false)
+    private ComicDramaAgentService agentService;
+
+    /** 会话消息服务（可选注入，用于向制片助手历史写入流水线追踪卡片）。 */
+    @Autowired(required = false)
+    private AgentSessionService sessionService;
 
     /** 正在本机运行的流水线订阅句柄，供取消或停机清理。 */
     private final Map<String, Disposable> runningPipelines = new ConcurrentHashMap<>();
@@ -80,6 +106,18 @@ public class ComicDramaPipelineService {
         return currentUserProvider.currentUserId().flatMap(userId -> repository.getProject(userId, projectId)
                 .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "漫剧项目不存在")))
                 .then(repository.getLatestEpisodePipeline(userId, projectId, episodeId)));
+    }
+
+    /**
+     * 查询项目最近的一键出集流水线列表（按最近更新时间倒序）。
+     *
+     * @param projectId 项目ID
+     * @return 流水线列表
+     */
+    public Mono<List<ComicDramaDtos.EpisodePipeline>> listPipelines(String projectId) {
+        return currentUserProvider.currentUserId().flatMap(userId -> repository.getProject(userId, projectId)
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "漫剧项目不存在")))
+                .then(repository.listEpisodePipelines(userId, projectId, 30).collectList()));
     }
 
     /**
@@ -116,6 +154,7 @@ public class ComicDramaPipelineService {
                                 OffsetDateTime.now(),
                                 OffsetDateTime.now());
                         return repository.saveEpisodePipeline(user.id(), created)
+                                .then(persistPipelineCardMessage(user.id(), created, request.suggestionKey()))
                                 .thenReturn(created)
                                 .doOnSuccess(pipeline -> launchAsync(user, scope, pipeline, false));
                     }));
@@ -137,12 +176,21 @@ public class ComicDramaPipelineService {
                         if (!"paused".equals(pipeline.status())) {
                             return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "当前流水线不处于等待确认状态"));
                         }
-                        JSONObject progress = new JSONObject(pipeline.progress());
-                        progress.put("message", "已确认，继续生成提示词与镜头视频...");
-                        ComicDramaDtos.EpisodePipeline resumed = withState(pipeline, "prompts", "running", progress, "");
-                        return repository.saveEpisodePipeline(user.id(), resumed)
-                                .thenReturn(resumed)
-                                .doOnSuccess(saved -> launchAsync(user, scope, saved, true));
+                        return repository.listEpisodePipelines(user.id(), request.projectId(), 30)
+                                .any(existing -> !Objects.equals(existing.id(), pipeline.id())
+                                        && "running".equals(existing.status())
+                                        && Objects.equals(existing.episodeId(), pipeline.episodeId()))
+                                .flatMap(hasRunning -> {
+                                    if (hasRunning) {
+                                        return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "当前分集已有一键出集任务正在运行"));
+                                    }
+                                    JSONObject progress = copyProgress(pipeline.progress());
+                                    progress.put("message", "已确认，继续生成提示词与镜头视频...");
+                                    ComicDramaDtos.EpisodePipeline resumed = withState(pipeline, "prompts", "running", progress, "");
+                                    return repository.saveEpisodePipeline(user.id(), resumed)
+                                            .thenReturn(resumed)
+                                            .doOnSuccess(saved -> launchAsync(user, scope, saved, true));
+                                });
                     });
         }));
     }
@@ -161,7 +209,7 @@ public class ComicDramaPipelineService {
                     if (active != null && !active.isDisposed()) {
                         active.dispose();
                     }
-                    JSONObject progress = new JSONObject(pipeline.progress());
+                    JSONObject progress = copyProgress(pipeline.progress());
                     progress.put("message", "已手动停止流水线");
                     ComicDramaDtos.EpisodePipeline canceled = withState(pipeline, "canceled", "canceled", progress, "");
                     return repository.saveEpisodePipeline(userId, canceled).thenReturn(canceled);
@@ -171,14 +219,24 @@ public class ComicDramaPipelineService {
     /** 在独立弹性线程池启动流水线，并携带当前用户与团队作用域上下文。 */
     private void launchAsync(CurrentUser user, TeamScope scope, ComicDramaDtos.EpisodePipeline initial, boolean skipBeforePause) {
         Context executionContext = scope.apply(Context.empty()).put(CurrentUserProvider.CURRENT_USER_CONTEXT_KEY, user);
+        AtomicReference<Disposable> ref = new AtomicReference<>();
         Disposable disposable = executePipeline(user.id(), initial, skipBeforePause)
                 .contextWrite(executionContext)
                 .subscribeOn(Schedulers.boundedElastic())
-                .doFinally(signal -> runningPipelines.remove(initial.id()))
+                .doFinally(signal -> {
+                    Disposable current = ref.get();
+                    if (current != null) {
+                        runningPipelines.remove(initial.id(), current);
+                    }
+                })
                 .subscribe(
                         ignored -> log.info("单集一键出集流水线结束: pipelineId={}, projectId={}", initial.id(), initial.projectId()),
                         error -> log.error("单集一键出集流水线异常: pipelineId={}, message={}", initial.id(), error.getMessage(), error));
+        ref.set(disposable);
         runningPipelines.put(initial.id(), disposable);
+        if (disposable.isDisposed()) {
+            runningPipelines.remove(initial.id(), disposable);
+        }
     }
 
     /** 顺序推进各个流水线阶段。 */
@@ -197,26 +255,39 @@ public class ComicDramaPipelineService {
                     if (!"running".equals(p.status())) {
                         return Mono.just(p);
                     }
-                    JSONObject progress = new JSONObject(p.progress());
+                    JSONObject progress = copyProgress(p.progress());
                     progress.put("percent", 100);
                     progress.put("message", "本集镜头视频已全部就绪，可前往「成片预览」在浏览器本地合成 MP4");
                     ComicDramaDtos.EpisodePipeline done = withState(p, "completed", "completed", progress, "");
-                    return repository.saveEpisodePipeline(userId, done).thenReturn(done);
+                    return repository.updateRunningEpisodePipeline(userId, done)
+                            .flatMap(rows -> rows > 0 ? Mono.just(done) : Mono.error(new PipelineCanceledException()));
                 })
                 .then()
+                .onErrorResume(PipelineCanceledException.class, ignored -> {
+                    log.info("漫剧一键出集流水线已取消: pipelineId={}, projectId={}", initial.id(), initial.projectId());
+                    return Mono.empty();
+                })
                 .onErrorResume(error -> {
                     String msg = StringUtils.hasText(error.getMessage()) ? error.getMessage() : "一键出集执行失败";
                     log.error("漫剧一键出集失败: pipelineId={}, projectId={}, reason={}", initial.id(), initial.projectId(), msg, error);
                     return repository.getEpisodePipeline(userId, initial.projectId(), initial.id())
-                            .defaultIfEmpty(initial)
                             .flatMap(latest -> {
-                                if ("canceled".equals(latest.status())) {
+                                if (!"running".equals(latest.status())) {
                                     return Mono.empty();
                                 }
-                                JSONObject progress = new JSONObject(latest.progress());
+                                JSONObject progress = copyProgress(latest.progress());
+                                if (TRACKABLE_STEPS.contains(latest.currentStep())) {
+                                    JSONObject steps = progress.getJSONObject("steps");
+                                    String currentStepState = steps.getString(latest.currentStep());
+                                    if (!"completed".equals(currentStepState) && !"skipped".equals(currentStepState)) {
+                                        steps.put(latest.currentStep(), "failed");
+                                        JSONObject stepMessages = progress.getJSONObject("stepMessages");
+                                        stepMessages.put(latest.currentStep(), msg);
+                                    }
+                                }
                                 progress.put("message", "执行失败：" + msg);
                                 ComicDramaDtos.EpisodePipeline failed = withState(latest, "failed", "failed", progress, msg);
-                                return repository.saveEpisodePipeline(userId, failed).then();
+                                return repository.updateRunningEpisodePipeline(userId, failed).then();
                             });
                 });
     }
@@ -297,7 +368,8 @@ public class ComicDramaPipelineService {
                     .flatMap(running -> comicDramaService.createGenerationTask(new ComicDramaDtos.CreateGenerationTaskRequest(
                                     pipeline.projectId(), workspace.revision(), "assetVersion",
                                     new ArrayList<>(missingVersionIds), imageModel, settings, true))
-                            .flatMap(result -> awaitMediaResults(userId, pipeline, result.mediaResults())
+                            .flatMap(result -> awaitMediaResults(
+                                    userId, running, result.mediaResults(), "assets", "正在补齐资产设定图", 32, 44)
                                     .then(Mono.defer(() -> {
                                         JSONObject done = updateProgress(running, "assets", "completed", 45, "资产设定图补齐完成");
                                         return persistStep(userId, running, "assets", "running", done);
@@ -315,7 +387,7 @@ public class ComicDramaPipelineService {
         if (!ranFrontSteps || !hasLaterSteps) {
             return Mono.just(pipeline);
         }
-        JSONObject progress = new JSONObject(pipeline.progress());
+        JSONObject progress = copyProgress(pipeline.progress());
         progress.put("percent", 48);
         progress.put("message", "分镜与资产图已就绪，请检查后点击「继续生成视频」");
         return persistStep(userId, pipeline, "paused", "paused", progress);
@@ -433,7 +505,8 @@ public class ComicDramaPipelineService {
                         return persistStep(userId, pipeline, "videos", "running", progress)
                                 .flatMap(running -> comicDramaService.createGenerationTask(new ComicDramaDtos.CreateGenerationTaskRequest(
                                                 pipeline.projectId(), workspace.revision(), "shot", targetShotIds, videoModel, settings, true))
-                                        .flatMap(result -> awaitMediaResults(userId, running, result.mediaResults())
+                                        .flatMap(result -> awaitMediaResults(
+                                                userId, running, result.mediaResults(), "videos", "正在批量生成镜头视频", 70, 96)
                                                 .then(timelineSyncService.syncForPipeline(userId, pipeline.projectId(), pipeline.episodeId())
                                                         .onErrorResume(syncErr -> {
                                                             log.warn("流水线视频完成后自动同步字幕失败: pipelineId={}, message={}",
@@ -448,28 +521,138 @@ public class ComicDramaPipelineService {
         });
     }
 
-    /** 轮询等待一组媒体结果全部到达终态，同时检测流水线是否被用户取消。 */
-    private Mono<Void> awaitMediaResults(Long userId, ComicDramaDtos.EpisodePipeline pipeline, List<ComicDramaDtos.MediaResult> created) {
+    /** 轮询等待一组媒体结果全部到达终态，区分成功/失败/缺失并杜绝超时静默成功。 */
+    private Mono<Void> awaitMediaResults(
+            Long userId,
+            ComicDramaDtos.EpisodePipeline pipeline,
+            List<ComicDramaDtos.MediaResult> created,
+            String step,
+            String stepLabel,
+            int startPercent,
+            int endPercent) {
         if (created == null || created.isEmpty()) {
             return Mono.empty();
         }
         Set<String> mediaIds = new LinkedHashSet<>();
         created.forEach(item -> mediaIds.add(item.id()));
+        int total = mediaIds.size();
+        AtomicInteger lastSettled = new AtomicInteger(0);
         return Flux.interval(POLL_INTERVAL).take(MAX_POLL_ROUNDS)
                 .concatMap(tick -> checkNotCanceled(userId, pipeline)
                         .then(comicDramaService.listMedia(new ComicDramaDtos.ListMediaRequest(pipeline.projectId(), null, null)))
-                        .map(allMedia -> allMedia.stream()
-                                .filter(item -> mediaIds.contains(item.id()))
-                                .allMatch(item -> !List.of("quoted", "queued", "processing").contains(item.status()))))
+                        .flatMap(allMedia -> {
+                            int completedCount = 0;
+                            int failedCount = 0;
+                            int foundCount = 0;
+                            String firstFailureReason = null;
+                            for (ComicDramaDtos.MediaResult item : allMedia) {
+                                if (!mediaIds.contains(item.id())) {
+                                    continue;
+                                }
+                                foundCount += 1;
+                                String status = item.status();
+                                if (status != null && IN_PROGRESS_MEDIA_STATUSES.contains(status)) {
+                                    continue;
+                                }
+                                if ("completed".equals(status) || "needsUpdate".equals(status)) {
+                                    completedCount += 1;
+                                } else {
+                                    failedCount += 1;
+                                    if (firstFailureReason == null && StringUtils.hasText(item.failureReason())) {
+                                        firstFailureReason = item.failureReason().trim();
+                                    }
+                                }
+                            }
+                            int missingCount = Math.max(0, total - foundCount);
+                            int settled = completedCount + failedCount + missingCount;
+                            boolean allDone = settled >= total;
+                            if (allDone) {
+                                int unsuccessful = failedCount + missingCount;
+                                if (unsuccessful > 0) {
+                                    String detail = stepLabel + "有 " + unsuccessful + "/" + total + " 项未完成";
+                                    if (firstFailureReason != null) {
+                                        detail += "（" + firstFailureReason + "）";
+                                    }
+                                    return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, detail));
+                                }
+                                return Mono.just(true);
+                            }
+                            int prev = lastSettled.get();
+                            if (settled > prev && lastSettled.compareAndSet(prev, settled)) {
+                                int span = Math.max(1, endPercent - startPercent);
+                                int nextPercent = Math.min(endPercent, startPercent + (settled * span) / total);
+                                String liveMsg = failedCount + missingCount > 0
+                                        ? stepLabel + "（已完成 " + completedCount + "/" + total + "，失败 " + (failedCount + missingCount) + "）..."
+                                        : stepLabel + "（已完成 " + completedCount + "/" + total + "）...";
+                                return repository.getEpisodePipeline(userId, pipeline.projectId(), pipeline.id())
+                                        .switchIfEmpty(Mono.error(new PipelineCanceledException()))
+                                        .flatMap(latest -> {
+                                            if (!"running".equals(latest.status())) {
+                                                return Mono.error(new PipelineCanceledException());
+                                            }
+                                            JSONObject nextProgress = updateProgress(latest, step, "running", nextPercent, liveMsg);
+                                            return persistStep(userId, latest, step, "running", nextProgress);
+                                        })
+                                        .thenReturn(false);
+                            }
+                            return Mono.just(false);
+                        }))
                 .filter(Boolean::booleanValue)
                 .next()
+                .switchIfEmpty(Mono.error(new BusinessException(ErrorCode.THIRD_PARTY_CALL_ERROR, stepLabel + "超时，请稍后重试")))
                 .then();
+    }
+
+    /** 向项目制片助手会话写入一条可实时追踪进度的一键出集卡片记录，写入失败不阻断流水线启动。 */
+    private Mono<Void> persistPipelineCardMessage(
+            Long userId,
+            ComicDramaDtos.EpisodePipeline pipeline,
+            String suggestionKey) {
+        if (agentService == null || sessionService == null) {
+            return Mono.empty();
+        }
+        return agentService.ensureSessionIdForOperation(userId, pipeline.projectId())
+                .flatMap(sessionId -> {
+                    String title = "一键出集流水线";
+                    String messageId = UUID.randomUUID().toString();
+                    String recordId = "pipeline_" + pipeline.id();
+                    JSONObject config = pipeline.config() == null ? new JSONObject() : pipeline.config();
+
+                    Map<String, Object> tracker = new LinkedHashMap<>();
+                    tracker.put("pipelineId", pipeline.id());
+                    tracker.put("episodeId", pipeline.episodeId());
+                    tracker.put("executionMode", pipeline.executionMode());
+                    tracker.put("includeSplit", config.getBooleanValue("includeSplit"));
+                    tracker.put("includeAssets", config.getBooleanValue("includeAssets"));
+                    tracker.put("includePrompts", config.getBooleanValue("includePrompts"));
+                    tracker.put("includeVideos", config.getBooleanValue("includeVideos"));
+
+                    Map<String, Object> eventCard = new LinkedHashMap<>();
+                    eventCard.put("title", title);
+                    eventCard.put("outcome", "done");
+                    if (StringUtils.hasText(suggestionKey)) {
+                        eventCard.put("suggestionKey", suggestionKey.trim());
+                    }
+                    eventCard.put("pipelineTracker", tracker);
+
+                    JSONObject meta = new JSONObject();
+                    meta.put("kind", "comicDramaCard");
+                    meta.put("recordId", recordId);
+                    meta.put("eventCard", eventCard);
+
+                    return sessionService.appendAssistantMessage(sessionId, messageId, title, meta.toJSONString());
+                })
+                .onErrorResume(err -> {
+                    log.warn("写入一键出集助手历史卡片失败: pipelineId={}, message={}", pipeline.id(), err.getMessage());
+                    return Mono.empty();
+                });
     }
 
     private Mono<Void> checkNotCanceled(Long userId, ComicDramaDtos.EpisodePipeline pipeline) {
         return repository.getEpisodePipeline(userId, pipeline.projectId(), pipeline.id())
-                .flatMap(latest -> "canceled".equals(latest.status())
-                        ? Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "流水线已取消"))
+                .switchIfEmpty(Mono.error(new PipelineCanceledException()))
+                .flatMap(latest -> !"running".equals(latest.status())
+                        ? Mono.error(new PipelineCanceledException())
                         : Mono.empty());
     }
 
@@ -505,17 +688,28 @@ public class ComicDramaPipelineService {
         progress.put("message", message);
         progress.put("percent", percent);
         progress.put("steps", new JSONObject());
+        progress.put("stepMessages", new JSONObject());
         return progress;
     }
 
+    /** 深拷贝 progress 及其嵌套 steps / stepMessages，避免 HTTP 序列化与后台线程共享可变 JSONObject。 */
+    private JSONObject copyProgress(JSONObject source) {
+        JSONObject copy = source == null ? new JSONObject() : new JSONObject(source);
+        JSONObject steps = copy.getJSONObject("steps");
+        copy.put("steps", steps == null ? new JSONObject() : new JSONObject(steps));
+        JSONObject stepMessages = copy.getJSONObject("stepMessages");
+        copy.put("stepMessages", stepMessages == null ? new JSONObject() : new JSONObject(stepMessages));
+        return copy;
+    }
+
     private JSONObject updateProgress(ComicDramaDtos.EpisodePipeline pipeline, String step, String state, int percent, String message) {
-        JSONObject progress = pipeline.progress() == null ? initialProgress(message, percent) : new JSONObject(pipeline.progress());
+        JSONObject progress = copyProgress(pipeline.progress());
         JSONObject steps = progress.getJSONObject("steps");
-        if (steps == null) {
-            steps = new JSONObject();
-            progress.put("steps", steps);
-        }
+        JSONObject stepMessages = progress.getJSONObject("stepMessages");
         steps.put(step, state);
+        if (StringUtils.hasText(message)) {
+            stepMessages.put(step, message);
+        }
         progress.put("percent", percent);
         progress.put("message", message);
         return progress;
@@ -529,7 +723,8 @@ public class ComicDramaPipelineService {
     private Mono<ComicDramaDtos.EpisodePipeline> persistStep(Long userId, ComicDramaDtos.EpisodePipeline pipeline,
                                                              String step, String status, JSONObject progress) {
         ComicDramaDtos.EpisodePipeline next = withState(pipeline, step, status, progress, "");
-        return repository.saveEpisodePipeline(userId, next).thenReturn(next);
+        return repository.updateRunningEpisodePipeline(userId, next)
+                .flatMap(rows -> rows > 0 ? Mono.just(next) : Mono.error(new PipelineCanceledException()));
     }
 
     private ComicDramaDtos.EpisodePipeline withState(ComicDramaDtos.EpisodePipeline base, String step, String status,

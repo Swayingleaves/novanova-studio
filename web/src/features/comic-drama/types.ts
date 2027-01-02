@@ -109,6 +109,7 @@ export type ComicDramaActiveOperation = {
     totalTokens?: number;
     startedAt: number;
     items: ComicDramaOperationItemSnapshot[];
+    episodeId?: string | null;
 };
 /** 启动漫剧异步操作响应。 */
 export type ComicDramaAsyncOperationStartResponse = {
@@ -125,6 +126,7 @@ export type ComicDramaAgentHistoryResponse = {
     suspendedQuestion?: SuspendedQuestionPayload | null;
     activeTurn?: ComicDramaAgentActiveTurn | null;
     activeOperations?: ComicDramaActiveOperation[];
+    pipelines?: ComicDramaEpisodePipeline[];
 };
 /** 单集一键出集流水线记录。 */
 export type ComicDramaEpisodePipeline = { id: string; projectId: string; episodeId?: string | null; executionMode: "review" | "auto"; currentStep: string; status: "idle" | "running" | "paused" | "completed" | "failed" | "canceled"; config: Record<string, unknown>; progress: Record<string, unknown>; errorMessage: string; createdAt?: string; updatedAt?: string };

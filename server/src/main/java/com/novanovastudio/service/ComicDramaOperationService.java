@@ -105,7 +105,7 @@ public class ComicDramaOperationService {
                                                     : "正在拆分镜头（共 " + plan.segments().size() + " 场）";
                                             ComicDramaOperationRegistry.OperationHandle handle = operationRegistry.register(
                                                     userId, request.projectId(), sessionId, operationId,
-                                                    "splitShots", title, request.model(), initialItems);
+                                                    "splitShots", title, request.model(), initialItems, episodeId);
                                             launchSplitShotsBackground(
                                                     userId, sessionId, operationId, project, plan, request, handle, requestCtx);
                                             return Mono.just(new ComicDramaDtos.AsyncOperationStartResponse(

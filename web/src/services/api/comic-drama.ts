@@ -427,6 +427,11 @@ export function getLatestComicDramaPipeline(projectId: string, episodeId?: strin
     });
 }
 
+/** 查询项目最近的一键出集流水线列表（用于单次轮询同步所有运行中流水线）。 */
+export function listComicDramaPipelines(projectId: string) {
+    return serverPost<ComicDramaEpisodePipeline[]>(`${COMIC_DRAMA_PATH}/pipeline/list`, { projectId });
+}
+
 /** 启动单集一键出集流水线。 */
 export function startComicDramaPipeline(input: {
     projectId: string;
@@ -445,6 +450,7 @@ export function startComicDramaPipeline(input: {
     videoSize?: string;
     videoResolution?: string;
     confirmed: true;
+    suggestionKey?: string;
 }) {
     return serverPost<ComicDramaEpisodePipeline>(`${COMIC_DRAMA_PATH}/pipeline/start`, input);
 }

@@ -13,9 +13,11 @@ import { AgentSkillChips, AgentSkillSelector, resolveSelectedSkillsByIds } from 
 import {
     cancelComicDramaAgentChat,
     cancelComicDramaOperation,
+    cancelComicDramaPipeline,
     chatComicDramaAgentStream,
     getComicDramaAgentHistory,
     resetComicDramaAgentSession,
+    resumeComicDramaPipeline,
     submitComicDramaQuestionAnswers,
     type ComicDramaShotDurationLevel,
 } from "@/services/api/comic-drama";
@@ -51,9 +53,13 @@ import {
 import {
     collectConfirmedSuggestionKeys,
     parseComicDramaMessageMeta,
+    pipelineCardRecordId,
     resolveMediaTrackerState,
+    resolvePipelineTrackerState,
     type ComicDramaAgentCardAction,
+    type ComicDramaPipelineTracker,
 } from "../lib/agent-card-history";
+import { resolveComicDramaMissingGuide, useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
 import {
     useComicDramaStore,
     type ComicDramaAgentEvent,
@@ -63,6 +69,7 @@ import {
 import type {
     ComicDramaAgentActionSuggestion,
     ComicDramaAgentHistoryMessage,
+    ComicDramaEpisodePipeline,
     ComicDramaMediaResult,
     ComicDramaShot,
 } from "../types";
@@ -94,6 +101,8 @@ type ComicDramaAgentPanelProps = {
     onStopMedia?: (media: ComicDramaMediaResult) => void | Promise<void>;
     /** 当前正在停止中的媒体任务 ID（用于行级停止按钮 loading 与防连点）。 */
     stoppingMediaId?: string | null;
+    /** 打开指定分集的一键出集弹窗（失败或已停止后点击「继续出集」）。 */
+    onOpenOneClickForEpisode?: (episodeId?: string | null) => void;
 };
 
 /** 漫剧工作台右侧 Nana助手对话面板（与画布 Nana助手保持一致的视觉、任务卡片与弹簧对话动效）。 */
@@ -111,6 +120,7 @@ export function ComicDramaAgentPanel({
     onRetryComposePrompts,
     onStopMedia,
     stoppingMediaId = null,
+    onOpenOneClickForEpisode,
 }: ComicDramaAgentPanelProps) {
     const router = useRouter();
     const translate = useTranslation();
@@ -130,10 +140,19 @@ export function ComicDramaAgentPanel({
     const activeOperationSessionId = useComicDramaStore((state) => state.activeOperationSessionId);
     const setActiveOperations = useComicDramaStore((state) => state.setActiveOperations);
     const applyOperationEvent = useComicDramaStore((state) => state.applyOperationEvent);
+    const episodePipelines = useComicDramaStore((state) => state.episodePipelines);
+    const setEpisodePipelines = useComicDramaStore((state) => state.setEpisodePipelines);
+    const upsertEpisodePipeline = useComicDramaStore((state) => state.upsertEpisodePipeline);
+    const pipelineActionId = useComicDramaStore((state) => state.pipelineActionId);
+    const setPipelineActionId = useComicDramaStore((state) => state.setPipelineActionId);
+    const setAgentSplittingEpisodeId = useComicDramaStore((state) => state.setAgentSplittingEpisodeId);
+    const requestEpisodeExportView = useComicDramaStore((state) => state.requestEpisodeExportView);
     const updateAgentEvent = useComicDramaStore((state) => state.updateAgentEvent);
     const removeAgentEvent = useComicDramaStore((state) => state.removeAgentEvent);
     const navigateToFieldHighlight = useComicDramaStore((state) => state.navigateToFieldHighlight);
+    const { navigateToGuide } = useComicDramaErrorGuide();
 
+    const seenUntrackedPipelineIdsRef = useRef<Set<string>>(new Set());
     const [cancelingOpIds, setCancelingOpIds] = useState<string[]>([]);
     const [loadingHistory, setLoadingHistory] = useState(false);
     const [sending, setSending] = useState(false);
@@ -348,6 +367,7 @@ export function ComicDramaAgentPanel({
                 && prevActiveOpIds.some((id) => !nextActiveOpIds.has(id));
             setAgentHistoryMessages(targetProjectId, nextMessages);
             setActiveOperations(targetProjectId, serverActiveOps, syncStartedAt);
+            setEpisodePipelines(targetProjectId, res.pipelines || []);
             setHistoryTimeline(nextTimeline);
             if (initialLoad) {
                 setPersistedSkillIds(res.skillIds || []);
@@ -385,7 +405,7 @@ export function ComicDramaAgentPanel({
         } finally {
             syncingHistoryRef.current = false;
         }
-    }, [attachActiveTurn, bindSession, getOpenSeq, reloadWorkspace, setActiveOperations, setAgentHistoryMessages, setPendingQuestion]);
+    }, [attachActiveTurn, bindSession, getOpenSeq, reloadWorkspace, setActiveOperations, setAgentHistoryMessages, setEpisodePipelines, setPendingQuestion]);
     syncSessionHistoryRef.current = syncSessionHistory;
 
     useEffect(() => {
@@ -430,9 +450,203 @@ export function ComicDramaAgentPanel({
         () => agentEvents.filter((item) => item.status !== "dismissed"),
         [agentEvents],
     );
+    const hasRunningPipeline = useMemo(
+        () => Object.values(episodePipelines).some((item) => item.status === "running" && (!projectId || item.projectId === projectId)),
+        [episodePipelines, projectId],
+    );
     const hasRunningEvent =
         activeOperations.length > 0
+        || hasRunningPipeline
         || visibleEvents.some((item) => item.status === "running" || item.kind === "running");
+
+    // 同步 Nana助手 ReAct 引擎直接执行 comic_split_episode_shots 工具的拆镜态到左侧骨架屏。
+    useEffect(() => {
+        const isSplittingToolRunning = streamingRunning && liveTimeline.some(
+            (item) => item.kind === "tool-batch"
+                && Boolean(item.tools?.some((tool) => tool.name === "comic_split_episode_shots" && tool.status === "running")),
+        );
+        setAgentSplittingEpisodeId(isSplittingToolRunning ? (episodeId || "all") : null);
+    }, [streamingRunning, liveTimeline, episodeId, setAgentSplittingEpisodeId]);
+
+    useEffect(() => () => {
+        setAgentSplittingEpisodeId(null);
+    }, [setAgentSplittingEpisodeId]);
+
+    const untrackedLivePipelines = useMemo(() => {
+        if (!projectId) return [] as ComicDramaEpisodePipeline[];
+        const trackedIds = new Set<string>();
+        for (const msg of messages) {
+            const trackerId = parseComicDramaMessageMeta(msg.meta).eventCard?.pipelineTracker?.pipelineId;
+            if (trackerId) trackedIds.add(trackerId);
+        }
+        const matched = Object.values(episodePipelines).filter((item) => {
+            if (item.projectId !== projectId || trackedIds.has(item.id)) return false;
+            if (item.status === "running" || item.status === "paused") {
+                seenUntrackedPipelineIdsRef.current.add(item.id);
+                return true;
+            }
+            return seenUntrackedPipelineIdsRef.current.has(item.id);
+        });
+        return matched.sort((a, b) => (Date.parse(a.createdAt || "") || 0) - (Date.parse(b.createdAt || "") || 0));
+    }, [episodePipelines, messages, projectId]);
+
+    const resolvePipelineEpisodeLabel = useCallback((epId?: string | null) => {
+        if (!epId || epId === "all") return undefined;
+        const ep = workspace?.scriptProject.episodes.find((item) => item.id === epId);
+        return ep ? `第${ep.episodeNumber}集《${ep.title || "未命名"}》` : undefined;
+    }, [workspace?.scriptProject.episodes]);
+
+    const handleResumePipelineCard = useCallback(async (pipelineId: string) => {
+        if (!projectId || pipelineActionId) return;
+        setPipelineActionId(pipelineId);
+        try {
+            const resumed = await resumeComicDramaPipeline(projectId, pipelineId);
+            upsertEpisodePipeline(resumed);
+            message.success("已继续生成提示词、镜头视频与成片");
+        } catch (err) {
+            message.error(err instanceof Error ? err.message : "继续流水线失败");
+        } finally {
+            setPipelineActionId(null);
+        }
+    }, [message, pipelineActionId, projectId, setPipelineActionId, upsertEpisodePipeline]);
+
+    const handleCancelPipelineCard = useCallback(async (pipelineId: string) => {
+        if (!projectId || pipelineActionId) return;
+        setPipelineActionId(pipelineId);
+        try {
+            const canceled = await cancelComicDramaPipeline(projectId, pipelineId);
+            upsertEpisodePipeline(canceled);
+            message.info("已停止当前一键出集流水线");
+        } catch (err) {
+            message.error(err instanceof Error ? err.message : "停止流水线失败");
+        } finally {
+            setPipelineActionId(null);
+        }
+    }, [message, pipelineActionId, projectId, setPipelineActionId, upsertEpisodePipeline]);
+
+    const renderPipelineCard = (
+        tracker: ComicDramaPipelineTracker,
+        livePipeline: ComicDramaEpisodePipeline | undefined,
+        key: string,
+    ) => {
+        const state = resolvePipelineTrackerState(
+            tracker,
+            livePipeline,
+            resolvePipelineEpisodeLabel(tracker.episodeId ?? livePipeline?.episodeId),
+            { historyLoaded: !loadingHistory },
+        );
+        const busy = pipelineActionId === tracker.pipelineId;
+        const targetEpId = tracker.episodeId || livePipeline?.episodeId || episodeId || "all";
+        const failedGuide = state.pipelineStatus === "failed"
+            ? resolveComicDramaMissingGuide(state.errorMessage || state.liveMessage)
+            : null;
+
+        const footer = state.pipelineStatus === "running" ? (
+            <div className="w-full min-w-0 space-y-1.5 text-[11px]">
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--studio-line)]" aria-hidden="true">
+                    <div
+                        className="h-full rounded-full bg-[var(--studio-action)] transition-all duration-300 motion-reduce:transition-none"
+                        style={{ width: `${Math.max(state.percent, 5)}%` }}
+                    />
+                </div>
+                <div className="truncate text-[var(--studio-muted)]">{state.liveMessage}</div>
+            </div>
+        ) : state.pipelineStatus === "paused" ? (
+            <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="min-w-0 flex-1 text-[var(--studio-warning)]">{state.liveMessage}</span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                    <Button
+                        size="small"
+                        loading={busy}
+                        disabled={Boolean(pipelineActionId && !busy)}
+                        onClick={() => void handleCancelPipelineCard(tracker.pipelineId)}
+                    >
+                        停止
+                    </Button>
+                    <Button
+                        size="small"
+                        type="primary"
+                        loading={busy}
+                        disabled={Boolean(pipelineActionId && !busy)}
+                        onClick={() => void handleResumePipelineCard(tracker.pipelineId)}
+                    >
+                        继续生成视频
+                    </Button>
+                </div>
+            </div>
+        ) : state.pipelineStatus === "failed" ? (
+            <div className="w-full min-w-0 space-y-2 text-[11px]">
+                <div className="break-words text-[var(--studio-danger)]">{state.errorMessage}</div>
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {failedGuide ? (
+                        <Button size="small" type="primary" onClick={() => navigateToGuide(failedGuide)}>
+                            {failedGuide.buttonText}
+                        </Button>
+                    ) : null}
+                    {onOpenOneClickForEpisode ? (
+                        <Button size="small" onClick={() => onOpenOneClickForEpisode(targetEpId)}>
+                            继续出集
+                        </Button>
+                    ) : null}
+                </div>
+            </div>
+        ) : state.pipelineStatus === "canceled" ? (
+            <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="min-w-0 flex-1 text-[var(--studio-muted)]">{state.liveMessage}</span>
+                {onOpenOneClickForEpisode ? (
+                    <Button size="small" onClick={() => onOpenOneClickForEpisode(targetEpId)}>
+                        继续出集
+                    </Button>
+                ) : null}
+            </div>
+        ) : state.pipelineStatus === "completed" ? (
+            <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="min-w-0 flex-1 truncate text-[var(--studio-muted)]">{state.liveMessage}</span>
+                <Button
+                    size="small"
+                    type="primary"
+                    onClick={() => requestEpisodeExportView(targetEpId, false)}
+                >
+                    前往成片预览
+                </Button>
+            </div>
+        ) : null;
+
+        return (
+            <NanaTaskTimeline
+                key={key}
+                title={state.title}
+                status={state.status}
+                summary={state.summary}
+                defaultExpanded={state.defaultExpanded}
+                maxBodyHeight={320}
+                persistentFooter
+                headerActions={
+                    state.pipelineStatus === "running" ? (
+                        <Button
+                            size="small"
+                            type="text"
+                            danger
+                            loading={busy}
+                            disabled={Boolean(pipelineActionId && !busy)}
+                            className="h-5! px-1.5! text-[11px]!"
+                            onClick={() => void handleCancelPipelineCard(tracker.pipelineId)}
+                        >
+                            停止
+                        </Button>
+                    ) : undefined
+                }
+                items={state.items.map((row) => ({
+                    id: row.id,
+                    name: row.name,
+                    status: row.status,
+                    statusText: row.statusText,
+                    detailText: row.detailText,
+                }))}
+                footer={footer}
+            />
+        );
+    };
 
     // 历史加载完成后，把尚未锚定的内联卡片绑定到当前末尾消息，避免后续新发消息反而排到旧卡片前面
     useEffect(() => {
@@ -484,7 +698,7 @@ export function ComicDramaAgentPanel({
 
     useEffect(() => {
         scrollToBottom();
-    }, [messages, visibleEvents, activeOperations, isBusy, streamingText, liveTimeline, pendingQuestion, scrollToBottom]);
+    }, [messages, visibleEvents, activeOperations, untrackedLivePipelines, isBusy, streamingText, liveTimeline, pendingQuestion, scrollToBottom]);
 
     const selectedShot = useMemo(
         () => episodeShots.find((shot) => shot.id === selectedShotId) || null,
@@ -705,11 +919,11 @@ export function ComicDramaAgentPanel({
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                     <NanaHeaderStatus active={isBusy || hasRunningEvent} />
-                    <Tooltip title={activeOperations.length > 0 ? "当前有后台任务正在执行，请等待完成或先取消后再新建对话" : translate("canvas.newConversation")}>
+                    <Tooltip title={activeOperations.length > 0 || hasRunningPipeline ? "当前有后台任务正在执行，请等待完成或先取消后再新建对话" : translate("canvas.newConversation")}>
                         <button
                             type="button"
                             onClick={() => void handleReset()}
-                            disabled={isBusy || activeOperations.length > 0}
+                            disabled={isBusy || activeOperations.length > 0 || hasRunningPipeline}
                             className="grid size-7 cursor-pointer place-items-center rounded-lg text-[var(--studio-muted)]! opacity-70 transition hover:bg-[var(--studio-surface-hover)] hover:text-[var(--studio-ink)]! hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
                             aria-label={translate("canvas.newConversation")}
                         >
@@ -726,7 +940,7 @@ export function ComicDramaAgentPanel({
                         <div className="flex items-center justify-center py-12">
                             <Spin size="small" />
                         </div>
-                    ) : messages.length === 0 && visibleEvents.length === 0 && activeOperations.length === 0 && !isBusy && !pendingQuestion ? (
+                    ) : messages.length === 0 && visibleEvents.length === 0 && activeOperations.length === 0 && untrackedLivePipelines.length === 0 && !isBusy && !pendingQuestion ? (
                         <div className="space-y-4 py-6">
                             <div className="text-center">
                                 <div className="text-sm font-medium text-[var(--studio-ink)]">{assistantName}已就绪</div>
@@ -777,6 +991,16 @@ export function ComicDramaAgentPanel({
                             const meta = parseComicDramaMessageMeta(item.meta);
                             const eventCard = meta.eventCard;
                             if (eventCard) {
+                                if (eventCard.pipelineTracker) {
+                                    const stableKey = meta.recordId || pipelineCardRecordId(eventCard.pipelineTracker.pipelineId);
+                                    const livePipeline = episodePipelines[eventCard.pipelineTracker.pipelineId];
+                                    return (
+                                        <Fragment key={stableKey}>
+                                            {renderPipelineCard(eventCard.pipelineTracker, livePipeline, stableKey)}
+                                            {renderAttached()}
+                                        </Fragment>
+                                    );
+                                }
                                 if (eventCard.mediaTracker) {
                                     const mediaState = resolveMediaTrackerState(
                                         eventCard.mediaTracker,
@@ -997,6 +1221,22 @@ export function ComicDramaAgentPanel({
                                 onUpdate={(patch) => updateAgentEvent(event.id, patch)}
                             />
                         ))}
+                        {untrackedLivePipelines.map((pipe) => {
+                            const cfg = (pipe.config || {}) as Record<string, unknown>;
+                            return renderPipelineCard(
+                                {
+                                    pipelineId: pipe.id,
+                                    episodeId: pipe.episodeId ?? null,
+                                    executionMode: pipe.executionMode === "auto" ? "auto" : "review",
+                                    includeSplit: Boolean(cfg.includeSplit),
+                                    includeAssets: Boolean(cfg.includeAssets),
+                                    includePrompts: Boolean(cfg.includePrompts),
+                                    includeVideos: Boolean(cfg.includeVideos),
+                                },
+                                pipe,
+                                pipelineCardRecordId(pipe.id),
+                            );
+                        })}
                         {activeOperations.map((op) => {
                             const canceling = cancelingOpIds.includes(op.operationId);
                             return (

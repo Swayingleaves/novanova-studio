@@ -99,6 +99,7 @@ import { ShotAssetAddButton } from "./shot-asset-add-button";
 import { ShotDeleteImpactModal } from "./shot-delete-impact-modal";
 import { ShotDraftModal } from "./shot-draft-modal";
 import { ShotGenerationModal } from "./shot-generation-modal";
+import { ShotSplitSkeleton } from "./shot-split-skeleton";
 import { StageStoryboard } from "./stage-storyboard";
 import { UnifiedShotInspector, type ShotAssetVersionMeta } from "./unified-shot-inspector";
 
@@ -135,8 +136,10 @@ type UnifiedStudioStageProps = {
     episodeId: string;
     pauseAutoSave: boolean;
     onOpenOneClick: () => void;
-    onPipelineStarted?: (pipeline: ComicDramaEpisodePipeline) => void;
+    onOpenOneClickForEpisode?: (episodeId?: string | null) => void;
+    onPipelineStarted?: (pipeline: ComicDramaEpisodePipeline, suggestionKey?: string) => void;
     externalFilter?: ShotFilter;
+    isPipelineSplitting?: boolean;
 };
 
 /** 漫剧一体化主工作台：合并镜头清单、视觉分镜、成片预览、Nana助手、单镜精调与可折叠多轨精剪。 */
@@ -144,8 +147,10 @@ export function UnifiedStudioStage({
     episodeId,
     pauseAutoSave,
     onOpenOneClick,
+    onOpenOneClickForEpisode,
     onPipelineStarted,
     externalFilter,
+    isPipelineSplitting = false,
 }: UnifiedStudioStageProps) {
     const translate = useTranslation();
     const assistantName = translate("comicDrama.nanaAgent");
@@ -173,6 +178,7 @@ export function UnifiedStudioStage({
     const agentEvents = useComicDramaStore((state) => state.agentEvents);
     const activeOperations = useComicDramaStore((state) => state.activeOperations);
     const upsertActiveOperation = useComicDramaStore((state) => state.upsertActiveOperation);
+    const agentSplittingEpisodeId = useComicDramaStore((state) => state.agentSplittingEpisodeId);
     const latestCompletedDraftNonce = useComicDramaStore((state) => state.latestCompletedDraftNonce);
     const recordMediaTrackerCard = useComicDramaStore((state) => state.recordMediaTrackerCard);
     const episodeExportRequest = useComicDramaStore((state) => state.episodeExportRequest);
@@ -225,7 +231,7 @@ export function UnifiedStudioStage({
     const [mentionedShotIds, setMentionedShotIds] = useState<string[]>([]);
 
     // 弹窗与异步状态
-    const [splitting, setSplitting] = useState(false);
+    const [splittingEpisodeId, setSplittingEpisodeId] = useState<string | null>(null);
     const [togglingSubtitleShotId, setTogglingSubtitleShotId] = useState<string | null>(null);
 
     const [draftReviewOpen, setDraftReviewOpen] = useState(false);
@@ -480,11 +486,27 @@ export function UnifiedStudioStage({
         return map;
     }, [episodeShots, activeMedia]);
 
-    // 订阅运行中的提示词合成异步任务，锁定对应按钮防双击重复扣费。
+    // 订阅运行中的提示词合成与拆镜头异步任务，同步左侧主区骨架屏与工具栏按钮态。
     const runningComposeOp = useMemo(
         () => activeOperations.find((op) => op.kind === "composePrompts" && op.status === "running") || null,
         [activeOperations],
     );
+    const runningSplitOp = useMemo(
+        () => activeOperations.find((op) =>
+            op.kind === "splitShots"
+            && op.status === "running"
+            && (!workspace?.projectId || op.projectId === workspace.projectId)
+            && (episodeId === "all" || !op.episodeId || op.episodeId === episodeId),
+        ) || null,
+        [activeOperations, workspace?.projectId, episodeId],
+    );
+    const isLocalSplitting = Boolean(
+        splittingEpisodeId && (episodeId === "all" || splittingEpisodeId === episodeId),
+    );
+    const isAgentSplitting = Boolean(
+        agentSplittingEpisodeId && (episodeId === "all" || agentSplittingEpisodeId === episodeId),
+    );
+    const isSplittingShots = isLocalSplitting || Boolean(runningSplitOp) || isAgentSplitting || Boolean(isPipelineSplitting);
     const runningPromptShotIds = useMemo(() => {
         const set = new Set<string>();
         if (runningComposeOp) {
@@ -656,7 +678,7 @@ export function UnifiedStudioStage({
                     handleGenerationError("视觉风格不能为空");
                     return;
                 }
-                setSplitting(true);
+                setSplittingEpisodeId(payload.episodeId || episodeId || "all");
                 try {
                     const started = await startGenerateComicDramaShotDraftAsync({
                         projectId: workspace.projectId,
@@ -678,7 +700,7 @@ export function UnifiedStudioStage({
                     }, { focus: false });
                     handleGenerationError(error, { fallbackMessage: "AI 拆镜头失败" });
                 } finally {
-                    setSplitting(false);
+                    setSplittingEpisodeId(null);
                 }
             },
         });
@@ -1231,16 +1253,11 @@ export function UnifiedStudioStage({
                         videoSize,
                         videoResolution,
                         confirmed: true,
-                    });
-                    onPipelineStarted?.(pipeline);
-                    void refreshCreditWallets().catch(() => undefined);
-                    removeAgentEvent(eventId);
-                    recordAgentCard({
-                        title: "一键出集流水线已启动",
-                        description: "任务已进入后台队列并按阶段预扣与结算积分，可在顶部进度条查看实时状态。",
-                        outcome: "done",
                         suggestionKey,
                     });
+                    onPipelineStarted?.(pipeline, suggestionKey);
+                    void refreshCreditWallets().catch(() => undefined);
+                    removeAgentEvent(eventId);
                     message.success("单集一键出集流水线已启动");
                     return true;
                 } catch (error) {
@@ -1981,9 +1998,24 @@ export function UnifiedStudioStage({
                                     <span className="hidden text-xs text-[var(--studio-muted)] tabular-nums sm:inline">
                                         {episodeShots.length} 镜 · 约 {stats.totalDuration.toFixed(1)}s
                                     </span>
-                                    <Button size="small" icon={<Sparkles className="size-3.5" />} onClick={() => openSplitModal()}>
-                                        AI 拆镜头
-                                    </Button>
+                                    {isSplittingShots ? (
+                                        <Button
+                                            size="small"
+                                            loading
+                                            onClick={() => {
+                                                setRightOpen(true);
+                                                setRightTab("agent");
+                                            }}
+                                        >
+                                            {runningSplitOp && runningSplitOp.totalCount > 0
+                                                ? `拆镜头中 (${runningSplitOp.completedCount}/${runningSplitOp.totalCount})`
+                                                : "拆镜头中…"}
+                                        </Button>
+                                    ) : (
+                                        <Button size="small" icon={<Sparkles className="size-3.5" />} onClick={() => openSplitModal()}>
+                                            AI 拆镜头
+                                        </Button>
+                                    )}
                                     {episodeShots.length > 0 ? (
                                         runningComposeOp ? (
                                             <Button
@@ -2063,6 +2095,32 @@ export function UnifiedStudioStage({
                                 </div>
                             </div>
 
+                            {/* 拆镜头进行中提示条（仅在已有镜头时显示，避免遮挡旧列表） */}
+                            {isSplittingShots && episodeShots.length > 0 ? (
+                                <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[color-mix(in_srgb,var(--studio-action)_28%,var(--studio-line))] bg-[var(--studio-surface-raised)] px-4 py-2">
+                                    <div className="flex min-w-0 items-center gap-2 text-xs">
+                                        <Loader2 className="size-3.5 shrink-0 animate-spin text-[var(--studio-action)] motion-reduce:animate-none" aria-hidden="true" />
+                                        <span className="truncate font-semibold text-[var(--studio-ink)]">
+                                            {runningSplitOp?.title?.trim() || "正在 AI 拆分镜头…"}
+                                        </span>
+                                        {runningSplitOp && runningSplitOp.totalCount > 0 ? (
+                                            <span className="shrink-0 font-mono text-[var(--studio-muted)] tabular-nums">
+                                                {runningSplitOp.completedCount}/{runningSplitOp.totalCount}
+                                            </span>
+                                        ) : null}
+                                    </div>
+                                    <Button
+                                        size="small"
+                                        onClick={() => {
+                                            setRightOpen(true);
+                                            setRightTab("agent");
+                                        }}
+                                    >
+                                        查看进度
+                                    </Button>
+                                </div>
+                            ) : null}
+
                             {/* 待确认拆镜头草稿提示条 */}
                             {pendingDraft ? (
                                 <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--studio-line)] bg-[var(--studio-surface-raised)] px-4 py-2.5">
@@ -2080,24 +2138,31 @@ export function UnifiedStudioStage({
                             {/* 主内容滚动区 */}
                             <div className="min-h-0 flex-1 overflow-y-auto p-4">
                                 {episodeShots.length === 0 ? (
-                                    <div className="mx-auto my-12 max-w-md rounded-lg border border-dashed border-[var(--studio-line-strong)] bg-[var(--studio-surface)] p-8 text-center">
-                                        <Clapperboard className="mx-auto mb-3 size-8 text-[var(--studio-muted)]" />
-                                        <h3 className="text-base font-semibold text-[var(--studio-ink)]">当前分集还没有镜头</h3>
-                                        <p className="mt-1.5 text-xs leading-5 text-[var(--studio-muted)]">
-                                            点击「一键出集」可自动串联拆镜头、补齐资产图、合成提示词与批量出视频；也可先手动或用 AI 拆分分镜。
-                                        </p>
-                                        <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-                                            <Button type="primary" icon={<Sparkles className="size-4" />} onClick={onOpenOneClick}>
-                                                一键出集
-                                            </Button>
-                                            <Button icon={<Clapperboard className="size-4" />} onClick={() => openSplitModal()}>
-                                                先仅 AI 拆镜头
-                                            </Button>
-                                            <Button icon={<Plus className="size-4" />} onClick={() => void handleAddManualShot()}>
-                                                手动加一镜
-                                            </Button>
+                                    isSplittingShots ? (
+                                        <ShotSplitSkeleton
+                                            viewMode={viewMode}
+                                            operation={runningSplitOp}
+                                        />
+                                    ) : (
+                                        <div className="mx-auto my-12 max-w-md rounded-lg border border-dashed border-[var(--studio-line-strong)] bg-[var(--studio-surface)] p-8 text-center">
+                                            <Clapperboard className="mx-auto mb-3 size-8 text-[var(--studio-muted)]" />
+                                            <h3 className="text-base font-semibold text-[var(--studio-ink)]">当前分集还没有镜头</h3>
+                                            <p className="mt-1.5 text-xs leading-5 text-[var(--studio-muted)]">
+                                                点击「一键出集」可自动串联拆镜头、补齐资产图、合成提示词与批量出视频；也可先手动或用 AI 拆分分镜。
+                                            </p>
+                                            <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                                                <Button type="primary" icon={<Sparkles className="size-4" />} onClick={onOpenOneClick}>
+                                                    一键出集
+                                                </Button>
+                                                <Button icon={<Clapperboard className="size-4" />} onClick={() => openSplitModal()}>
+                                                    先仅 AI 拆镜头
+                                                </Button>
+                                                <Button icon={<Plus className="size-4" />} onClick={() => void handleAddManualShot()}>
+                                                    手动加一镜
+                                                </Button>
+                                            </div>
                                         </div>
-                                    </div>
+                                    )
                                 ) : viewMode === "preview" ? (
                                     /* 成片预览视图：支持「逐镜连播」与「本集成片（本地合成 / 预览 / 上传）」切换 */
                                     <div className="mx-auto flex h-full max-w-4xl flex-col gap-3">
@@ -2726,6 +2791,7 @@ export function UnifiedStudioStage({
                                 onRetryComposePrompts={(shotIds, model) => handleBatchComposeMissingPrompts(shotIds, `待确认 · 重试 ${shotIds.length} 个镜头提示词合成`, model)}
                                 onStopMedia={handleStopMedia}
                                 stoppingMediaId={stoppingMediaId}
+                                onOpenOneClickForEpisode={onOpenOneClickForEpisode}
                             />
                         </div>
                         {!(splitRightMode || rightTab === "agent") ? (
