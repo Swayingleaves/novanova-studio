@@ -62,6 +62,14 @@ export type ComicDramaPipelineTracker = {
     includeVideos: boolean;
 };
 
+/** 历史卡片中记录的一键出集「批量生成镜头视频」确认卡片元数据。 */
+export type ComicDramaPipelineVideoConfirm = {
+    pipelineId: string;
+    episodeId?: string | null;
+    shotIds: string[];
+    totalShotCount?: number;
+};
+
 /** 写入会话历史的交互卡片快照。 */
 export type ComicDramaAgentCardRecord = {
     title: string;
@@ -75,6 +83,7 @@ export type ComicDramaAgentCardRecord = {
     timeline?: ComicDramaAgentCardTimeline;
     mediaTracker?: ComicDramaMediaTracker;
     pipelineTracker?: ComicDramaPipelineTracker;
+    pipelineVideoConfirm?: ComicDramaPipelineVideoConfirm;
 };
 
 /** 漫剧助手历史消息 meta 解析结果。 */
@@ -451,6 +460,62 @@ export function pipelineCardRecordId(pipelineId: string): string {
     return `pipeline_${pipelineId}`;
 }
 
+/** 一键出集视频确认卡片的稳定去重标识，前后端保持一致。 */
+export function pipelineVideoConfirmCardRecordId(pipelineId: string): string {
+    return `pipeline_video_confirm_${pipelineId}`;
+}
+
+/** 判断流水线当前是否暂停在「等待用户确认视频模型与参数」阶段。 */
+export function isPipelineAwaitingVideoConfirm(pipeline?: ComicDramaEpisodePipeline | null): boolean {
+    if (!pipeline || pipeline.status !== "paused") return false;
+    const progress = (pipeline.progress || {}) as Record<string, unknown>;
+    return pipeline.currentStep === "videos" || progress.awaitingStage === "videos";
+}
+
+/** 读取流水线在视频确认暂停阶段记录的待生视频镜头 ID 列表。 */
+export function readPipelinePendingVideoShotIds(pipeline?: ComicDramaEpisodePipeline | null): string[] {
+    const progress = (pipeline?.progress || {}) as Record<string, unknown>;
+    const raw = progress.pendingVideoShotIds;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+}
+
+/** 根据实时流水线快照派生「视频确认卡片」的状态与已选参数明细。 */
+export function resolvePipelineVideoConfirmState(
+    confirm: ComicDramaPipelineVideoConfirm,
+    pipeline?: ComicDramaEpisodePipeline | null,
+    options?: { modelLabel?: string },
+): { status: "pending" | "confirmed" | "cancelled"; details: string[] } {
+    if (!pipeline) {
+        return { status: "pending", details: [] };
+    }
+    if (isPipelineAwaitingVideoConfirm(pipeline)) {
+        return { status: "pending", details: [] };
+    }
+    if (pipeline.status === "canceled") {
+        return { status: "cancelled", details: [] };
+    }
+    const config = (pipeline.config || {}) as Record<string, unknown>;
+    const details: string[] = [];
+    const modelText = options?.modelLabel?.trim() || (typeof config.videoModel === "string" ? config.videoModel.trim() : "");
+    if (modelText) details.push(`视频模型：${modelText}`);
+    const size = typeof config.videoSize === "string" ? config.videoSize.trim() : "";
+    const resolution = typeof config.videoResolution === "string" ? config.videoResolution.trim() : "";
+    if (size || resolution) {
+        details.push(`画面规格：${[size, resolution].filter(Boolean).join(" · ")}`);
+    }
+    if (typeof config.generateAudio === "boolean") {
+        details.push(`生成音频：${config.generateAudio ? "开启" : "关闭"}`);
+    }
+    const selectedIds = Array.isArray(config.selectedVideoShotIds)
+        ? config.selectedVideoShotIds.filter((item): item is string => typeof item === "string" && item.length > 0)
+        : confirm.shotIds;
+    if (selectedIds.length > 0) {
+        details.push(`目标镜头：${selectedIds.length} 镜`);
+    }
+    return { status: "confirmed", details };
+}
+
 /** 根据已启动的流水线构造可写入对话历史的追踪卡片。 */
 export function buildPipelineTrackerCard(
     pipeline: ComicDramaEpisodePipeline,
@@ -565,6 +630,15 @@ export function resolvePipelineTrackerState(
                 status: "failed" as const,
                 statusText: "已失败",
                 detailText: rawStepMsg || errorMessage || undefined,
+            };
+        }
+        if (rawStepState === "paused" || (pipelineStatus === "paused" && currentStep === def.id)) {
+            return {
+                id: def.id,
+                name: def.name,
+                status: "warning" as const,
+                statusText: "待确认",
+                detailText: rawStepMsg || (currentStep === def.id ? liveMessage : "") || undefined,
             };
         }
         if (rawStepState === "running" || (pipelineStatus === "running" && currentStep === def.id)) {

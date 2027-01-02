@@ -31,6 +31,7 @@ import {
     resumeComicDramaPipeline,
 } from "@/services/api/comic-drama";
 import { resolveComicDramaMissingGuide, useComicDramaErrorGuide } from "../hooks/use-comic-drama-error-guide";
+import { isPipelineAwaitingVideoConfirm } from "../lib/agent-card-history";
 import { useComicDramaStore } from "../stores/use-comic-drama-store";
 import {
     buildEpisodeSynthesisTaskKey,
@@ -88,9 +89,11 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
     const registerStartedPipeline = useComicDramaStore((state) => state.registerStartedPipeline);
     const pipelineActionId = useComicDramaStore((state) => state.pipelineActionId);
     const setPipelineActionId = useComicDramaStore((state) => state.setPipelineActionId);
+    const triggerAgentHistorySync = useComicDramaStore((state) => state.triggerAgentHistorySync);
 
     const [oneClickOpen, setOneClickOpen] = useState(false);
     const [dismissedPipelineId, setDismissedPipelineId] = useState<string | null>(null);
+    const [videoConfirmPipelineId, setVideoConfirmPipelineId] = useState<string | null>(null);
     const [shotFilterRequest, setShotFilterRequest] = useState<"all" | "missingVideo" | "missingPrompt" | "stalePrompt" | "failed" | undefined>(undefined);
     const [routeLeaveAction, setRouteLeaveAction] = useState<(() => void) | null>(null);
     const [settingsTab, setSettingsTab] = useState<"settings" | "readiness" | "sound">("settings");
@@ -257,7 +260,13 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                 .then((items) => {
                     if (cancelled) return;
                     if (Array.isArray(items) && items.length > 0) {
+                        const prevMap = useComicDramaStore.getState().episodePipelines;
+                        const enteredVideoConfirm = items.some((item) =>
+                            isPipelineAwaitingVideoConfirm(item) && !isPipelineAwaitingVideoConfirm(prevMap[item.id]));
                         setEpisodePipelines(targetProjectId, items);
+                        if (enteredVideoConfirm) {
+                            triggerAgentHistorySync(true);
+                        }
                     }
                     void reloadWorkspace();
                 })
@@ -267,7 +276,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
             cancelled = true;
             window.clearInterval(timer);
         };
-    }, [projectId, workspace?.projectId, runningPipelineKey, setEpisodePipelines, reloadWorkspace]);
+    }, [projectId, workspace?.projectId, runningPipelineKey, setEpisodePipelines, reloadWorkspace, triggerAgentHistorySync]);
 
     const episodeShots = useMemo(() => {
         const all = workspace?.shots || [];
@@ -363,16 +372,35 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
         setOneClickOpen(true);
     };
 
+    const handleOpenPipelineVideoConfirm = (target: ComicDramaEpisodePipeline) => {
+        const targetEp = target.episodeId || "all";
+        if (targetEp !== effectiveEpisodeId) {
+            setSelectedEpisodeId(targetEp);
+        }
+        setVideoConfirmPipelineId(target.id);
+    };
+
+    const pendingVideoConfirmPipeline = videoConfirmPipelineId
+        ? (() => {
+            const found = episodePipelines[videoConfirmPipelineId];
+            return found && isPipelineAwaitingVideoConfirm(found) ? found : null;
+        })()
+        : null;
+
     const pipelineActionLoading = Boolean(pipeline && pipelineActionId === pipeline.id);
 
     const handleResumePipeline = async () => {
         if (!pipeline || pipelineActionId) return;
+        if (isPipelineAwaitingVideoConfirm(pipeline)) {
+            handleOpenPipelineVideoConfirm(pipeline);
+            return;
+        }
         setPipelineActionId(pipeline.id);
         try {
             const resumed = await resumeComicDramaPipeline(workspace.projectId, pipeline.id);
             setDismissedPipelineId(null);
             upsertEpisodePipeline(resumed);
-            message.success("已继续生成提示词、镜头视频与成片");
+            message.success("已继续合成提示词");
         } catch (err) {
             message.error(err instanceof Error ? err.message : "继续流水线失败");
         } finally {
@@ -624,7 +652,7 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                                     暂不继续
                                 </Button>
                                 <Button size="small" type="primary" loading={pipelineActionLoading} onClick={() => void handleResumePipeline()}>
-                                    确认无误，继续生成视频与成片
+                                    {isPipelineAwaitingVideoConfirm(pipeline) ? "选择模型并确认生成视频" : "确认无误，继续合成提示词"}
                                 </Button>
                             </div>
                         </>
@@ -673,6 +701,9 @@ export function ComicDramaWorkspace({ projectId }: ComicDramaWorkspaceProps) {
                 onOpenOneClick={() => setOneClickOpen(true)}
                 onOpenOneClickForEpisode={handleOpenOneClickForEpisode}
                 onPipelineStarted={handlePipelineStarted}
+                pendingVideoConfirmPipeline={pendingVideoConfirmPipeline}
+                onOpenPipelineVideoConfirm={handleOpenPipelineVideoConfirm}
+                onClosePipelineVideoConfirm={() => setVideoConfirmPipelineId(null)}
                 externalFilter={shotFilterRequest}
                 isPipelineSplitting={Boolean(
                     rawEpisodePipeline?.status === "running"

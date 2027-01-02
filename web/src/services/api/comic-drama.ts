@@ -455,9 +455,23 @@ export function startComicDramaPipeline(input: {
     return serverPost<ComicDramaEpisodePipeline>(`${COMIC_DRAMA_PATH}/pipeline/start`, input);
 }
 
-/** 在关键节点停顿确认后继续执行一键出集流水线。 */
-export function resumeComicDramaPipeline(projectId: string, pipelineId: string) {
-    return serverPost<ComicDramaEpisodePipeline>(`${COMIC_DRAMA_PATH}/pipeline/resume`, { projectId, pipelineId });
+/** 在关键节点停顿确认后继续执行一键出集流水线（视频确认阶段支持传入所选模型与参数）。 */
+export function resumeComicDramaPipeline(
+    projectId: string,
+    pipelineId: string,
+    options?: {
+        videoModel?: string;
+        videoSize?: string;
+        videoResolution?: string;
+        generateAudio?: boolean;
+        targetShotIds?: string[];
+    },
+) {
+    return serverPost<ComicDramaEpisodePipeline>(`${COMIC_DRAMA_PATH}/pipeline/resume`, {
+        projectId,
+        pipelineId,
+        ...(options || {}),
+    });
 }
 
 /** 取消正在运行或等待确认的一键出集流水线。 */

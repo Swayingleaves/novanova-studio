@@ -170,6 +170,8 @@ type ComicDramaState = {
     latestCompletedDraftNonce: number;
     /** 每次新增 Agent 内联事件时递增，驱动工作台自动展开右侧 Nana助手。 */
     agentFocusNonce: number;
+    /** 每次后端新增持久化助手卡片（如视频确认卡片）时递增，通知面板拉取最新历史。 */
+    agentHistorySyncNonce: number;
     selectedShotId: string | null;
     selectedAssetId: string | null;
     /** 其他阶段请求在资产库定位的资产版本，资产库定位后清空。 */
@@ -239,6 +241,8 @@ type ComicDramaState = {
     setPipelineActionId: (pipelineId: string | null) => void;
     /** 同步右侧 Nana助手正在直接调用拆镜头工具的分集标识。 */
     setAgentSplittingEpisodeId: (episodeId: string | null) => void;
+    /** 触发右侧 Nana助手拉取最新会话历史（可选同步聚焦展开）。 */
+    triggerAgentHistorySync: (focus?: boolean) => void;
     setSelectedShotId: (id: string | null) => void;
     setSelectedAssetId: (id: string | null) => void;
     /** 跳转到资产库并定位到指定资产版本所属的资产卡片。 */
@@ -372,6 +376,7 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
     agentSplittingEpisodeId: null,
     latestCompletedDraftNonce: 0,
     agentFocusNonce: 0,
+    agentHistorySyncNonce: 0,
     selectedShotId: null,
     selectedAssetId: null,
     focusAssetVersionId: null,
@@ -732,6 +737,10 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
     setPipelineActionId: (pipelineActionId) => set({ pipelineActionId }),
     setAgentSplittingEpisodeId: (agentSplittingEpisodeId) => set((state) =>
         state.agentSplittingEpisodeId === agentSplittingEpisodeId ? state : { agentSplittingEpisodeId }),
+    triggerAgentHistorySync: (focus = false) => set((state) => ({
+        agentHistorySyncNonce: state.agentHistorySyncNonce + 1,
+        ...(focus ? { agentFocusNonce: state.agentFocusNonce + 1 } : {}),
+    })),
     recordMediaTrackerCard: (tracker, options) => {
         if (tracker.items.length === 0) return;
         const label = tracker.mediaType === "video" ? "镜头视频生成任务" : "资产图生成任务";
@@ -1189,6 +1198,7 @@ export const useComicDramaStore = create<ComicDramaState>((set, get) => ({
             agentSplittingEpisodeId: null,
             latestCompletedDraftNonce: 0,
             agentFocusNonce: 0,
+            agentHistorySyncNonce: 0,
             selectedShotId: null,
             selectedAssetId: null,
             focusAssetVersionId: null,

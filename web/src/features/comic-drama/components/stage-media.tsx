@@ -9,7 +9,7 @@ import { RequeryFailedTaskButton } from "@/features/ai-task/requery-failed-task-
 import { translateMessage } from "@/features/locale/translate";
 import { useTranslation } from "@/features/locale/use-translation";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
     Alert,
     App,
@@ -156,7 +156,8 @@ export function StageMedia() {
     const [syncing, setSyncing] = useState(false);
     const [estimatedCredits, setEstimatedCredits] = useState<CreditAmount | null>(null);
     const [stalePromptWarning, setStalePromptWarning] = useState<string>("");
-    const [cancelingMediaId, setCancelingMediaId] = useState<string | null>(null);
+    const [cancelingMediaIds, setCancelingMediaIds] = useState<ReadonlySet<string>>(() => new Set());
+    const cancelingMediaIdsRef = useRef<Set<string>>(new Set());
     const [versionsByAsset, setVersionsByAsset] = useState<Record<string, ComicDramaAssetVersion[]>>({});
 
     const assets = useMemo(() => workspace?.assets || [], [workspace]);
@@ -479,10 +480,11 @@ export function StageMedia() {
         }
     };
 
-    // 停止排队或生成中的任务。请求尚未发出时退款；已经发出时确认后取消且不退款。
+    // 停止排队或生成中的任务：每个任务独立并发取消。请求尚未发出时退款；已经发出时确认后取消且不退款。
     const handleCancelMedia = async (media: ComicDramaMediaResult) => {
-        if (!media.taskId) return;
-        setCancelingMediaId(media.id);
+        if (!media.taskId || cancelingMediaIdsRef.current.has(media.id)) return;
+        cancelingMediaIdsRef.current.add(media.id);
+        setCancelingMediaIds(new Set(cancelingMediaIdsRef.current));
         try {
             const outcome = await cancelAiTasksWithRefundPolicy([media.taskId], modal);
             if (outcome === "declined" || outcome === "empty") return;
@@ -491,7 +493,8 @@ export function StageMedia() {
         } catch (error) {
             if (error instanceof Error) message.error(error.message);
         } finally {
-            setCancelingMediaId(null);
+            cancelingMediaIdsRef.current.delete(media.id);
+            setCancelingMediaIds(new Set(cancelingMediaIdsRef.current));
         }
     };
 
@@ -660,7 +663,8 @@ export function StageMedia() {
                                             <Button
                                                 size="small"
                                                 danger
-                                                loading={cancelingMediaId === media.id}
+                                                loading={cancelingMediaIds.has(media.id)}
+                                                disabled={cancelingMediaIds.has(media.id)}
                                                 icon={<Square className="size-3" />}
                                                 onClick={() => void handleCancelMedia(media)}
                                             >

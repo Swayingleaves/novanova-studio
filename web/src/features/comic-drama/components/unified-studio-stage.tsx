@@ -51,7 +51,7 @@ import { readVideoGenerationConstraintIssue } from "@/features/generation/lib/vi
 import { refreshCreditWallets } from "@/features/credits/refresh-wallets";
 import { useMediaAutoRefresh } from "../hooks/use-media-auto-refresh";
 import { usePendingImpactTargets } from "../hooks/use-pending-impact-targets";
-import { formatCardErrorMessage, formatSplitConfigDetails } from "../lib/agent-card-history";
+import { formatCardErrorMessage, formatSplitConfigDetails, readPipelinePendingVideoShotIds } from "../lib/agent-card-history";
 import { DEFAULT_NARRATIVE_RHYTHM } from "../lib/narrative-rhythm";
 import { useComicDramaStore, type ComicDramaComposePromptPayload, type ComicDramaSplitDraftPayload } from "../stores/use-comic-drama-store";
 import {
@@ -59,6 +59,7 @@ import {
     listComicDramaAssetVersions,
     listComicDramaAssetVersionsByIds,
     readComicDramaMediaUrl,
+    resumeComicDramaPipeline,
     startComicDramaPipeline,
     startComposeComicDramaPromptsAsync,
     startGenerateComicDramaShotDraftAsync,
@@ -138,6 +139,9 @@ type UnifiedStudioStageProps = {
     onOpenOneClick: () => void;
     onOpenOneClickForEpisode?: (episodeId?: string | null) => void;
     onPipelineStarted?: (pipeline: ComicDramaEpisodePipeline, suggestionKey?: string) => void;
+    pendingVideoConfirmPipeline?: ComicDramaEpisodePipeline | null;
+    onOpenPipelineVideoConfirm?: (pipeline: ComicDramaEpisodePipeline) => void;
+    onClosePipelineVideoConfirm?: () => void;
     externalFilter?: ShotFilter;
     isPipelineSplitting?: boolean;
 };
@@ -149,6 +153,9 @@ export function UnifiedStudioStage({
     onOpenOneClick,
     onOpenOneClickForEpisode,
     onPipelineStarted,
+    pendingVideoConfirmPipeline = null,
+    onOpenPipelineVideoConfirm,
+    onClosePipelineVideoConfirm,
     externalFilter,
     isPipelineSplitting = false,
 }: UnifiedStudioStageProps) {
@@ -179,6 +186,7 @@ export function UnifiedStudioStage({
     const activeOperations = useComicDramaStore((state) => state.activeOperations);
     const upsertActiveOperation = useComicDramaStore((state) => state.upsertActiveOperation);
     const agentSplittingEpisodeId = useComicDramaStore((state) => state.agentSplittingEpisodeId);
+    const upsertEpisodePipeline = useComicDramaStore((state) => state.upsertEpisodePipeline);
     const latestCompletedDraftNonce = useComicDramaStore((state) => state.latestCompletedDraftNonce);
     const recordMediaTrackerCard = useComicDramaStore((state) => state.recordMediaTrackerCard);
     const episodeExportRequest = useComicDramaStore((state) => state.episodeExportRequest);
@@ -266,12 +274,14 @@ export function UnifiedStudioStage({
     const [loadingAssetBatchId, setLoadingAssetBatchId] = useState<string | null>(null);
     const [composingShotId, setComposingShotId] = useState<string | null>(null);
     const [batchComposing, setBatchComposing] = useState(false);
-    const [stoppingMediaId, setStoppingMediaId] = useState<string | null>(null);
+    const [stoppingMediaIds, setStoppingMediaIds] = useState<ReadonlySet<string>>(() => new Set());
+    const stoppingMediaIdsRef = useRef<Set<string>>(new Set());
 
-    /** 停止进行中的镜头视频任务，沿用统一的退款确认策略（已发送 API 请求时弹窗确认且不退积分）。 */
+    /** 停止进行中的镜头视频任务：每个媒体任务独立并发取消，沿用统一的退款确认策略。 */
     const handleStopMedia = async (media: ComicDramaMediaResult) => {
-        if (!media.taskId || stoppingMediaId) return;
-        setStoppingMediaId(media.id);
+        if (!media.taskId || stoppingMediaIdsRef.current.has(media.id)) return;
+        stoppingMediaIdsRef.current.add(media.id);
+        setStoppingMediaIds(new Set(stoppingMediaIdsRef.current));
         try {
             const info = await getAiTaskInfo(media.taskId).catch(() => null);
             if (info && info.status !== "pending" && info.status !== "running") {
@@ -286,7 +296,8 @@ export function UnifiedStudioStage({
         } catch (error) {
             message.error(error instanceof Error ? error.message : translate("chat.failedToStopGeneration"));
         } finally {
-            setStoppingMediaId(null);
+            stoppingMediaIdsRef.current.delete(media.id);
+            setStoppingMediaIds(new Set(stoppingMediaIdsRef.current));
         }
     };
 
@@ -1676,7 +1687,7 @@ export function UnifiedStudioStage({
             );
         }
         if (media?.status === "queued" || media?.status === "processing") {
-            const stopping = stoppingMediaId === media.id;
+            const stopping = stoppingMediaIds.has(media.id);
             const isQueued = media.status === "queued";
             const statusText = stopping ? "正在停止…" : isQueued ? "排队等待中" : "视频渲染中";
             return (
@@ -1698,7 +1709,7 @@ export function UnifiedStudioStage({
                     {media.taskId ? (
                         <button
                             type="button"
-                            disabled={Boolean(stoppingMediaId && !stopping)}
+                            disabled={stopping}
                             onClick={(e) => {
                                 e.stopPropagation();
                                 void handleStopMedia(media);
@@ -2235,8 +2246,8 @@ export function UnifiedStudioStage({
                                                             size="small"
                                                             danger
                                                             icon={<Square className="size-3" />}
-                                                            loading={stoppingMediaId === activePreviewMedia.id}
-                                                            disabled={Boolean(stoppingMediaId && stoppingMediaId !== activePreviewMedia.id)}
+                                                            loading={stoppingMediaIds.has(activePreviewMedia.id)}
+                                                            disabled={stoppingMediaIds.has(activePreviewMedia.id)}
                                                             onClick={() => void handleStopMedia(activePreviewMedia)}
                                                         >
                                                             停止生成
@@ -2674,7 +2685,7 @@ export function UnifiedStudioStage({
                                 assetImageByVersionId={assetImageByVersionId}
                                 assetVersionMetaMap={assetVersionMetaMap}
                                 composingPrompt={Boolean(activeShot && (composingShotId === activeShot.id || runningPromptShotIds.has(activeShot.id)))}
-                                stoppingMediaId={stoppingMediaId}
+                                stoppingMediaIds={stoppingMediaIds}
                                 onOpenBigPreview={() => setViewMode("preview")}
                                 onMentionInAgent={handleMentionShot}
                                 onComposePrompt={handleComposeSinglePrompt}
@@ -2790,8 +2801,9 @@ export function UnifiedStudioStage({
                                 onPreviewPromptShot={(shotId) => setPreviewPromptShotId(shotId)}
                                 onRetryComposePrompts={(shotIds, model) => handleBatchComposeMissingPrompts(shotIds, `待确认 · 重试 ${shotIds.length} 个镜头提示词合成`, model)}
                                 onStopMedia={handleStopMedia}
-                                stoppingMediaId={stoppingMediaId}
+                                stoppingMediaIds={stoppingMediaIds}
                                 onOpenOneClickForEpisode={onOpenOneClickForEpisode}
+                                onOpenPipelineVideoConfirm={onOpenPipelineVideoConfirm}
                             />
                         </div>
                         {!(splitRightMode || rightTab === "agent") ? (
@@ -2805,7 +2817,7 @@ export function UnifiedStudioStage({
                                     assetImageByVersionId={assetImageByVersionId}
                                     assetVersionMetaMap={assetVersionMetaMap}
                                     composingPrompt={Boolean(activeShot && (composingShotId === activeShot.id || runningPromptShotIds.has(activeShot.id)))}
-                                    stoppingMediaId={stoppingMediaId}
+                                    stoppingMediaIds={stoppingMediaIds}
                                     onOpenBigPreview={() => setViewMode("preview")}
                                     onMentionInAgent={handleMentionShot}
                                     onComposePrompt={handleComposeSinglePrompt}
@@ -2915,6 +2927,33 @@ export function UnifiedStudioStage({
             {/* 复用既有核心弹窗：镜头左右对比审核、单镜/批量视频生成、批量资产图、删除影响确认 */}
             <ShotDraftModal draft={pendingDraft} open={draftReviewOpen} onClose={() => setDraftReviewOpen(false)} />
             <ShotGenerationModal open={generationShotIds.length > 0} shotIds={generationShotIds} onClose={() => setGenerationShotIds([])} />
+            <ShotGenerationModal
+                open={Boolean(pendingVideoConfirmPipeline && episodeShots.length > 0)}
+                shotIds={episodeShots.map((s) => s.id)}
+                initialSelectedIds={readPipelinePendingVideoShotIds(pendingVideoConfirmPipeline)}
+                initialPreset={pendingVideoConfirmPipeline ? {
+                    model: typeof pendingVideoConfirmPipeline.config?.videoModel === "string" ? pendingVideoConfirmPipeline.config.videoModel : undefined,
+                    size: typeof pendingVideoConfirmPipeline.config?.videoSize === "string" ? pendingVideoConfirmPipeline.config.videoSize : undefined,
+                    vquality: typeof pendingVideoConfirmPipeline.config?.videoResolution === "string" ? pendingVideoConfirmPipeline.config.videoResolution : undefined,
+                    generateAudio: typeof pendingVideoConfirmPipeline.config?.generateAudio === "boolean" ? pendingVideoConfirmPipeline.config.generateAudio : undefined,
+                } : undefined}
+                onClose={() => onClosePipelineVideoConfirm?.()}
+                onConfirmSubmit={pendingVideoConfirmPipeline ? async (payload) => {
+                    const resumed = await resumeComicDramaPipeline(
+                        pendingVideoConfirmPipeline.projectId,
+                        pendingVideoConfirmPipeline.id,
+                        {
+                            videoModel: payload.model,
+                            videoSize: payload.size,
+                            videoResolution: payload.resolution,
+                            generateAudio: payload.generateAudio,
+                            targetShotIds: payload.targetIds,
+                        },
+                    );
+                    upsertEpisodePipeline(resumed);
+                    message.success(`已确认视频配置，开始批量生成 ${payload.targetIds.length} 个镜头视频`);
+                } : undefined}
+            />
             <AssetImageBatchModal
                 open={Boolean(assetBatch)}
                 versionIds={assetBatch?.versionIds || []}

@@ -44,7 +44,8 @@ type UnifiedShotInspectorProps = {
     assetImageByVersionId: Map<string, string>;
     assetVersionMetaMap: Map<string, ShotAssetVersionMeta>;
     composingPrompt: boolean;
-    stoppingMediaId?: string | null;
+    /** 当前正在停止中的媒体任务 ID 集合（每个任务独立并发取消）。 */
+    stoppingMediaIds?: ReadonlySet<string>;
     onOpenBigPreview: () => void;
     onMentionInAgent: (shotId: string) => void;
     onComposePrompt: (shot: ComicDramaShot, options?: { instruction?: string; mode?: "regenerate" | "refine" }) => void;
@@ -69,7 +70,7 @@ export function UnifiedShotInspector({
     assetImageByVersionId,
     assetVersionMetaMap,
     composingPrompt,
-    stoppingMediaId,
+    stoppingMediaIds,
     onOpenBigPreview,
     onMentionInAgent,
     onComposePrompt,
@@ -303,7 +304,7 @@ export function UnifiedShotInspector({
                         <img src={mediaUrl} alt={`镜头 #${shot.shotNumber}`} className="h-full w-full object-contain" />
                     ) : media?.status === "processing" || media?.status === "queued" ? (
                         (() => {
-                            const stopping = stoppingMediaId === media.id;
+                            const stopping = Boolean(stoppingMediaIds?.has(media.id));
                             const isQueued = media.status === "queued";
                             const statusText = stopping ? "正在停止…" : isQueued ? "排队等待中" : "视频渲染中";
                             return (
@@ -330,7 +331,7 @@ export function UnifiedShotInspector({
                                     {media.taskId && onStopVideo ? (
                                         <button
                                             type="button"
-                                            disabled={Boolean(stoppingMediaId && !stopping)}
+                                            disabled={stopping}
                                             onClick={() => onStopVideo(media)}
                                             className="relative z-10 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--studio-line-strong)] bg-[color-mix(in_srgb,var(--studio-surface)_86%,transparent)] px-3 py-1 text-[11px]! font-medium leading-none text-[var(--studio-text)]! transition-colors hover:border-[color-mix(in_srgb,var(--studio-danger)_55%,var(--studio-line))] hover:bg-[color-mix(in_srgb,var(--studio-danger)_12%,var(--studio-surface))] hover:text-[var(--studio-danger)]! disabled:cursor-not-allowed disabled:opacity-55"
                                         >

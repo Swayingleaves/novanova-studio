@@ -1,5 +1,6 @@
 package com.novanovastudio.service;
 
+import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentSessionService;
 import com.novanovastudio.common.BusinessException;
@@ -156,7 +157,7 @@ public class ComicDramaPipelineService {
                         return repository.saveEpisodePipeline(user.id(), created)
                                 .then(persistPipelineCardMessage(user.id(), created, request.suggestionKey()))
                                 .thenReturn(created)
-                                .doOnSuccess(pipeline -> launchAsync(user, scope, pipeline, false));
+                                .doOnSuccess(pipeline -> launchAsync(user, scope, pipeline, false, false));
                     }));
         }));
     }
@@ -185,11 +186,54 @@ public class ComicDramaPipelineService {
                                         return Mono.error(new BusinessException(ErrorCode.BUSINESS_ERROR, "当前分集已有一键出集任务正在运行"));
                                     }
                                     JSONObject progress = copyProgress(pipeline.progress());
-                                    progress.put("message", "已确认，继续生成提示词与镜头视频...");
-                                    ComicDramaDtos.EpisodePipeline resumed = withState(pipeline, "prompts", "running", progress, "");
+                                    boolean awaitingVideos = "videos".equals(pipeline.currentStep())
+                                            || "videos".equals(progress.getString("awaitingStage"));
+                                    JSONObject nextConfig = copyConfig(pipeline.config());
+                                    String nextStep;
+                                    if (awaitingVideos) {
+                                        if (StringUtils.hasText(request.videoModel())) {
+                                            nextConfig.put("videoModel", request.videoModel().trim());
+                                        }
+                                        if (StringUtils.hasText(request.videoSize())) {
+                                            nextConfig.put("videoSize", request.videoSize().trim());
+                                        }
+                                        if (StringUtils.hasText(request.videoResolution())) {
+                                            nextConfig.put("videoResolution", request.videoResolution().trim());
+                                        }
+                                        if (request.generateAudio() != null) {
+                                            nextConfig.put("generateAudio", request.generateAudio());
+                                        }
+                                        if (request.targetShotIds() != null && !request.targetShotIds().isEmpty()) {
+                                            List<String> distinctIds = request.targetShotIds().stream()
+                                                    .filter(StringUtils::hasText)
+                                                    .map(String::trim)
+                                                    .distinct()
+                                                    .toList();
+                                            if (!distinctIds.isEmpty()) {
+                                                nextConfig.put("selectedVideoShotIds", new JSONArray(distinctIds));
+                                            }
+                                        }
+                                        if (!StringUtils.hasText(nextConfig.getString("videoModel"))) {
+                                            return Mono.error(new BusinessException(ErrorCode.PARAM_MISSING, "生成镜头视频缺少视频模型配置"));
+                                        }
+                                        progress.remove("awaitingStage");
+                                        JSONObject steps = progress.getJSONObject("steps");
+                                        steps.put("videos", "running");
+                                        JSONObject stepMessages = progress.getJSONObject("stepMessages");
+                                        stepMessages.put("videos", "已确认视频配置，正在批量生成镜头视频...");
+                                        progress.put("message", "已确认视频配置，正在批量生成镜头视频...");
+                                        nextStep = "videos";
+                                    } else {
+                                        progress.put("message", "已确认，继续合成提示词...");
+                                        nextStep = "prompts";
+                                    }
+                                    ComicDramaDtos.EpisodePipeline resumed = new ComicDramaDtos.EpisodePipeline(
+                                            pipeline.id(), pipeline.projectId(), pipeline.episodeId(),
+                                            pipeline.executionMode(), nextStep, "running",
+                                            nextConfig, progress, "", pipeline.createdAt(), OffsetDateTime.now());
                                     return repository.saveEpisodePipeline(user.id(), resumed)
                                             .thenReturn(resumed)
-                                            .doOnSuccess(saved -> launchAsync(user, scope, saved, true));
+                                            .doOnSuccess(saved -> launchAsync(user, scope, saved, true, awaitingVideos));
                                 });
                     });
         }));
@@ -217,10 +261,11 @@ public class ComicDramaPipelineService {
     }
 
     /** 在独立弹性线程池启动流水线，并携带当前用户与团队作用域上下文。 */
-    private void launchAsync(CurrentUser user, TeamScope scope, ComicDramaDtos.EpisodePipeline initial, boolean skipBeforePause) {
+    private void launchAsync(CurrentUser user, TeamScope scope, ComicDramaDtos.EpisodePipeline initial,
+                             boolean skipBeforePause, boolean skipVideoConfirm) {
         Context executionContext = scope.apply(Context.empty()).put(CurrentUserProvider.CURRENT_USER_CONTEXT_KEY, user);
         AtomicReference<Disposable> ref = new AtomicReference<>();
-        Disposable disposable = executePipeline(user.id(), initial, skipBeforePause)
+        Disposable disposable = executePipeline(user.id(), initial, skipBeforePause, skipVideoConfirm)
                 .contextWrite(executionContext)
                 .subscribeOn(Schedulers.boundedElastic())
                 .doFinally(signal -> {
@@ -240,7 +285,8 @@ public class ComicDramaPipelineService {
     }
 
     /** 顺序推进各个流水线阶段。 */
-    private Mono<Void> executePipeline(Long userId, ComicDramaDtos.EpisodePipeline initial, boolean skipBeforePause) {
+    private Mono<Void> executePipeline(Long userId, ComicDramaDtos.EpisodePipeline initial,
+                                       boolean skipBeforePause, boolean skipVideoConfirm) {
         Mono<ComicDramaDtos.EpisodePipeline> chain = Mono.just(initial);
         if (!skipBeforePause) {
             chain = chain
@@ -249,7 +295,8 @@ public class ComicDramaPipelineService {
                     .flatMap(p -> maybePauseForReview(userId, p));
         }
         return chain
-                .flatMap(p -> "running".equals(p.status()) ? runPromptStage(userId, p) : Mono.just(p))
+                .flatMap(p -> "running".equals(p.status()) && !skipVideoConfirm ? runPromptStage(userId, p) : Mono.just(p))
+                .flatMap(p -> "running".equals(p.status()) && !skipVideoConfirm ? prepareVideoConfirmationStage(userId, p) : Mono.just(p))
                 .flatMap(p -> "running".equals(p.status()) ? runVideoStage(userId, p) : Mono.just(p))
                 .flatMap(p -> {
                     if (!"running".equals(p.status())) {
@@ -377,20 +424,48 @@ public class ComicDramaPipelineService {
         });
     }
 
-    /** 关键节点确认停顿：review 模式在进入批量提示词和视频前暂停，给创作者检查镜头与角色图的机会。 */
+    /** 关键节点确认停顿：review 模式在进入批量提示词前暂停；仅包含视频阶段时统一交由视频确认卡片处理。 */
     private Mono<ComicDramaDtos.EpisodePipeline> maybePauseForReview(Long userId, ComicDramaDtos.EpisodePipeline pipeline) {
         if (!"review".equals(pipeline.executionMode())) {
             return Mono.just(pipeline);
         }
         boolean ranFrontSteps = "completed".equals(stepState(pipeline, "split")) || "completed".equals(stepState(pipeline, "assets"));
-        boolean hasLaterSteps = pipeline.config().getBooleanValue("includePrompts") || pipeline.config().getBooleanValue("includeVideos");
-        if (!ranFrontSteps || !hasLaterSteps) {
+        if (!ranFrontSteps || !pipeline.config().getBooleanValue("includePrompts")) {
             return Mono.just(pipeline);
         }
         JSONObject progress = copyProgress(pipeline.progress());
         progress.put("percent", 48);
-        progress.put("message", "分镜与资产图已就绪，请检查后点击「继续生成视频」");
+        progress.put("message", "分镜与资产图已就绪，请检查后点击「继续合成提示词」");
         return persistStep(userId, pipeline, "paused", "paused", progress);
+    }
+
+    /** 视频阶段前的强制确认：暂停并向助手会话发送与「批量生视频」一致的配置确认卡片。 */
+    private Mono<ComicDramaDtos.EpisodePipeline> prepareVideoConfirmationStage(Long userId, ComicDramaDtos.EpisodePipeline pipeline) {
+        if (!pipeline.config().getBooleanValue("includeVideos")) {
+            return Mono.just(pipeline);
+        }
+        return comicDramaService.getWorkspace(pipeline.projectId()).flatMap(workspace -> {
+            List<ComicDramaDtos.Shot> shots = filterEpisodeShots(workspace, pipeline.episodeId());
+            if (shots.isEmpty()) {
+                JSONObject progress = updateProgress(pipeline, "videos", "skipped", 86, "当前分集暂无镜头，已跳过");
+                return persistStep(userId, pipeline, "videos", "running", progress);
+            }
+            return findPendingVideoShotIds(pipeline.projectId(), workspace, shots).flatMap(pendingShotIds -> {
+                if (pendingShotIds.isEmpty()) {
+                    JSONObject progress = updateProgress(pipeline, "videos", "skipped", 86, "本集镜头视频均已最新，已跳过");
+                    return persistStep(userId, pipeline, "videos", "running", progress);
+                }
+                JSONObject progress = updateProgress(pipeline, "videos", "paused", 68,
+                        "前置步骤已就绪，请确认批量生成 " + pendingShotIds.size() + " 个镜头视频的模型与参数");
+                progress.put("awaitingStage", "videos");
+                progress.put("pendingVideoShotIds", new JSONArray(pendingShotIds));
+                JSONObject stepMessages = progress.getJSONObject("stepMessages");
+                stepMessages.put("videos", "待确认批量生成 " + pendingShotIds.size() + " 个镜头视频，请选择视频模型与参数");
+                return persistStep(userId, pipeline, "videos", "paused", progress)
+                        .flatMap(paused -> persistVideoConfirmCardMessage(userId, paused, pendingShotIds, shots.size())
+                                .thenReturn(paused));
+            });
+        });
     }
 
     /** 阶段3：为本集缺少已采用最终提示词（或因补齐资产图/修改设定已过期）的镜头批量合成提示词。 */
@@ -435,7 +510,50 @@ public class ComicDramaPipelineService {
         });
     }
 
-    /** 阶段4：为本集尚未完成视频或视频已过期（上游变更/补图/参考图变动/提示词更新）的镜头批量创建视频任务并等待渲染完成，随后对齐自动字幕时长。 */
+    /** 扫描当前分集需要生成或重生成视频的镜头 ID（缺失有效视频或已过期）。 */
+    private Mono<List<String>> findPendingVideoShotIds(
+            String projectId, ComicDramaDtos.Workspace workspace, List<ComicDramaDtos.Shot> shots) {
+        Map<String, ComicDramaDtos.PromptVersion> adoptedByShot = new LinkedHashMap<>();
+        for (ComicDramaDtos.PromptVersion version : workspace.promptVersions()) {
+            if (!"adopted".equals(version.status())) {
+                continue;
+            }
+            ComicDramaDtos.PromptVersion existing = adoptedByShot.get(version.shotId());
+            if (existing == null || version.versionNumber() > existing.versionNumber()) {
+                adoptedByShot.put(version.shotId(), version);
+            }
+        }
+        Map<String, ComicDramaDtos.MediaResult> latestVideoByShot = new LinkedHashMap<>();
+        for (ComicDramaDtos.MediaResult media : workspace.media()) {
+            if (!"shot".equals(media.targetType()) || !"video".equals(media.mediaType())
+                    || (!"completed".equals(media.status()) && !"needsUpdate".equals(media.status()))) {
+                continue;
+            }
+            ComicDramaDtos.MediaResult existing = latestVideoByShot.get(media.targetId());
+            if (existing == null || (media.adopted() && !existing.adopted())
+                    || (media.adopted() == existing.adopted()
+                            && media.createdAt() != null
+                            && (existing.createdAt() == null || media.createdAt().isAfter(existing.createdAt())))) {
+                latestVideoByShot.put(media.targetId(), media);
+            }
+        }
+        List<String> allShotIds = shots.stream().map(ComicDramaDtos.Shot::id).toList();
+        return repository.listShotReferencesForVideoByShotIds(projectId, allShotIds)
+                .defaultIfEmpty(Map.of())
+                .map(refsByShot -> shots.stream()
+                        .map(ComicDramaDtos.Shot::id)
+                        .filter(id -> {
+                            ComicDramaDtos.MediaResult video = latestVideoByShot.get(id);
+                            if (video == null) {
+                                return true;
+                            }
+                            return ComicDramaPromptReferences.evaluateVideoStale(
+                                    video, adoptedByShot.get(id), refsByShot.getOrDefault(id, List.of())).stale();
+                        })
+                        .toList());
+    }
+
+    /** 阶段4：按用户确认的模型与参数为目标镜头批量创建视频任务并等待渲染完成，随后对齐自动字幕时长。 */
     private Mono<ComicDramaDtos.EpisodePipeline> runVideoStage(Long userId, ComicDramaDtos.EpisodePipeline pipeline) {
         if (!pipeline.config().getBooleanValue("includeVideos")) {
             return Mono.just(pipeline);
@@ -446,45 +564,19 @@ public class ComicDramaPipelineService {
                 JSONObject progress = updateProgress(pipeline, "videos", "skipped", 86, "当前分集暂无镜头，已跳过");
                 return persistStep(userId, pipeline, "videos", "running", progress);
             }
-            Map<String, ComicDramaDtos.PromptVersion> adoptedByShot = new LinkedHashMap<>();
-            for (ComicDramaDtos.PromptVersion version : workspace.promptVersions()) {
-                if (!"adopted".equals(version.status())) {
-                    continue;
-                }
-                ComicDramaDtos.PromptVersion existing = adoptedByShot.get(version.shotId());
-                if (existing == null || version.versionNumber() > existing.versionNumber()) {
-                    adoptedByShot.put(version.shotId(), version);
-                }
+            JSONArray selectedIdsJson = pipeline.config().getJSONArray("selectedVideoShotIds");
+            Mono<List<String>> targetShotIdsMono;
+            if (selectedIdsJson != null && !selectedIdsJson.isEmpty()) {
+                Set<String> allowedIds = new LinkedHashSet<>(selectedIdsJson.toJavaList(String.class));
+                List<String> orderedSelected = shots.stream()
+                        .map(ComicDramaDtos.Shot::id)
+                        .filter(allowedIds::contains)
+                        .toList();
+                targetShotIdsMono = Mono.just(orderedSelected);
+            } else {
+                targetShotIdsMono = findPendingVideoShotIds(pipeline.projectId(), workspace, shots);
             }
-            Map<String, ComicDramaDtos.MediaResult> latestVideoByShot = new LinkedHashMap<>();
-            for (ComicDramaDtos.MediaResult media : workspace.media()) {
-                if (!"shot".equals(media.targetType()) || !"video".equals(media.mediaType())
-                        || (!"completed".equals(media.status()) && !"needsUpdate".equals(media.status()))) {
-                    continue;
-                }
-                ComicDramaDtos.MediaResult existing = latestVideoByShot.get(media.targetId());
-                if (existing == null || (media.adopted() && !existing.adopted())
-                        || (media.adopted() == existing.adopted()
-                                && media.createdAt() != null
-                                && (existing.createdAt() == null || media.createdAt().isAfter(existing.createdAt())))) {
-                    latestVideoByShot.put(media.targetId(), media);
-                }
-            }
-            List<String> allShotIds = shots.stream().map(ComicDramaDtos.Shot::id).toList();
-            return repository.listShotReferencesForVideoByShotIds(pipeline.projectId(), allShotIds)
-                    .defaultIfEmpty(Map.of())
-                    .flatMap(refsByShot -> {
-                        List<String> targetShotIds = shots.stream()
-                                .map(ComicDramaDtos.Shot::id)
-                                .filter(id -> {
-                                    ComicDramaDtos.MediaResult video = latestVideoByShot.get(id);
-                                    if (video == null) {
-                                        return true;
-                                    }
-                                    return ComicDramaPromptReferences.evaluateVideoStale(
-                                            video, adoptedByShot.get(id), refsByShot.getOrDefault(id, List.of())).stale();
-                                })
-                                .toList();
+            return targetShotIdsMono.flatMap(targetShotIds -> {
                         if (targetShotIds.isEmpty()) {
                             JSONObject progress = updateProgress(pipeline, "videos", "skipped", 86, "本集镜头视频均已最新，已跳过");
                             return persistStep(userId, pipeline, "videos", "running", progress);
@@ -502,6 +594,10 @@ public class ComicDramaPipelineService {
                         settings.put("resolution", StringUtils.hasText(pipeline.config().getString("videoResolution"))
                                 ? pipeline.config().getString("videoResolution") : "720p");
                         settings.put("usePlannedShotDuration", true);
+                        Object generateAudio = pipeline.config().get("generateAudio");
+                        if (generateAudio instanceof Boolean audioEnabled) {
+                            settings.put("generateAudio", audioEnabled);
+                        }
                         return persistStep(userId, pipeline, "videos", "running", progress)
                                 .flatMap(running -> comicDramaService.createGenerationTask(new ComicDramaDtos.CreateGenerationTaskRequest(
                                                 pipeline.projectId(), workspace.revision(), "shot", targetShotIds, videoModel, settings, true))
@@ -690,6 +786,53 @@ public class ComicDramaPipelineService {
         progress.put("steps", new JSONObject());
         progress.put("stepMessages", new JSONObject());
         return progress;
+    }
+
+    /** 向项目制片助手会话写入待确认批量生成镜头视频的卡片记录，写入失败不阻断暂停流程。 */
+    private Mono<Void> persistVideoConfirmCardMessage(
+            Long userId,
+            ComicDramaDtos.EpisodePipeline pipeline,
+            List<String> pendingShotIds,
+            int totalShotCount) {
+        if (agentService == null || sessionService == null) {
+            return Mono.empty();
+        }
+        return agentService.ensureSessionIdForOperation(userId, pipeline.projectId())
+                .flatMap(sessionId -> {
+                    String title = "待确认 · 批量生成镜头视频";
+                    String description = "本集前置步骤已就绪，待生成 " + pendingShotIds.size()
+                            + " 个镜头视频。请点击下方按钮选择生成模型、比例、清晰度与目标镜头后确认生成。";
+                    String messageId = UUID.randomUUID().toString();
+                    String recordId = "pipeline_video_confirm_" + pipeline.id();
+
+                    Map<String, Object> confirmMeta = new LinkedHashMap<>();
+                    confirmMeta.put("pipelineId", pipeline.id());
+                    confirmMeta.put("episodeId", pipeline.episodeId());
+                    confirmMeta.put("shotIds", pendingShotIds);
+                    confirmMeta.put("totalShotCount", totalShotCount);
+
+                    Map<String, Object> eventCard = new LinkedHashMap<>();
+                    eventCard.put("title", title);
+                    eventCard.put("description", description);
+                    eventCard.put("outcome", "done");
+                    eventCard.put("pipelineVideoConfirm", confirmMeta);
+
+                    JSONObject meta = new JSONObject();
+                    meta.put("kind", "comicDramaCard");
+                    meta.put("recordId", recordId);
+                    meta.put("eventCard", eventCard);
+
+                    return sessionService.appendAssistantMessage(sessionId, messageId, title, meta.toJSONString());
+                })
+                .onErrorResume(err -> {
+                    log.warn("写入一键出集视频确认卡片失败: pipelineId={}, message={}", pipeline.id(), err.getMessage());
+                    return Mono.empty();
+                });
+    }
+
+    /** 浅拷贝配置对象，避免 HTTP 线程与后台执行线程共享可变 JSONObject。 */
+    private JSONObject copyConfig(JSONObject source) {
+        return source == null ? new JSONObject() : new JSONObject(source);
     }
 
     /** 深拷贝 progress 及其嵌套 steps / stepMessages，避免 HTTP 序列化与后台线程共享可变 JSONObject。 */

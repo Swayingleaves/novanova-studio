@@ -8,11 +8,15 @@ import {
     collectConfirmedSuggestionKeys,
     formatCardErrorMessage,
     formatSplitConfigDetails,
+    isPipelineAwaitingVideoConfirm,
     mergePersistedAgentMessages,
     parseComicDramaMessageMeta,
     pipelineCardRecordId,
+    pipelineVideoConfirmCardRecordId,
+    readPipelinePendingVideoShotIds,
     resolveMediaTrackerState,
     resolvePipelineTrackerState,
+    resolvePipelineVideoConfirmState,
 } from "./agent-card-history";
 
 test("parseComicDramaMessageMeta 能安全解析合法 JSON 并对非法内容返回空对象", () => {
@@ -402,4 +406,68 @@ test("buildPipelineTrackerCard 与 resolvePipelineTrackerState 正确派生 6 �
     const dupCard2 = { ...dupCard, id: "local_dup_2" };
     const merged = mergePersistedAgentMessages([], [dupCard, dupCard2]);
     assert.equal(merged.length, 1);
+
+    // 8. 视频阶段 paused 态映射为 warning / 待确认
+    const awaitingVideosPipeline = {
+        ...basePipeline,
+        currentStep: "videos",
+        status: "paused" as const,
+        progress: {
+            percent: 68,
+            awaitingStage: "videos",
+            pendingVideoShotIds: ["s1", "s2"],
+            steps: { split: "completed", assets: "completed", prompts: "completed", videos: "paused" },
+            stepMessages: { videos: "待确认批量生成 2 个镜头视频，请选择视频模型与参数" },
+        },
+    };
+    const videoPaused = resolvePipelineTrackerState(tracker, awaitingVideosPipeline);
+    assert.equal(videoPaused.status, "warning");
+    assert.equal(videoPaused.items[3]?.status, "warning");
+    assert.equal(videoPaused.items[3]?.statusText, "待确认");
+});
+
+test("视频确认卡片辅助函数正确判断待确认、已确认与已取消态", () => {
+    assert.equal(pipelineVideoConfirmCardRecordId("p1"), "pipeline_video_confirm_p1");
+    const confirmMeta = { pipelineId: "p1", episodeId: "ep-1", shotIds: ["s1", "s2"], totalShotCount: 3 };
+    const waiting = {
+        id: "p1",
+        projectId: "proj-1",
+        episodeId: "ep-1",
+        executionMode: "auto" as const,
+        currentStep: "videos",
+        status: "paused" as const,
+        config: { videoModel: "muse2" },
+        progress: { awaitingStage: "videos", pendingVideoShotIds: ["s1", "s2", ""] },
+        errorMessage: "",
+    };
+    assert.equal(isPipelineAwaitingVideoConfirm(waiting), true);
+    assert.deepEqual(readPipelinePendingVideoShotIds(waiting), ["s1", "s2"]);
+    assert.equal(resolvePipelineVideoConfirmState(confirmMeta, waiting).status, "pending");
+
+    const confirmed = resolvePipelineVideoConfirmState(confirmMeta, {
+        ...waiting,
+        status: "running",
+        config: {
+            videoModel: "muse2",
+            videoSize: "16:9",
+            videoResolution: "1080p",
+            generateAudio: true,
+            selectedVideoShotIds: ["s2"],
+        },
+        progress: {},
+    }, { modelLabel: "Muse 2" });
+    assert.equal(confirmed.status, "confirmed");
+    assert.deepEqual(confirmed.details, [
+        "视频模型：Muse 2",
+        "画面规格：16:9 · 1080p",
+        "生成音频：开启",
+        "目标镜头：1 镜",
+    ]);
+
+    const cancelled = resolvePipelineVideoConfirmState(confirmMeta, {
+        ...waiting,
+        status: "canceled",
+        progress: {},
+    });
+    assert.equal(cancelled.status, "cancelled");
 });

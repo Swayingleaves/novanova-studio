@@ -360,9 +360,9 @@ export function EpisodeOneClickModal({
                                 <div className="text-xs font-semibold text-[var(--studio-ink)]">4. 批量生成镜头视频</div>
                                 <div className="mt-0.5 text-xs text-[var(--studio-muted)]">
                                     {needsSplit
-                                        ? "按每个镜头的规划时长自动挂载参考图生成视频"
+                                        ? "前置步骤完成后将在 Nana助手 发送确认卡片，供您选择模型与参数后再开始生成"
                                         : gaps.missingVideoShotIds.length > 0
-                                            ? `待生成 ${gaps.missingVideoShotIds.length} 个未完成/失败镜头的视频`
+                                            ? `待生成 ${gaps.missingVideoShotIds.length} 个镜头视频，开始前将在 Nana助手 发送确认卡片供您选择模型`
                                             : "本集镜头视频已全部完成，自动跳过"}
                                 </div>
                             </div>

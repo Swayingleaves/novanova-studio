@@ -12,6 +12,7 @@ import { Alert, App, Button, Checkbox, Modal, Space, Spin, Tooltip } from "antd"
 import { AlertTriangle, Coins, Maximize2, Pencil, Sparkles } from "lucide-react";
 
 import { VideoSettingsPanel, sizeFromAspectRatio } from "@/features/generation/components/video-settings-panel";
+import { videoAudioParameter } from "@/features/generation/lib/video-audio";
 import { readVideoGenerationConstraintIssue } from "@/features/generation/lib/video-generation-constraints";
 import { ModelPicker } from "@/features/settings/components/model-picker";
 import { modelOptionName, useEffectiveConfig, type VideoGenerationMode } from "@/features/settings/stores/use-config-store";
@@ -38,6 +39,23 @@ type ShotGenerationModalProps = {
     shotIds: string[];
     /** 关闭弹窗 */
     onClose: () => void;
+    /** 可选：批量打开时预勾选的镜头 id（与当前镜头求交集，空则默认全选） */
+    initialSelectedIds?: string[];
+    /** 可选：预填充的模型/比例/清晰度/音频开关（供一键出集视频确认阶段复用） */
+    initialPreset?: {
+        model?: string;
+        size?: string;
+        vquality?: string;
+        generateAudio?: boolean;
+    };
+    /** 可选：自定义确认提交回调（传入时交由外部继续流水线而非直接创建独立任务） */
+    onConfirmSubmit?: (payload: {
+        targetIds: string[];
+        model: string;
+        size: string;
+        resolution: string;
+        generateAudio?: boolean;
+    }) => Promise<void>;
 };
 
 /**
@@ -47,7 +65,14 @@ type ShotGenerationModalProps = {
  * 同一 settings 键名），区别只是目标镜头由当前页面直接给定，因此不需要跳转阶段。
  * 传入多个镜头时按同一套参数批量提交，供分镜板右上角「批量媒体生成」使用。
  */
-export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationModalProps) {
+export function ShotGenerationModal({
+    open,
+    shotIds,
+    onClose,
+    initialSelectedIds,
+    initialPreset,
+    onConfirmSubmit,
+}: ShotGenerationModalProps) {
     const translate = useTranslation();
     const { message, modal } = App.useApp();
     const { handleGenerationError } = useComicDramaErrorGuide();
@@ -68,6 +93,7 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
     const [size, setSize] = useState<string>("16:9");
     const [vquality, setVquality] = useState<string>("720p");
     const [videoSeconds, setVideoSeconds] = useState<string>("5");
+    const [videoAudio, setVideoAudio] = useState<string>("true");
     /** 批量模式下勾选要生成的镜头，打开弹窗时默认全选 */
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [estimatedCredits, setEstimatedCredits] = useState<CreditAmount | null>(null);
@@ -239,15 +265,20 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
     const blockingError = unsupportedError || constraintIssue || estimateError || referenceError;
 
     // 不再写死错误的 image-to-video，交由服务端根据实际参考图与模型能力做确定性路由并写快照
+    const audioParam = useMemo(
+        () => videoAudioParameter({ ...config, videoAudio }, model || config.videoModel, panelVideoMode),
+        [config, videoAudio, model, panelVideoMode],
+    );
     const taskSettings = useMemo(
         () => ({
             mediaType: "video",
             size,
             resolution: vquality,
             ...(isBatch ? { usePlannedShotDuration: true } : { seconds: videoSeconds }),
+            ...audioParam,
             videoGenerationMode: undefined,
         }),
-        [size, vquality, videoSeconds, isBatch]
+        [size, vquality, videoSeconds, isBatch, audioParam]
     );
 
     // 页面加载时预热上次配置，打开弹窗即可同步恢复，避免面板先显示默认值再跳变。
@@ -255,18 +286,29 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
         void loadShotGenerationLastUsedSettings().catch((error) => console.error("读取上次镜头生成配置失败", error));
     }, []);
 
-    // 每次打开默认全选镜头；模型、比例、清晰度优先沿用上次选择，没有记录时回到项目画幅与默认模型配置。
+    // 每次打开默认全选镜头（或按 initialSelectedIds 预勾选）；模型、比例、清晰度优先沿用 initialPreset 或上次选择。
     // 单镜头默认沿用分镜时长；批量由服务端逐镜头使用规划时长。
     useEffect(() => {
         if (!open || shots.length === 0) return;
         const lastUsed = readShotGenerationLastUsedSettingsCache();
-        setSelectedIds(shots.map((shot) => shot.id));
+        const presetSelected = initialSelectedIds && initialSelectedIds.length > 0
+            ? shots.map((shot) => shot.id).filter((id) => initialSelectedIds.includes(id))
+            : [];
+        setSelectedIds(presetSelected.length > 0 ? presetSelected : shots.map((shot) => shot.id));
+        const presetModel = initialPreset?.model && config.videoModels.includes(initialPreset.model)
+            ? initialPreset.model
+            : "";
         // 上次使用的模型可能已被删除或停用，不可用时整组回落到默认配置。
-        setModel(lastUsed.model && config.videoModels.includes(lastUsed.model) ? lastUsed.model : config.videoModel || "");
-    // 跟随项目生产设置的画面方向（9:16 等），并按当前模型换算成它接受的 size 取值
-        setSize(lastUsed.size || sizeFromAspectRatio(config, workspace?.settings.aspectRatio));
-        setVquality(lastUsed.vquality || config.vquality || "720p");
+        setModel(presetModel || (lastUsed.model && config.videoModels.includes(lastUsed.model) ? lastUsed.model : config.videoModel || ""));
+        // 跟随项目生产设置的画面方向（9:16 等），并按当前模型换算成它接受的 size 取值
+        setSize(initialPreset?.size || lastUsed.size || sizeFromAspectRatio(config, workspace?.settings.aspectRatio));
+        setVquality(initialPreset?.vquality || lastUsed.vquality || config.vquality || "720p");
         setVideoSeconds(isBatch ? "5" : String(activeShot?.durationSeconds || config.videoSeconds || "5"));
+        setVideoAudio(
+            typeof initialPreset?.generateAudio === "boolean"
+                ? String(initialPreset.generateAudio)
+                : (config.videoAudio || "true"),
+        );
         setEstimatedCredits(null);
         setEstimateWarnings([]);
         setStalePromptShotIds([]);
@@ -433,6 +475,18 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
         }
         setGenerating(true);
         try {
+            if (onConfirmSubmit) {
+                await onConfirmSubmit({
+                    targetIds,
+                    model,
+                    size,
+                    resolution: vquality,
+                    ...(audioParam.generateAudio !== undefined ? { generateAudio: audioParam.generateAudio } : {}),
+                });
+                rememberShotGenerationSettings({ model, size, vquality });
+                onClose();
+                return;
+            }
             const res = await createGenerationTask({ targetType: "shot", targetIds, model, settings: taskSettings });
             const shotById = new Map(shots.map((shot) => [shot.id, shot]));
             const charged = creditAmount(res.chargedCredits ?? 0);
@@ -475,6 +529,7 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
             setVquality(value);
             rememberShotGenerationSettings({ vquality: value });
         } else if (key === "videoSeconds") setVideoSeconds(value);
+        else if (key === "videoAudio") setVideoAudio(value);
     };
 
     const previewShot = previewShotId ? shots.find((item) => item.id === previewShotId) || null : null;
@@ -745,6 +800,7 @@ export function ShotGenerationModal({ open, shotIds, onClose }: ShotGenerationMo
                                 size,
                                 vquality,
                                 videoSeconds,
+                                videoAudio,
                                 videoGenerationMode: panelVideoMode,
                             }}
                             onConfigChange={handleSettingChange}

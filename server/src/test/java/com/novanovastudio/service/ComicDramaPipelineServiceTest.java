@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.novanovastudio.agent.AgentSessionService;
 import com.novanovastudio.common.BusinessException;
@@ -20,7 +21,10 @@ import com.novanovastudio.dto.ComicDramaDtos;
 import com.novanovastudio.repository.ComicDramaRepository;
 import com.novanovastudio.security.CurrentUser;
 import com.novanovastudio.security.CurrentUserProvider;
+import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -166,5 +170,80 @@ class ComicDramaPipelineServiceTest {
         ComicDramaDtos.EpisodePipeline started = service.startPipeline(request).block();
         assertNotNull(started);
         assertEquals("running", started.status());
+    }
+
+    @Test
+    void resumePipelineAtVideoConfirmPersistsSelectedVideoOptions() {
+        JSONObject progress = new JSONObject();
+        progress.put("percent", 68);
+        progress.put("awaitingStage", "videos");
+        progress.put("pendingVideoShotIds", new JSONArray(List.of("shot-1", "shot-2")));
+        progress.put("steps", new JSONObject());
+        progress.put("stepMessages", new JSONObject());
+
+        JSONObject config = new JSONObject();
+        config.put("includeVideos", true);
+        config.put("videoModel", "old-model");
+
+        ComicDramaDtos.EpisodePipeline pausedVideos = new ComicDramaDtos.EpisodePipeline(
+                "pipe-vid", "project-1", "ep-1", "auto",
+                "videos", "paused", config, progress, "",
+                OffsetDateTime.now(), OffsetDateTime.now());
+        when(repository.getEpisodePipeline(1L, "project-1", "pipe-vid")).thenReturn(Mono.just(pausedVideos));
+
+        ComicDramaDtos.EpisodePipeline resumed = service.resumePipeline(
+                new ComicDramaDtos.EpisodePipelineActionRequest(
+                        "project-1", "pipe-vid", "muse2", "9:16", "1080p", Boolean.TRUE, List.of("shot-2", "shot-2")))
+                .block();
+        assertNotNull(resumed);
+        assertEquals("running", resumed.status());
+        assertEquals("videos", resumed.currentStep());
+        assertEquals("muse2", resumed.config().getString("videoModel"));
+        assertEquals("9:16", resumed.config().getString("videoSize"));
+        assertEquals("1080p", resumed.config().getString("videoResolution"));
+        assertEquals(Boolean.TRUE, resumed.config().get("generateAudio"));
+        assertEquals(List.of("shot-2"), resumed.config().getJSONArray("selectedVideoShotIds").toJavaList(String.class));
+        assertTrue(!resumed.progress().containsKey("awaitingStage"));
+    }
+
+    @Test
+    void prepareVideoConfirmationStagePausesAndPersistsConfirmCard() {
+        JSONObject config = new JSONObject();
+        config.put("includeVideos", true);
+        ComicDramaDtos.EpisodePipeline running = new ComicDramaDtos.EpisodePipeline(
+                "pipe-confirm", "project-1", "ep-1", "auto",
+                "prompts", "running", config, new JSONObject(), "",
+                OffsetDateTime.now(), OffsetDateTime.now());
+
+        ComicDramaDtos.Shot shot1 = new ComicDramaDtos.Shot(
+                "shot-1", "ep-1", null, "", 1, 0, BigDecimal.valueOf(5),
+                "近景", "固定", "画面1", "", "", "", "", "", "", false,
+                "normal", List.of(), 1L, null, null);
+        ComicDramaDtos.Workspace workspace = mock(ComicDramaDtos.Workspace.class);
+        when(workspace.shots()).thenReturn(List.of(shot1));
+        when(workspace.promptVersions()).thenReturn(List.of());
+        when(workspace.media()).thenReturn(List.of());
+
+        when(comicDramaService.getWorkspace("project-1")).thenReturn(Mono.just(workspace));
+        when(repository.listShotReferencesForVideoByShotIds(eq("project-1"), eq(List.of("shot-1"))))
+                .thenReturn(Mono.just(Map.of()));
+
+        ComicDramaDtos.EpisodePipeline paused = ReflectionTestUtils.invokeMethod(
+                service, "prepareVideoConfirmationStage", 1L, running) instanceof Mono<?> mono
+                ? (ComicDramaDtos.EpisodePipeline) mono.block()
+                : null;
+        assertNotNull(paused);
+        assertEquals("paused", paused.status());
+        assertEquals("videos", paused.currentStep());
+        assertEquals("videos", paused.progress().getString("awaitingStage"));
+
+        ArgumentCaptor<String> metaCaptor = ArgumentCaptor.forClass(String.class);
+        verify(sessionService).appendAssistantMessage(
+                eq("session-1"), anyString(), eq("待确认 · 批量生成镜头视频"), metaCaptor.capture());
+        JSONObject meta = JSON.parseObject(metaCaptor.getValue());
+        assertEquals("pipeline_video_confirm_pipe-confirm", meta.getString("recordId"));
+        JSONObject confirm = meta.getJSONObject("eventCard").getJSONObject("pipelineVideoConfirm");
+        assertNotNull(confirm);
+        assertEquals(List.of("shot-1"), confirm.getJSONArray("shotIds").toJavaList(String.class));
     }
 }

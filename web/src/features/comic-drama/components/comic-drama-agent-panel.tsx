@@ -7,7 +7,7 @@ import { AtSign, ChevronDown, Clapperboard, MessageSquarePlus, Sparkles, X } fro
 
 import { useTranslation } from "@/features/locale/use-translation";
 import { ModelPicker } from "@/features/settings/components/model-picker";
-import { useEffectiveConfig } from "@/features/settings/stores/use-config-store";
+import { modelOptionName, useEffectiveConfig } from "@/features/settings/stores/use-config-store";
 import { updateAgentSessionSkills, type AgentTimelineItem } from "@/services/api/canvas-agent";
 import { AgentSkillChips, AgentSkillSelector, resolveSelectedSkillsByIds } from "@/features/skill-market/components/agent-skill-selector";
 import {
@@ -52,10 +52,13 @@ import {
 } from "../lib/narrative-rhythm";
 import {
     collectConfirmedSuggestionKeys,
+    isPipelineAwaitingVideoConfirm,
     parseComicDramaMessageMeta,
     pipelineCardRecordId,
+    pipelineVideoConfirmCardRecordId,
     resolveMediaTrackerState,
     resolvePipelineTrackerState,
+    resolvePipelineVideoConfirmState,
     type ComicDramaAgentCardAction,
     type ComicDramaPipelineTracker,
 } from "../lib/agent-card-history";
@@ -99,10 +102,12 @@ type ComicDramaAgentPanelProps = {
     onRetryComposePrompts?: (shotIds: string[], model?: string) => void;
     /** 从资产图/视频追踪卡片停止单个排队中或渲染中任务。 */
     onStopMedia?: (media: ComicDramaMediaResult) => void | Promise<void>;
-    /** 当前正在停止中的媒体任务 ID（用于行级停止按钮 loading 与防连点）。 */
-    stoppingMediaId?: string | null;
+    /** 当前正在停止中的媒体任务 ID 集合（每个任务独立并发取消，用于行级停止按钮 loading 与防连点）。 */
+    stoppingMediaIds?: ReadonlySet<string>;
     /** 打开指定分集的一键出集弹窗（失败或已停止后点击「继续出集」）。 */
     onOpenOneClickForEpisode?: (episodeId?: string | null) => void;
+    /** 打开与「批量生视频」一致的配置弹窗以确认一键出集最后一步的视频生成。 */
+    onOpenPipelineVideoConfirm?: (pipeline: ComicDramaEpisodePipeline) => void;
 };
 
 /** 漫剧工作台右侧 Nana助手对话面板（与画布 Nana助手保持一致的视觉、任务卡片与弹簧对话动效）。 */
@@ -119,8 +124,9 @@ export function ComicDramaAgentPanel({
     onPreviewPromptShot,
     onRetryComposePrompts,
     onStopMedia,
-    stoppingMediaId = null,
+    stoppingMediaIds,
     onOpenOneClickForEpisode,
+    onOpenPipelineVideoConfirm,
 }: ComicDramaAgentPanelProps) {
     const router = useRouter();
     const translate = useTranslation();
@@ -146,6 +152,7 @@ export function ComicDramaAgentPanel({
     const pipelineActionId = useComicDramaStore((state) => state.pipelineActionId);
     const setPipelineActionId = useComicDramaStore((state) => state.setPipelineActionId);
     const setAgentSplittingEpisodeId = useComicDramaStore((state) => state.setAgentSplittingEpisodeId);
+    const agentHistorySyncNonce = useComicDramaStore((state) => state.agentHistorySyncNonce);
     const requestEpisodeExportView = useComicDramaStore((state) => state.requestEpisodeExportView);
     const updateAgentEvent = useComicDramaStore((state) => state.updateAgentEvent);
     const removeAgentEvent = useComicDramaStore((state) => state.removeAgentEvent);
@@ -408,6 +415,13 @@ export function ComicDramaAgentPanel({
     }, [attachActiveTurn, bindSession, getOpenSeq, reloadWorkspace, setActiveOperations, setAgentHistoryMessages, setEpisodePipelines, setPendingQuestion]);
     syncSessionHistoryRef.current = syncSessionHistory;
 
+    const prevHistorySyncNonceRef = useRef(agentHistorySyncNonce);
+    useEffect(() => {
+        if (!projectId || agentHistorySyncNonce <= prevHistorySyncNonceRef.current) return;
+        prevHistorySyncNonceRef.current = agentHistorySyncNonce;
+        void syncSessionHistoryRef.current(projectId, false);
+    }, [agentHistorySyncNonce, projectId]);
+
     useEffect(() => {
         if (!projectId) return;
         let cancelled = false;
@@ -568,9 +582,15 @@ export function ComicDramaAgentPanel({
                         type="primary"
                         loading={busy}
                         disabled={Boolean(pipelineActionId && !busy)}
-                        onClick={() => void handleResumePipelineCard(tracker.pipelineId)}
+                        onClick={() => {
+                            if (livePipeline && isPipelineAwaitingVideoConfirm(livePipeline) && onOpenPipelineVideoConfirm) {
+                                onOpenPipelineVideoConfirm(livePipeline);
+                            } else {
+                                void handleResumePipelineCard(tracker.pipelineId);
+                            }
+                        }}
                     >
-                        继续生成视频
+                        {isPipelineAwaitingVideoConfirm(livePipeline) ? "选择模型并确认生成" : "继续合成提示词"}
                     </Button>
                 </div>
             </div>
@@ -991,6 +1011,73 @@ export function ComicDramaAgentPanel({
                             const meta = parseComicDramaMessageMeta(item.meta);
                             const eventCard = meta.eventCard;
                             if (eventCard) {
+                                if (eventCard.pipelineVideoConfirm) {
+                                    const confirmMeta = eventCard.pipelineVideoConfirm;
+                                    const stableKey = meta.recordId || pipelineVideoConfirmCardRecordId(confirmMeta.pipelineId);
+                                    const livePipeline = episodePipelines[confirmMeta.pipelineId];
+                                    const rawVideoModel = typeof livePipeline?.config?.videoModel === "string"
+                                        ? livePipeline.config.videoModel
+                                        : "";
+                                    const confirmState = resolvePipelineVideoConfirmState(confirmMeta, livePipeline, {
+                                        modelLabel: rawVideoModel ? modelOptionName(rawVideoModel) : undefined,
+                                    });
+                                    const busy = pipelineActionId === confirmMeta.pipelineId;
+                                    return (
+                                        <Fragment key={stableKey}>
+                                            <NanaApprovalCard
+                                                title={eventCard.title}
+                                                description={eventCard.description}
+                                                variant={
+                                                    confirmState.status === "confirmed"
+                                                        ? "done"
+                                                        : confirmState.status
+                                                }
+                                                badge={
+                                                    confirmState.status === "confirmed"
+                                                        ? "已确认"
+                                                        : confirmState.status === "cancelled"
+                                                            ? "已取消"
+                                                            : "待确认"
+                                                }
+                                                actions={
+                                                    confirmState.status === "pending" ? (
+                                                        <div className="flex items-center gap-1.5">
+                                                            <Button
+                                                                size="small"
+                                                                loading={busy}
+                                                                disabled={Boolean(pipelineActionId && !busy)}
+                                                                onClick={() => void handleCancelPipelineCard(confirmMeta.pipelineId)}
+                                                            >
+                                                                暂不生成
+                                                            </Button>
+                                                            <Button
+                                                                size="small"
+                                                                type="primary"
+                                                                disabled={Boolean(pipelineActionId && !busy) || !livePipeline || !onOpenPipelineVideoConfirm}
+                                                                onClick={() => {
+                                                                    if (livePipeline && onOpenPipelineVideoConfirm) {
+                                                                        onOpenPipelineVideoConfirm(livePipeline);
+                                                                    }
+                                                                }}
+                                                            >
+                                                                选择模型并确认生成
+                                                            </Button>
+                                                        </div>
+                                                    ) : undefined
+                                                }
+                                            >
+                                                {confirmState.details.length > 0 ? (
+                                                    <ul className="m-0 list-disc space-y-1 pl-4 text-xs text-[var(--studio-muted)]">
+                                                        {confirmState.details.map((line, index) => (
+                                                            <li key={index}>{line}</li>
+                                                        ))}
+                                                    </ul>
+                                                ) : null}
+                                            </NanaApprovalCard>
+                                            {renderAttached()}
+                                        </Fragment>
+                                    );
+                                }
                                 if (eventCard.pipelineTracker) {
                                     const stableKey = meta.recordId || pipelineCardRecordId(eventCard.pipelineTracker.pipelineId);
                                     const livePipeline = episodePipelines[eventCard.pipelineTracker.pipelineId];
@@ -1028,8 +1115,8 @@ export function ComicDramaAgentPanel({
                                                                 size="small"
                                                                 type="text"
                                                                 danger
-                                                                loading={stoppingMediaId === row.media.id}
-                                                                disabled={Boolean(stoppingMediaId) || !row.media.taskId}
+                                                                loading={Boolean(stoppingMediaIds?.has(row.media.id))}
+                                                                disabled={Boolean(stoppingMediaIds?.has(row.media.id)) || !row.media.taskId}
                                                                 className="h-5! px-1.5! text-[11px]!"
                                                                 onClick={() => void onStopMedia(row.media!)}
                                                             >

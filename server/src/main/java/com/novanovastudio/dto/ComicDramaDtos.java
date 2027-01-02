@@ -817,6 +817,15 @@ public final class ComicDramaDtos {
 
     /** 继续或取消单集一键出集流水线请求。 */
     public record EpisodePipelineActionRequest(@NotBlank @Size(max = 64) String projectId,
-                                               @NotBlank @Size(max = 64) String pipelineId) {
+                                               @NotBlank @Size(max = 64) String pipelineId,
+                                               @Size(max = 256) String videoModel,
+                                               @Size(max = 32) String videoSize,
+                                               @Size(max = 32) String videoResolution,
+                                               Boolean generateAudio,
+                                               List<@NotBlank @Size(max = 64) String> targetShotIds) {
+        /** 保留不携带视频确认参数的两参数构造方式。 */
+        public EpisodePipelineActionRequest(String projectId, String pipelineId) {
+            this(projectId, pipelineId, null, null, null, null, null);
+        }
     }
 }
