@@ -68,7 +68,7 @@ import { applyCanvasNodeConfig, centeredNodeFrame, generationNodeSize, videoSour
 import { canComposeVideo, readVideoCompositionConnectionError, synchronizeVideoCompositionInputs } from "../domain/video-composition";
 import { arrangeCanvasLayout } from "../domain/canvas-layout";
 import { canvasNodeContainsPoint, isBatchConnectionSourceNode, planBatchNodesToVideoConnections, readCanvasNodesBounds } from "../domain/canvas-batch-connection";
-import { analyzeCanvasSelection, collectBatchMissingReferences, formatBatchDownloadSize, indexUploadedAudioReferences, isBatchVideoPromptSatisfied, resolveUploadedAudioReference, type CanvasBatchExecutableNode } from "../domain/canvas-selection-batch";
+import { analyzeCanvasSelection, collectBatchMissingReferences, computeSelectionGroupConnectAnchors, formatBatchDownloadSize, indexUploadedAudioReferences, isBatchVideoPromptSatisfied, resolveUploadedAudioReference, type CanvasBatchExecutableNode } from "../domain/canvas-selection-batch";
 import { executeCanvasBatchDownload } from "../services/canvas-batch-download";
 import { CanvasSelectionToolbarHost } from "../components/canvas-selection-toolbar";
 import { createFirstLastFrameVideoTemplate } from "../domain/canvas-first-last-frame-template";
@@ -7190,6 +7190,10 @@ function CanvasWorkspacePage() {
             }),
         [hiddenBatchNodeIds, isNodeBusyForSelection, nodes, selectedNodeIds, uploadingNodeIds],
     );
+    const groupConnectAnchorWorldBounds = useMemo(() => {
+        if (!selectedSourceWorldBounds) return null;
+        return selectionSummary.worldBounds ?? selectedSourceWorldBounds;
+    }, [selectedSourceWorldBounds, selectionSummary.worldBounds]);
 
     // 多选至少 2 个可见节点时收起单节点提示面板和悬停工具栏，避免与多选浮动工具栏冲突。
     useEffect(() => {
@@ -7240,19 +7244,14 @@ function CanvasWorkspacePage() {
         event.stopPropagation();
         event.currentTarget.setPointerCapture(event.pointerId);
         const currentViewport = viewportRef.current;
-        const bounds = selectedSourceWorldBounds
-            ? {
-                  left: currentViewport.x + selectedSourceWorldBounds.left * currentViewport.k,
-                  top: currentViewport.y + selectedSourceWorldBounds.top * currentViewport.k,
-                  width: selectedSourceWorldBounds.width * currentViewport.k,
-                  height: selectedSourceWorldBounds.height * currentViewport.k,
-              }
+        const anchors = groupConnectAnchorWorldBounds
+            ? computeSelectionGroupConnectAnchors(groupConnectAnchorWorldBounds, currentViewport, useCanvasUiStore.getState().nodeTitleFontSize)
             : null;
         setGroupConnectDrag({
             side,
             sourceNodeIds: selectedSourceNodes.map((node) => node.id),
-            startX: bounds ? (side === "left" ? bounds.left : bounds.left + bounds.width) : event.clientX - rect.left,
-            startY: bounds ? bounds.top + bounds.height / 2 : event.clientY - rect.top,
+            startX: anchors ? (side === "left" ? anchors.leftX : anchors.rightX) : event.clientX - rect.left,
+            startY: anchors ? anchors.centerY : event.clientY - rect.top,
             currentX: event.clientX - rect.left,
             currentY: event.clientY - rect.top,
             targetVideoId: null,
@@ -7260,7 +7259,7 @@ function CanvasWorkspacePage() {
         setDialogNodeId(null);
         setContextMenu(null);
         setEdgeDeletePopover(null);
-    }, [selectedSourceNodes, selectedSourceWorldBounds]);
+    }, [groupConnectAnchorWorldBounds, selectedSourceNodes]);
 
     const moveGroupConnect = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
         if (!groupConnectDragRef.current) return;
@@ -8465,9 +8464,11 @@ function CanvasWorkspacePage() {
 
                 {!nodes.length ? <CanvasEmptyHint /> : null}
 
-                {selectedSourceWorldBounds || groupConnectDrag ? (
+                {(groupConnectAnchorWorldBounds && !isBoxSelecting && !selectionBox && !isNodeDragging) || groupConnectDrag ? (
                     <CanvasGroupConnectHost
-                        selectedSourceWorldBounds={selectedSourceWorldBounds}
+                        selectedSourceWorldBounds={
+                            !isBoxSelecting && !selectionBox && !isNodeDragging ? groupConnectAnchorWorldBounds : null
+                        }
                         groupConnectDrag={groupConnectDrag}
                         nodeById={nodeById}
                         startGroupConnect={startGroupConnect}
@@ -9142,13 +9143,9 @@ function CanvasGroupConnectHost({
     const translate = useTranslation();
     const theme = useCanvasTheme();
     const viewport = useCanvasUiStore((state) => state.viewport);
-    const selectedSourceBounds = selectedSourceWorldBounds
-        ? {
-              left: viewport.x + selectedSourceWorldBounds.left * viewport.k,
-              top: viewport.y + selectedSourceWorldBounds.top * viewport.k,
-              width: selectedSourceWorldBounds.width * viewport.k,
-              height: selectedSourceWorldBounds.height * viewport.k,
-          }
+    const nodeTitleFontSize = useCanvasUiStore((state) => state.nodeTitleFontSize);
+    const groupConnectAnchors = selectedSourceWorldBounds
+        ? computeSelectionGroupConnectAnchors(selectedSourceWorldBounds, viewport, nodeTitleFontSize)
         : null;
     const groupConnectPath = useMemo(() => {
         const drag = groupConnectDrag;
@@ -9171,7 +9168,7 @@ function CanvasGroupConnectHost({
 
     return (
         <>
-            {selectedSourceBounds ? (
+            {groupConnectAnchors ? (
                 <div
                     className="pointer-events-none absolute inset-0 z-[115]"
                     style={{ opacity: groupConnectDrag ? 0 : 1, pointerEvents: groupConnectDrag ? "none" : undefined }}
@@ -9183,13 +9180,13 @@ function CanvasGroupConnectHost({
                             type="button"
                             aria-label={translate("canvas.connectSelectedNodesToVideo")}
                             title={translate("canvas.connectSelectedNodesToVideo")}
-                            className="pointer-events-auto absolute grid size-5 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 shadow-md transition hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2"
+                            className="pointer-events-auto absolute grid size-6 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border shadow-sm transition-all duration-150 hover:scale-110 hover:border-[var(--studio-action)]! hover:text-[var(--studio-action)]! focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--studio-action)]"
                             style={{
-                                left: side === "left" ? selectedSourceBounds.left : selectedSourceBounds.left + selectedSourceBounds.width,
-                                top: selectedSourceBounds.top + selectedSourceBounds.height / 2,
+                                left: side === "left" ? groupConnectAnchors.leftX : groupConnectAnchors.rightX,
+                                top: groupConnectAnchors.centerY,
                                 background: theme.node.panel,
-                                borderColor: theme.node.activeStroke,
-                                color: theme.node.activeStroke,
+                                borderColor: theme.node.stroke,
+                                color: theme.node.muted,
                             }}
                             onPointerDown={(event) => startGroupConnect(event, side)}
                             onPointerMove={moveGroupConnect}
@@ -9197,7 +9194,7 @@ function CanvasGroupConnectHost({
                             onPointerCancel={cancelGroupConnect}
                             onLostPointerCapture={cancelGroupConnect}
                         >
-                            <Plus className="size-3" />
+                            <Plus className="size-3.5" />
                         </button>
                     ))}
                 </div>

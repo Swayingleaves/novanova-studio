@@ -101,7 +101,7 @@ export const CanvasSelectionToolbar = memo(function CanvasSelectionToolbar({
         <div
             role="toolbar"
             aria-label={translate("canvas.selectionToolbar")}
-            className="canvas-floating-toolbar thin-scrollbar flex h-10 max-w-[calc(100vw-24px)] items-center gap-1 overflow-x-auto overflow-y-hidden rounded-lg border p-1 transition-[opacity,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+            className="canvas-floating-toolbar thin-scrollbar flex h-10 max-w-[calc(100vw-24px)] items-center gap-1 overflow-x-auto overflow-y-hidden rounded-xl border px-1.5 py-1 transition-[opacity,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
             style={{
                 background: theme.toolbar.panel,
                 borderColor: theme.toolbar.border,

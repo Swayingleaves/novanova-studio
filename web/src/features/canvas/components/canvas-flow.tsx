@@ -32,12 +32,18 @@ import {
   type OnMove,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import "./canvas-flow.css";
 import { Eye, EyeOff } from "lucide-react";
 
 import type { CanvasBackgroundMode } from "@/shared/lib/canvas-theme";
 import { CANVAS_CONNECTION_HANDLE_OFFSET, CANVAS_CONNECTION_RAIL_SIZE } from "../constants";
 import { isBackgroundNode } from "../domain/canvas-node";
 import { isFrameEnclosedByRectangle } from "../domain/canvas-page-node";
+import {
+  CANVAS_SELECTION_FRAME_PADDING_BOTTOM,
+  CANVAS_SELECTION_FRAME_PADDING_X,
+  computeSelectionFrameTopPadding,
+} from "../domain/canvas-selection-batch";
 import type { CanvasNode } from "../types";
 import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
 import { CanvasAlignmentGuides } from "./canvas-alignment-guides";
@@ -259,6 +265,7 @@ export const CanvasFlow = memo(forwardRef<CanvasFlowHandle, CanvasFlowProps>(fun
 }: CanvasFlowProps, ref: Ref<CanvasFlowHandle>) {
   const translate = useTranslation();
   const theme = useCanvasTheme();
+  const nodeTitleFontSize = useCanvasUiStore((state) => state.nodeTitleFontSize);
   const controlStyles = useMemo(() => getCanvasControlStyleVars(theme), [theme]);
   const edgeStroke = theme.node.stroke;
   const canvasEdgeStyle = useMemo(() => ({ stroke: edgeStroke, strokeWidth: CANVAS_EDGE_STROKE_WIDTH }), [edgeStroke]);
@@ -266,14 +273,24 @@ export const CanvasFlow = memo(forwardRef<CanvasFlowHandle, CanvasFlowProps>(fun
   const miniMapStyle = useMemo(() => ({ background: theme.canvas.background }), [theme.canvas.background]);
   const miniMapMaskColor = `${theme.canvas.background}99`;
   const wrapperStyle = useMemo(
-    () => ({ background: theme.canvas.backgroundGradient, "--canvas-edge-stroke": edgeStroke }) as CSSProperties,
-    [edgeStroke, theme.canvas.backgroundGradient],
+    () =>
+      ({
+        background: theme.canvas.backgroundGradient,
+        "--canvas-edge-stroke": edgeStroke,
+        "--canvas-selection-pad-top": `${computeSelectionFrameTopPadding(nodeTitleFontSize)}px`,
+        "--canvas-selection-pad-x": `${CANVAS_SELECTION_FRAME_PADDING_X}px`,
+        "--canvas-selection-pad-bottom": `${CANVAS_SELECTION_FRAME_PADDING_BOTTOM}px`,
+        "--xy-selection-background-color": theme.canvas.selectionFill,
+        "--xy-selection-border": `1px dashed ${theme.canvas.selectionStroke}`,
+      }) as CSSProperties,
+    [edgeStroke, nodeTitleFontSize, theme.canvas.backgroundGradient, theme.canvas.selectionFill, theme.canvas.selectionStroke],
   );
   const wrapperRef = useRef<HTMLDivElement>(null);
   const initialNodesRef = useRef(nodes);
   const initialEdgesRef = useRef(edges);
   const initialViewportRef = useRef(defaultViewport);
   const lastLodFarRef = useRef<boolean | null>(null);
+  const lastZoomCssRef = useRef<number | null>(null);
   const interactingSourcesRef = useRef<Set<"move" | "nodeDrag" | "selectionDrag">>(new Set());
   const [showMiniMap, setShowMiniMap] = useState(true);
   const [nodesReadyForSelection, setNodesReadyForSelection] = useState(false);
@@ -297,10 +314,15 @@ export const CanvasFlow = memo(forwardRef<CanvasFlowHandle, CanvasFlowProps>(fun
   );
 
   const syncLod = useCallback((zoom: number) => {
+    const el = wrapperRef.current;
+    const clampedZoom = Math.max(0.25, Math.min(MAX_ZOOM, zoom));
+    if (el && lastZoomCssRef.current !== clampedZoom) {
+      lastZoomCssRef.current = clampedZoom;
+      el.style.setProperty("--canvas-zoom", String(clampedZoom));
+    }
     const isFar = zoom < FAR_LOD_ZOOM_THRESHOLD;
     if (lastLodFarRef.current === isFar) return;
     lastLodFarRef.current = isFar;
-    const el = wrapperRef.current;
     if (el) el.dataset.canvasLod = isFar ? "far" : "normal";
   }, []);
 

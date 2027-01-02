@@ -18,10 +18,13 @@ import {
     analyzeCanvasSelection,
     buildBatchDownloadArchiveName,
     collectBatchMissingReferences,
+    computeSelectionFrameTopPadding,
+    computeSelectionGroupConnectAnchors,
     computeSelectionToolbarPosition,
     dedupeBatchDownloadFileName,
     estimateBatchDownloadBytes,
     expandBackgroundMembers,
+    expandSelectionFrameBounds,
     formatBatchDownloadSize,
     indexUploadedAudioReferences,
     inferCanvasNodeDownloadExtension,
@@ -201,7 +204,29 @@ test("resolveBatchDownloadableNodes 展开折叠与展开的图片批次根子�
     );
 });
 
-test("computeSelectionToolbarPosition 覆盖居中上方、缩放平移、离屏隐藏、LOD 避让、边缘夹紧与极小容器", () => {
+test("computeSelectionFrameTopPadding、expandSelectionFrameBounds 与 computeSelectionGroupConnectAnchors", () => {
+    const bounds = { left: 200, top: 300, width: 400, height: 200 };
+    assert.equal(computeSelectionFrameTopPadding(16), 72);
+    assert.equal(computeSelectionFrameTopPadding(36), 100);
+    assert.deepEqual(expandSelectionFrameBounds(bounds, 16), {
+        left: 160,
+        top: 228,
+        width: 480,
+        height: 312,
+    });
+    assert.deepEqual(computeSelectionGroupConnectAnchors(bounds, { x: 0, y: 0, k: 1 }, 16), {
+        leftX: 142,
+        rightX: 658,
+        centerY: 384,
+    });
+    assert.deepEqual(computeSelectionGroupConnectAnchors(bounds, { x: 50, y: 100, k: 0.5 }, 16), {
+        leftX: 112,
+        rightX: 388,
+        centerY: 292,
+    });
+});
+
+test("computeSelectionToolbarPosition 覆盖外扩选区框居中上方、缩放平移、离屏隐藏、边缘夹紧与极小容器", () => {
     const bounds = { left: 200, top: 300, width: 400, height: 200 };
 
     const normal = computeSelectionToolbarPosition({
@@ -215,8 +240,8 @@ test("computeSelectionToolbarPosition 覆盖居中上方、缩放平移、离屏
     });
     assert.equal(normal.visible, true);
     assert.equal(normal.left, 220);
-    // titleScreenHeight = (22 + 16) * 1 = 38, anchorGap = max(44, min(84, 50)) = 50 -> 300 - 50 - 40 = 210
-    assert.equal(normal.top, 210);
+    // 外扩顶边 = 300 - 72 = 228 -> 228 - 14 - 40 = 174
+    assert.equal(normal.top, 174);
 
     const farLod = computeSelectionToolbarPosition({
         worldBounds: { left: 1000, top: 1000, width: 400, height: 200 },
@@ -225,10 +250,11 @@ test("computeSelectionToolbarPosition 覆盖居中上方、缩放平移、离屏
         containerHeight: 720,
         toolbarWidth: 360,
         toolbarHeight: 40,
+        nodeTitleFontSize: 16,
     });
     assert.equal(farLod.visible, true);
-    // screenTop = 100 + 200 = 300, anchorGap = 14 -> 300 - 14 - 40 = 246
-    assert.equal(farLod.top, 246);
+    // frameTop = 100 + (1000 - 72) * 0.2 = 285.6 -> 285.6 - 14 - 40 = 231.6 -> 232
+    assert.equal(farLod.top, 232);
 
     const largeTitle = computeSelectionToolbarPosition({
         worldBounds: bounds,
@@ -239,8 +265,8 @@ test("computeSelectionToolbarPosition 覆盖居中上方、缩放平移、离屏
         toolbarHeight: 40,
         nodeTitleFontSize: 36,
     });
-    // titleScreenHeight = 50 + 16 = 66, anchorGap = min(84, 78) = 78 -> 300 - 78 - 40 = 182
-    assert.equal(largeTitle.top, 182);
+    // 外扩顶边 = 300 - 100 = 200 -> 200 - 14 - 40 = 146
+    assert.equal(largeTitle.top, 146);
 
     const offscreen = computeSelectionToolbarPosition({
         worldBounds: { left: -2000, top: -2000, width: 100, height: 100 },

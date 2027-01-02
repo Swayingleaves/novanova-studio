@@ -21,8 +21,15 @@ export const CANVAS_BATCH_DOWNLOAD_MAX_BYTES = 200 * 1024 * 1024;
 export const CANVAS_BATCH_DOWNLOAD_CONCURRENCY = 3;
 /** 批量下载单个文件名主干最大字符数。 */
 export const CANVAS_BATCH_DOWNLOAD_MAX_STEM_LENGTH = 64;
+/** 框选圆角虚线外框左右留白（世界坐标 px）。 */
+export const CANVAS_SELECTION_FRAME_PADDING_X = 40;
+/** 框选圆角虚线外框底部留白（世界坐标 px）。 */
+export const CANVAS_SELECTION_FRAME_PADDING_BOTTOM = 40;
+/** 多选浮动工具栏底边与选区外框顶边的恒定间距（屏幕 px）。 */
+export const CANVAS_SELECTION_TOOLBAR_GAP = 14;
+/** 批量连线 `+` 按钮中心相对选区外框左右边的外移距离（屏幕 px）。 */
+export const CANVAS_SELECTION_GROUP_CONNECT_OFFSET = 18;
 
-const FAR_LOD_ZOOM_THRESHOLD = 0.35;
 const UTF8_ENCODER = new TextEncoder();
 
 export type CanvasBatchExecutableNode = CanvasImageNode | CanvasVideoNode | CanvasAudioNode;
@@ -205,7 +212,41 @@ export function resolveBatchDownloadableNodes(
     return result;
 }
 
-/** 计算多选浮动工具栏相对画布容器的防裁切坐标。 */
+/** 计算框选圆角虚线外框顶部留白（世界坐标 px），保证顶部节点浮动名称完全落在框内。 */
+export function computeSelectionFrameTopPadding(nodeTitleFontSize = 16): number {
+    return Math.round(nodeTitleFontSize * 1.4) + 50;
+}
+
+/** 计算外扩留白后的框选虚线外框世界坐标矩形。 */
+export function expandSelectionFrameBounds(worldBounds: CanvasNodesBounds, nodeTitleFontSize = 16): CanvasNodesBounds {
+    const topPadding = computeSelectionFrameTopPadding(nodeTitleFontSize);
+    return {
+        left: worldBounds.left - CANVAS_SELECTION_FRAME_PADDING_X,
+        top: worldBounds.top - topPadding,
+        width: worldBounds.width + CANVAS_SELECTION_FRAME_PADDING_X * 2,
+        height: worldBounds.height + topPadding + CANVAS_SELECTION_FRAME_PADDING_BOTTOM,
+    };
+}
+
+/** 计算外扩选区外框左右外侧 `+` 批量连线按钮的屏幕锚点坐标。 */
+export function computeSelectionGroupConnectAnchors(
+    worldBounds: CanvasNodesBounds,
+    viewport: CanvasViewTransform,
+    nodeTitleFontSize = 16,
+): { leftX: number; rightX: number; centerY: number } {
+    const frameBounds = expandSelectionFrameBounds(worldBounds, nodeTitleFontSize);
+    const frameLeft = viewport.x + frameBounds.left * viewport.k;
+    const frameTop = viewport.y + frameBounds.top * viewport.k;
+    const frameWidth = frameBounds.width * viewport.k;
+    const frameHeight = frameBounds.height * viewport.k;
+    return {
+        leftX: frameLeft - CANVAS_SELECTION_GROUP_CONNECT_OFFSET,
+        rightX: frameLeft + frameWidth + CANVAS_SELECTION_GROUP_CONNECT_OFFSET,
+        centerY: frameTop + frameHeight / 2,
+    };
+}
+
+/** 计算多选浮动工具栏相对画布容器的防裁切坐标（以外扩后的选区外框顶边为基准）。 */
 export function computeSelectionToolbarPosition(input: ComputeSelectionToolbarPositionInput): SelectionToolbarPosition {
     const {
         worldBounds,
@@ -232,10 +273,11 @@ export function computeSelectionToolbarPosition(input: ComputeSelectionToolbarPo
         return { visible: false, left: 0, top: 0 };
     }
 
-    const screenLeft = viewport.x + worldBounds.left * viewport.k;
-    const screenTop = viewport.y + worldBounds.top * viewport.k;
-    const screenRight = screenLeft + worldBounds.width * viewport.k;
-    const screenBottom = screenTop + worldBounds.height * viewport.k;
+    const frameBounds = expandSelectionFrameBounds(worldBounds, nodeTitleFontSize);
+    const screenLeft = viewport.x + frameBounds.left * viewport.k;
+    const screenTop = viewport.y + frameBounds.top * viewport.k;
+    const screenRight = screenLeft + frameBounds.width * viewport.k;
+    const screenBottom = screenTop + frameBounds.height * viewport.k;
 
     if (screenRight < 0 || screenLeft > containerWidth || screenBottom < 0 || screenTop > containerHeight) {
         return { visible: false, left: 0, top: 0 };
@@ -243,10 +285,8 @@ export function computeSelectionToolbarPosition(input: ComputeSelectionToolbarPo
 
     const safeToolbarWidth = Number.isFinite(toolbarWidth) ? Math.max(0, toolbarWidth) : 0;
     const safeToolbarHeight = Number.isFinite(toolbarHeight) ? Math.max(0, toolbarHeight) : 0;
-    const titleScreenHeight = (Math.round(nodeTitleFontSize * 1.4) + 16) * viewport.k;
-    const anchorGap = viewport.k < FAR_LOD_ZOOM_THRESHOLD ? 14 : Math.max(44, Math.min(84, titleScreenHeight + 12));
 
-    const preferredTop = screenTop - anchorGap - safeToolbarHeight;
+    const preferredTop = screenTop - CANVAS_SELECTION_TOOLBAR_GAP - safeToolbarHeight;
     const maxTop = Math.max(topInset, containerHeight - bottomInset - safeToolbarHeight);
     const top = Math.round(Math.max(topInset, Math.min(maxTop, preferredTop)));
 

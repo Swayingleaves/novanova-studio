@@ -1,0 +1,19 @@
+/* 画布框选多节点后的宽松圆角虚线外框（包裹顶部节点名称与四周留白，随缩放维持清晰线宽与圆角）。 */
+.react-flow .react-flow__nodesselection-rect {
+    box-sizing: content-box;
+    top: calc(-1 * var(--canvas-selection-pad-top, 72px));
+    left: calc(-1 * var(--canvas-selection-pad-x, 40px));
+    padding: var(--canvas-selection-pad-top, 72px) var(--canvas-selection-pad-x, 40px) var(--canvas-selection-pad-bottom, 40px) var(--canvas-selection-pad-x, 40px);
+    border-radius: calc(20px / var(--canvas-zoom, 1));
+    border: calc(1.25px / var(--canvas-zoom, 1)) dashed var(--studio-line-strong);
+    border-color: color-mix(in srgb, var(--studio-ink) 24%, transparent);
+    background: color-mix(in srgb, var(--studio-ink) 3%, transparent);
+}
+
+.react-flow .react-flow__nodesselection-rect:active {
+    cursor: grabbing;
+}
+
+.react-flow .react-flow__selection {
+    border-radius: 8px;
+}
